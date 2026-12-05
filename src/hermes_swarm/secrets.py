@@ -18,6 +18,7 @@ import yaml
 
 from hermes_swarm.paths import repo_root
 from hermes_swarm.providers import ProviderCatalogError, load_catalog
+from hermes_swarm.router.config import ConfigError, load_settings
 
 ENVIRONMENTS = ("development", "staging", "production")
 RUNTIMES = ("cursor-cloud", "local", "oracle")
@@ -254,6 +255,26 @@ def parse_env_file(text: str) -> dict[str, str]:
     return values
 
 
+def secret_availability(name: str, env: Mapping[str, str] | None = None) -> dict[str, object]:
+    """Report whether a named secret is injected. The value is not returned."""
+    source = os.environ if env is None else env
+    if not _NAME.match(name):
+        raise SecretError("secret availability requires an environment variable name")
+    raw = source.get(name)
+    injected = {
+        part.strip()
+        for part in (source.get("CLOUD_AGENT_INJECTED_SECRET_NAMES") or "").split(",")
+        if part.strip()
+    }
+    present = bool(raw and str(raw).strip())
+    return {
+        "name": name,
+        "present": present,
+        "injected": name in injected,
+        "source": "process-environment" if present else "unset",
+    }
+
+
 def format_inventory() -> str:
     lines = [
         "name\tkind\tenvironments\trequirement\tpermission",
@@ -291,12 +312,21 @@ HERMES_SWARM_ENV=development
 HERMES_SWARM_RUNTIME=
 
 ROUTING_MODE=auto
-ECONOMY_PROVIDER=
-ECONOMY_MODEL=
-STRONG_PROVIDER=
-STRONG_MODEL=
-SPECIALIST_PROVIDER=
-SPECIALIST_MODEL=
+
+# Verified with GET https://api.deepseek.com/models on 2026-12-05.
+# deepseek-flash accepts text and image and is the economy and specialist slot.
+# deepseek-v4-pro accepts text and is the strong slot and the escalation target.
+# Leave FALLBACK empty until that provider has been tested. Do not invent model ids.
+ECONOMY_PROVIDER=deepseek
+ECONOMY_MODEL=deepseek-flash
+STRONG_PROVIDER=deepseek
+STRONG_MODEL=deepseek-v4-pro
+SPECIALIST_PROVIDER=deepseek
+SPECIALIST_MODEL=deepseek-flash
+FALLBACK_PROVIDER=
+FALLBACK_MODEL=
+DEEPSEEK_THINKING=disabled
+HERMES_SWARM_APPLY_DEEPSEEK_DEFAULTS=
 
 # Used only when a slot provider is the Hermes `custom` provider.
 OPENAI_COMPATIBLE_BASE_URL=
@@ -462,8 +492,27 @@ def _provider_requirements(
     configured: list[str],
 ) -> list[SecretError]:
     errors: list[SecretError] = []
-    for slot in ("economy", "strong", "specialist"):
-        provider_name = (env.get(f"{slot.upper()}_PROVIDER") or "").strip()
+    slot_names = ("ECONOMY", "STRONG", "SPECIALIST")
+    explicit = any(
+        (env.get(f"{name}_PROVIDER") or "").strip() or (env.get(f"{name}_MODEL") or "").strip()
+        for name in slot_names
+    )
+    if explicit:
+        selected_slots = [
+            (name.lower(), (env.get(f"{name}_PROVIDER") or "").strip()) for name in slot_names
+        ]
+    else:
+        try:
+            settings = load_settings(dict(env))
+        except ConfigError as exc:
+            return [SecretError(str(exc))]
+        selected_slots = [
+            ("economy", settings.economy.provider),
+            ("strong", settings.strong.provider),
+            ("specialist", settings.specialist.provider),
+        ]
+    seen: set[str] = set()
+    for slot, provider_name in selected_slots:
         if not provider_name or provider_name.lower() == "custom":
             continue
         try:
@@ -471,6 +520,9 @@ def _provider_requirements(
         except ProviderCatalogError as exc:
             errors.append(SecretError(str(exc)))
             continue
+        if entry.name in seen:
+            continue
+        seen.add(entry.name)
         secret_vars = [name for name in entry.env_vars if is_secret_name(name)]
         if not secret_vars:
             continue

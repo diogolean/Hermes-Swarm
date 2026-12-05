@@ -1,4 +1,4 @@
-"""Model routing in front of Hermes. Hermes still executes the turn."""
+"""Model routing. `run` executes the selected model. Hermes keeps profiles and sessions."""
 
 from hermes_swarm.router.classify import classify_task
 from hermes_swarm.router.config import ConfigError, RouterSettings, load_settings

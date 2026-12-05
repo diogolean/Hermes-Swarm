@@ -10,6 +10,9 @@ import os
 from dataclasses import dataclass
 from enum import Enum
 
+from hermes_swarm.inference.deepseek import ECONOMY_MODEL, SPECIALIST_MODEL, STRONG_MODEL
+from hermes_swarm.inference.registry import get_spec
+from hermes_swarm.inference.errors import InferenceError
 from hermes_swarm.paths import state_dir
 from hermes_swarm.providers import ProviderCatalogError, load_catalog
 
@@ -48,6 +51,9 @@ class RouterSettings:
     max_escalations: int
     escalate_on_technical: bool
     log_path: str
+    fallback_provider: str
+    fallback_model: str
+    deepseek_thinking: str
 
     def slot(self, name: str) -> ModelSlot:
         try:
@@ -95,7 +101,7 @@ def _base_url(value: str) -> str:
 
 
 def load_settings(env: dict[str, str] | None = None) -> RouterSettings:
-    source = os.environ if env is None else env
+    source = _with_deepseek_defaults(dict(os.environ if env is None else env))
     mode_raw = _clean(source.get("ROUTING_MODE")) or RoutingMode.AUTO.value
     try:
         mode = RoutingMode(mode_raw.lower())
@@ -119,6 +125,10 @@ def load_settings(env: dict[str, str] | None = None) -> RouterSettings:
     log_path = _clean(source.get("ROUTER_LOG_PATH")) or str(
         state_dir() / "routing-decisions.jsonl"
     )
+    fallback_provider, fallback_model = _fallback(source)
+    thinking = _clean(source.get("DEEPSEEK_THINKING")).lower() or "disabled"
+    if thinking not in ("enabled", "disabled"):
+        raise ConfigError("DEEPSEEK_THINKING must be enabled or disabled")
     return RouterSettings(
         mode=mode,
         economy=_slot(source, "economy", "ECONOMY_PROVIDER", "ECONOMY_MODEL"),
@@ -129,4 +139,59 @@ def load_settings(env: dict[str, str] | None = None) -> RouterSettings:
         max_escalations=budget,
         escalate_on_technical=technical in ("1", "true", "yes"),
         log_path=log_path,
+        fallback_provider=fallback_provider,
+        fallback_model=fallback_model,
+        deepseek_thinking=thinking,
     )
+
+
+_DEEPSEEK_DEFAULTS = {
+    "ECONOMY_PROVIDER": "deepseek",
+    "ECONOMY_MODEL": ECONOMY_MODEL,
+    "SPECIALIST_PROVIDER": "deepseek",
+    "SPECIALIST_MODEL": SPECIALIST_MODEL,
+    "STRONG_PROVIDER": "deepseek",
+    "STRONG_MODEL": STRONG_MODEL,
+}
+_SLOT_KEYS = tuple(_DEEPSEEK_DEFAULTS)
+
+
+def _with_deepseek_defaults(source: dict[str, str]) -> dict[str, str]:
+    """Fill empty slots with the verified DeepSeek ids when that is requested.
+
+    The fill runs when ``HERMES_SWARM_APPLY_DEEPSEEK_DEFAULTS`` is true, and
+    when it is unset, every slot is empty, and ``DEEPSEEK_API_KEY`` is set.
+    An explicit false leaves the slots empty. Model ids still come from the
+    verified list, not from a guess.
+    """
+    flag = _clean(source.get("HERMES_SWARM_APPLY_DEEPSEEK_DEFAULTS")).lower()
+    if flag in ("0", "false", "no"):
+        return source
+    slots_empty = all(not _clean(source.get(key)) for key in _SLOT_KEYS)
+    requested = flag in ("1", "true", "yes")
+    key_present = bool(_clean(source.get("DEEPSEEK_API_KEY")))
+    if not requested and not (flag == "" and slots_empty and key_present):
+        return source
+    filled = dict(source)
+    for key, value in _DEEPSEEK_DEFAULTS.items():
+        if not _clean(filled.get(key)):
+            filled[key] = value
+    return filled
+
+
+def _fallback(source: dict[str, str]) -> tuple[str, str]:
+    provider = _clean(source.get("FALLBACK_PROVIDER")).lower()
+    model = _clean(source.get("FALLBACK_MODEL"))
+    if bool(provider) != bool(model):
+        raise ConfigError("FALLBACK_PROVIDER and FALLBACK_MODEL must both be set, or neither")
+    if not provider:
+        return "", ""
+    if "\n" in provider or "\n" in model or "${" in model:
+        raise ConfigError("fallback provider/model contains a forbidden character")
+    try:
+        spec = get_spec(provider)
+    except InferenceError as exc:
+        raise ConfigError(str(exc)) from exc
+    if spec.role != "inference":
+        raise ConfigError(f"{spec.name} is a {spec.role} provider and cannot be a chat fallback")
+    return spec.name, model

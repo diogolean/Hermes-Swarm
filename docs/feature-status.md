@@ -7,14 +7,16 @@ States mean what they say. A row is tested only when this environment ran that c
 | Hermes CLI v0.23.6 | Tested on the development machine | `hermes --version` and `hermes doctor` during this build |
 | Provider catalog | Implemented from that install | `runtime/providers.json`, 48 providers |
 | Profiles general, developer, research, automation, media | Tested install | `hermes profile install` of all five into a temporary `HERMES_HOME`. The existing `~/.hermes` config was unchanged. `hermes profile list` shows each distribution at 0.1.0 and no model. `delegation.worktree_isolation` is read by the runtime and warned about by `hermes config get` |
-| Native memory and sessions | Configured, not exercised with a model | `memory.memory_enabled` and Hermes session storage. No provider key is configured, so no conversation was started |
+| Native memory and sessions | Configured, not exercised through Hermes | `memory.memory_enabled` and Hermes session storage. The smoke completion used the Swarm adapter, not a Hermes session |
 | Delegation | Configured | `delegation` in each profile `config.yaml`. No subagent was spawned |
 | MCP | Prepared, empty | `mcp_servers: {}`. Example file is not referenced |
 | Skills | Implemented | One `SKILL.md` per profile |
 | Model router auto/manual | Implemented and unit-tested | `python -m pytest` |
+| DeepSeek execution | Tested | `GET /models` returned `deepseek-flash` and `deepseek-v4-pro`. A fake key returned HTTP 401. One economy completion returned `pong` in 474 ms, 14 tokens, estimated cost $0.000003. Unit tests use a fake transport |
+| OpenRouter, Together AI, fal.ai | Declared, not called | Public base URLs are registered. `build_client` refuses them until a tested adapter exists |
 | Quality escalation | Implemented and unit-tested | One step to the strong slot, then stop |
-| Transport fallback | Not reimplemented | Use `hermes fallback`. Technical failures do not escalate unless `ROUTER_ESCALATE_ON_TECHNICAL=true` |
-| Router calling Hermes | Partial | `hermes-swarm plan` prints argv. It does not execute Hermes and does not proxy the API |
+| Provider fallback | Implemented and unit-tested | One call to a different provider after a timeout, HTTP 429, or HTTP 5xx. An untested provider is not called |
+| Router calling Hermes | Plan only | `hermes-swarm plan` prints argv. `hermes-swarm run` calls the provider adapter instead of launching Hermes |
 | Gateway and OpenAI-compatible API | Documented | Official ports 8642 and `/v1`. Compose does not enable the API until a key is set |
 | Dashboard | Documented, not started | `hermes dashboard`, port 9119. Auth is Hermes's, not a second login |
 | Open WebUI | Not installed | Compatible as an API client. Left out so there is one web UI |

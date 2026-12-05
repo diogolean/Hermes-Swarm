@@ -14,7 +14,11 @@ Nothing in the current development phase needs a credential. `python -m hermes_s
 
 ## Cursor Cloud development
 
+Cursor injects an Environment Secret into the agent process. The names that were injected are listed in `CLOUD_AGENT_INJECTED_SECRET_NAMES`. The value is the process environment variable of the same name. `hermes-swarm secrets availability DEEPSEEK_API_KEY` reports whether that name is present and injected. It does not print the value.
+
 Use a Cursor Environment Secret only when a specific development or test integration needs that variable. Leave it unset otherwise.
+
+`DEEPSEEK_API_KEY` is the development credential for the initial DeepSeek provider. It is not an Oracle or production secret. Do not copy it into a vault, a file, or a log.
 
 - Do not request a production or staging credential for this environment.
 - Do not print, log, commit, or paste a secret value into chat.

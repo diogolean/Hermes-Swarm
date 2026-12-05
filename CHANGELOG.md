@@ -11,6 +11,7 @@ First Hermes Swarm control-plane drop.
 - Added Oracle preflight, deploy, and vault-fetch scripts that refuse to run unless opted in.
 - Added unit tests, a secret scan, and CI.
 - Named the product Hermes Swarm.
+- Execute DeepSeek chat, streaming, and tool-call responses from the router. Economy and specialist use `deepseek-flash`. Strong uses `deepseek-v4-pro`. OpenRouter, Together AI, and fal.ai are declared and not called.
 - Added the development, staging, and production secret inventory. Cursor Cloud refuses staging and production. The vault fetch script was not run.
 
 Not in this version: a running Oracle deployment, Open WebUI, a PWA, or a proxy that sits in front of the Hermes API.

@@ -14,7 +14,7 @@
 | `ROUTER_ESCALATE_ON_TECHNICAL` | Default `false` |
 | `ROUTER_LOG_PATH` | Default `var/routing-decisions.jsonl` |
 
-Provider values must be a name or alias from `runtime/providers.json`. `or` resolves to `openrouter`. `custom` is the Hermes provider for an OpenAI-compatible base URL you supply. Model values are opaque strings from that provider. This project does not publish a model list, because those lists change and Hermes fetches them from the provider.
+Provider values must be a name or alias from `runtime/providers.json`. `or` resolves to `openrouter`. `custom` is the Hermes provider for an OpenAI-compatible base URL you supply. When every slot is empty and `DEEPSEEK_API_KEY` is set, the router fills the verified DeepSeek ids: `deepseek-flash` for economy and specialist, `deepseek-v4-pro` for strong. Those ids were returned by `GET https://api.deepseek.com/models` on 2026-12-05. Other model values stay operator-supplied.
 
 A slot must set both fields or neither. An empty slot produces status `unconfigured` and no model id.
 

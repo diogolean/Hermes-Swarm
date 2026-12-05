@@ -9,11 +9,11 @@ The product name is Hermes Swarm. The GitHub repository is `hermes-swarm`. Herme
 | Area | State |
 | --- | --- |
 | Profile distributions for general, developer, research, automation, and media | Implemented |
-| Model router (`auto` and `manual`) with a recorded decision log | Implemented and unit-tested |
-| Hermes CLI invocation plan | Implemented. It does not call a provider |
+| Model router (`auto` and `manual`) with DeepSeek execution | Implemented. `hermes-swarm run` calls the API. `plan` does not launch Hermes |
+| DeepSeek `deepseek-flash` and `deepseek-v4-pro` | Verified against the live model list and one smoke completion |
 | Docker Compose for the official image, loopback ports, healthcheck | Written. The image was not started here |
 | Oracle deploy, vault fetch, and cloud-init examples | Written. They refuse to run without an explicit opt-in. Fetch also refuses Cursor Cloud |
-| Secret inventory for development, staging, and production | Implemented and unit-tested. No credential is required yet |
+| Secret inventory for development, staging, and production | Implemented and unit-tested. Tests use fake keys. The live smoke used the injected development key |
 | Secret scanning in CI | Implemented |
 | Native Hermes dashboard, gateway, sessions, memory, delegation, MCP, webhooks | Configured or documented. Not replaced |
 | Open WebUI, a PWA, and a live Oracle deployment | Not implemented |

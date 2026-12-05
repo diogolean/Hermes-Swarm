@@ -1,0 +1,27 @@
+{
+  "observed_utc": "2026-12-05T22:42:00Z",
+  "source": "GET https://api.deepseek.com/models with the development credential. Ids only. The credential is not in this file.",
+  "docs": "https://api-docs.deepseek.com/quick_start/pricing/",
+  "base_url": "https://api.deepseek.com",
+  "auth": "Authorization: Bearer <DEEPSEEK_API_KEY>",
+  "models": [
+    {
+      "id": "deepseek-flash",
+      "name": "DeepSeek-V4.1-Flash",
+      "context_window": 1048576,
+      "max_output_tokens": 393216,
+      "input_modalities": ["text", "image"],
+      "output_modalities": ["text"],
+      "slots": ["economy", "specialist"]
+    },
+    {
+      "id": "deepseek-v4-pro",
+      "name": "DeepSeek-V4-Pro",
+      "context_window": 1048576,
+      "max_output_tokens": 393216,
+      "input_modalities": ["text"],
+      "output_modalities": ["text"],
+      "slots": ["strong"]
+    }
+  ]
+}

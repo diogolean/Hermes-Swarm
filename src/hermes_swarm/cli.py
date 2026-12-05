@@ -12,13 +12,23 @@ from hermes_swarm.doctor import run_checks
 from hermes_swarm.profiles import ProfileError, iter_profiles, render_profiles
 from hermes_swarm.providers import ProviderCatalogError, load_catalog
 from hermes_swarm.router.config import ConfigError, load_settings
+from hermes_swarm.inference.errors import InferenceError
+from hermes_swarm.inference.registry import list_specs
 from hermes_swarm.router.decide import decide
 from hermes_swarm.router.escalate import escalate
+from hermes_swarm.router.execute import execute_task
 from hermes_swarm.router.plan import PlanError, invocation_plan
 from hermes_swarm.router.record import record_decision
 from hermes_swarm.router.validate import validate_response
 from hermes_swarm.secret_scan import scan
-from hermes_swarm.secrets import SecretError, configured_secret_values, evaluate, format_inventory, vault_names
+from hermes_swarm.secrets import (
+    SecretError,
+    configured_secret_values,
+    evaluate,
+    format_inventory,
+    secret_availability,
+    vault_names,
+)
 from hermes_swarm.redact import redact
 
 
@@ -34,6 +44,13 @@ def main(argv: list[str] | None = None) -> int:
 
     plan = sub.add_parser("plan", help="print a Hermes CLI plan for a task")
     _add_task_args(plan)
+
+    run = sub.add_parser("run", help="select a model and execute it through the provider adapter")
+    _add_task_args(run)
+    run.add_argument("--stream", action="store_true")
+    run.add_argument("--max-tokens", type=int, default=0)
+    run.add_argument("--expect-json", action="store_true")
+    sub.add_parser("providers", help="list provider adapters and whether each one has been tested")
 
     validate = sub.add_parser("validate", help="validate a JSON response file")
     validate.add_argument("--response-file", required=True)
@@ -51,6 +68,8 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--env-file", default="", help="gitignored env file to read in addition to the process environment")
     secrets_sub.add_parser("inventory", help="list variable names, environments, and permissions")
     secrets_sub.add_parser("vault-names", help="print vault variable names, one per line")
+    availability = secrets_sub.add_parser("availability", help="report whether a named secret is present")
+    availability.add_argument("name")
 
     args = parser.parse_args(argv)
     try:
@@ -74,7 +93,11 @@ def main(argv: list[str] | None = None) -> int:
             return _route(args)
         if args.command == "plan":
             return _plan(args)
-    except (ConfigError, ProfileError, ProviderCatalogError, PlanError, SecretError, OSError, json.JSONDecodeError) as exc:
+        if args.command == "run":
+            return _run(args)
+        if args.command == "providers":
+            return _providers()
+    except (ConfigError, ProfileError, ProviderCatalogError, PlanError, SecretError, InferenceError, OSError, json.JSONDecodeError) as exc:
         print("error: " + redact(str(exc), extra=configured_secret_values()), file=sys.stderr)
         return 2
     print(f"error: unknown command {args.command}", file=sys.stderr)
@@ -136,6 +159,32 @@ def _route(args: argparse.Namespace) -> int:
     return 0 if decision.status == "selected" else 1
 
 
+def _run(args: argparse.Namespace) -> int:
+    settings, decision = _decision_from_args(args)
+    del decision
+    execution = execute_task(
+        args.task,
+        settings,
+        profile=args.profile,
+        economy_bias=_bias(args.profile),
+        slot=args.slot,
+        provider=args.provider,
+        model=args.model,
+        stream=args.stream,
+        max_tokens=args.max_tokens or None,
+        expect_json=args.expect_json,
+    )
+    print(json.dumps(execution.as_dict(), indent=2))
+    return 0 if execution.ok else 1
+
+
+def _providers() -> int:
+    for spec in list_specs():
+        state = "verified" if spec.verified else "declared"
+        print(f"{spec.name}\t{state}\t{spec.role}\t{spec.base_url}\t{spec.auth_env}")
+    return 0
+
+
 def _plan(args: argparse.Namespace) -> int:
     _settings, decision = _decision_from_args(args)
     if not args.profile:
@@ -194,6 +243,9 @@ def _secrets(args: argparse.Namespace) -> int:
     if args.secrets_command == "vault-names":
         for name in vault_names():
             print(name)
+        return 0
+    if args.secrets_command == "availability":
+        print(json.dumps(secret_availability(args.name), indent=2))
         return 0
     try:
         report = evaluate(env_file=Path(args.env_file) if args.env_file else None)
