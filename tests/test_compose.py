@@ -6,7 +6,7 @@ from pathlib import Path
 
 import yaml
 
-from master_swarm.paths import repo_root
+from hermes_swarm.paths import repo_root
 
 
 def _load(name: str) -> dict:

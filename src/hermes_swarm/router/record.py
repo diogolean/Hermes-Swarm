@@ -6,9 +6,9 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from master_swarm.redact import redact
-from master_swarm.router.decide import Decision
-from master_swarm.router.validate import Validation
+from hermes_swarm.redact import redact
+from hermes_swarm.router.decide import Decision
+from hermes_swarm.router.validate import Validation
 
 
 def record_decision(

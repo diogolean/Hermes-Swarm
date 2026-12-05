@@ -6,8 +6,8 @@ import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-os.environ["MASTER_SWARM_ROOT"] = str(ROOT)
+os.environ["HERMES_SWARM_ROOT"] = str(ROOT)
 
-from master_swarm.providers import load_catalog
+from hermes_swarm.providers import load_catalog
 
 load_catalog.cache_clear()

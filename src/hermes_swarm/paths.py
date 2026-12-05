@@ -7,13 +7,13 @@ from pathlib import Path
 
 
 def repo_root() -> Path:
-    """Return the Master Swarm checkout.
+    """Return the Hermes Swarm checkout.
 
-    ``MASTER_SWARM_ROOT`` wins. Otherwise walk parents looking for the
+    ``HERMES_SWARM_ROOT`` wins. Otherwise walk parents looking for the
     provider catalog that ships with this repository. The installed package
     location is not assumed to be the checkout.
     """
-    override = os.environ.get("MASTER_SWARM_ROOT", "").strip()
+    override = os.environ.get("HERMES_SWARM_ROOT", "").strip()
     if override:
         return Path(override).expanduser().resolve()
     here = Path(__file__).resolve()
@@ -34,7 +34,7 @@ def profiles_dir() -> Path:
 
 
 def state_dir() -> Path:
-    override = os.environ.get("MASTER_SWARM_STATE_DIR", "").strip()
+    override = os.environ.get("HERMES_SWARM_STATE_DIR", "").strip()
     if override:
         return Path(override).expanduser().resolve()
     return repo_root() / "var"

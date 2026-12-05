@@ -1,12 +1,12 @@
 # Architecture
 
-Master Swarm is a control plane. Hermes Agent is the process that talks to models, stores sessions, and runs tools.
+Hermes Swarm is a control plane. Hermes Agent is the process that talks to models, stores sessions, and runs tools.
 
 ```text
 operator / future Oracle host
         |
         v
-Master Swarm router  ---- decision log (var/, not committed)
+Hermes Swarm router  ---- decision log (var/, not committed)
         |
         | hermes -p <profile> --provider <id> -m <model>
         v
@@ -35,7 +35,7 @@ The short records are in [docs/decisions/](docs/decisions/).
 | --- | --- | --- |
 | Short-term conversation | Hermes `sessions/` and `state.db` per profile | Hermes |
 | Long-term notes and user profile | Hermes `memories/MEMORY.md` and `USER.md` | Hermes |
-| Routing decisions | `var/routing-decisions.jsonl` | Master Swarm |
+| Routing decisions | `var/routing-decisions.jsonl` | Hermes Swarm |
 | Provider keys | profile `.env` or `secrets/hermes.env` | operator / OCI Vault |
 
 SQLite in Hermes uses WAL. On Oracle, put the Compose volume on a local block volume. Network filesystems are a poor fit for WAL.
@@ -49,6 +49,6 @@ Messaging platform tokens and webhook signing secrets are Hermes platform settin
 ## What this repository will not do by itself
 
 - Choose a model id.
-- Start a provider request during `master-swarm route`.
+- Start a provider request during `hermes-swarm route`.
 - Deploy to Oracle.
-- Enable GitHub secret scanning. That is a repository setting. CI runs `master-swarm secret-scan` as the check this repository can enforce.
+- Enable GitHub secret scanning. That is a repository setting. CI runs `hermes-swarm secret-scan` as the check this repository can enforce.

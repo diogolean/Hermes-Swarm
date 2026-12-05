@@ -36,7 +36,7 @@ Bias replaces the economy class only. A threat-model prompt on the media profile
 
 ## Hermes keys
 
-Put provider keys in the profile `.env` using the variable names in the catalog (`OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, and the others). For `custom`, Hermes reads `OPENAI_BASE_URL` and `OPENAI_API_KEY`. The plan command maps `OPENAI_COMPATIBLE_BASE_URL` onto `OPENAI_BASE_URL` and tells the caller to map the key. It does not print the key.
+Put provider keys in the profile `.env` using the variable names in the catalog (`OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, and the others). Development, staging, and production each have their own value. The names and the place each one is stored are in [secrets.md](secrets.md). For `custom`, Hermes reads `OPENAI_BASE_URL` and `OPENAI_API_KEY`. The plan command maps `OPENAI_COMPATIBLE_BASE_URL` onto `OPENAI_BASE_URL` and tells the caller to map the key. It does not print the key.
 
 Per-session overrides are the Hermes flags `--provider` and `-m`. Manual mode requires `--slot` or both `--provider` and `--model`. Auto mode ignores those overrides so a caller cannot quietly leave auto.
 

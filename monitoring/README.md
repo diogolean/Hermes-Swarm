@@ -2,7 +2,7 @@
 
 Implemented checks:
 
-- `python -m master_swarm doctor` for the checkout and the local CLI.
+- `python -m hermes_swarm doctor` for the checkout and the local CLI.
 - Compose `healthcheck` on the gateway container: `hermes --version` and `/opt/data`.
 - `scripts/healthcheck.sh` for `GET /health` on the API port. This fails while the API server is disabled.
 

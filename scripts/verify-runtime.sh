@@ -6,10 +6,10 @@ cd "$(dirname "$0")/.."
 expected="$(awk -F': ' '/^version:/ {print $2; exit}' runtime/PIN)"
 if ! command -v hermes >/dev/null 2>&1; then
   echo "hermes is not on PATH (expected ${expected})."
-  if [[ "${MASTER_SWARM_REQUIRE_RUNTIME:-}" == "1" ]]; then
+  if [[ "${HERMES_SWARM_REQUIRE_RUNTIME:-}" == "1" ]]; then
     exit 1
   fi
-  echo "Skipped. Set MASTER_SWARM_REQUIRE_RUNTIME=1 on a machine that should already have Hermes."
+  echo "Skipped. Set HERMES_SWARM_REQUIRE_RUNTIME=1 on a machine that should already have Hermes."
   exit 0
 fi
 

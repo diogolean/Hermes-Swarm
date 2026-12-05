@@ -5,8 +5,12 @@
 secrets/*
 !secrets/*.example
 !secrets/README.md
+!secrets/inventory.yaml
 *.pem
 *.key
+*.crt
+*.cer
+*.p8
 *.p12
 *.pfx
 id_rsa

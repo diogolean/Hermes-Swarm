@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from master_swarm.paths import repo_root
+from hermes_swarm.paths import repo_root
 
 _SKIP_DIRS = {
     ".git",

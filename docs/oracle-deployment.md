@@ -18,13 +18,14 @@ SSH: password authentication off, root login off, one operator user. `deploy/ora
 
 1. Clone this repository on the instance.
 2. Install Docker from the OS packages. The cloud-init example installs `docker.io` and `docker-compose-v2` on Ubuntu.
-3. Create the vault secrets named in `deploy/oracle/fetch-secrets.sh`.
-4. Fetch them:
+3. Create vault secrets for this environment only. Object names are prefixed: `staging-API_SERVER_KEY` or `production-API_SERVER_KEY`, and the same prefix for every name from `python -m hermes_swarm secrets vault-names`.
+4. Fetch them on the instance. This command is refused in Cursor Cloud:
 
 ```bash
+export HERMES_SWARM_ENV=production
 export OCI_VAULT_ID=ocid1.vault.oc1...
 export OCI_COMPARTMENT_ID=ocid1.compartment.oc1...
-export MASTER_SWARM_ALLOW_SECRET_FETCH=1
+export HERMES_SWARM_ALLOW_SECRET_FETCH=1
 bash deploy/oracle/fetch-secrets.sh
 ```
 
@@ -32,10 +33,10 @@ bash deploy/oracle/fetch-secrets.sh
 
 ```bash
 bash deploy/oracle/preflight.sh
-MASTER_SWARM_ALLOW_DEPLOY=1 bash deploy/oracle/deploy.sh
+HERMES_SWARM_ALLOW_DEPLOY=1 bash deploy/oracle/deploy.sh
 ```
 
-`deploy.sh` exits 2 unless `MASTER_SWARM_ALLOW_DEPLOY=1`, and it exits 2 when `CI` or `GITHUB_ACTIONS` is set. Running it twice is `docker compose up -d`, which is the idempotent step.
+`deploy.sh` exits 2 unless `HERMES_SWARM_ALLOW_DEPLOY=1`, and it exits 2 when `CI` or `GITHUB_ACTIONS` is set. Running it twice is `docker compose up -d`, which is the idempotent step.
 
 6. Set the dashboard password inside the data volume before tunneling to port 9119:
 

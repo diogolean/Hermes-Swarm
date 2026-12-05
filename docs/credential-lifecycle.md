@@ -13,12 +13,12 @@ Production values are not required to build or test this repository. Do not past
 
 ## Create
 
-1. Create the secret in OCI Vault in a compartment used only by this host.
-2. Name it the same as the environment variable (`API_SERVER_KEY`, `OPENROUTER_API_KEY`, and so on).
+1. Pick the environment first. Development, staging, and production use different values. The vault object name is `staging-<NAME>` or `production-<NAME>`. Development is not stored in the vault.
+2. Create the secret in OCI Vault in a compartment used only by that host.
 3. Grant the instance's dynamic group `read secret-bundles` on those secrets and nothing else. Do not grant `manage vaults`.
-4. On the instance, `MASTER_SWARM_ALLOW_SECRET_FETCH=1 deploy/oracle/fetch-secrets.sh` writes `secrets/hermes.env`. The script prints names, not values.
+4. On the instance, set `HERMES_SWARM_ENV` to `staging` or `production` and `HERMES_SWARM_ALLOW_SECRET_FETCH=1`, then run `deploy/oracle/fetch-secrets.sh`. The script writes `secrets/hermes.env` and prints names, not values. It refuses to run in Cursor Cloud.
 
-Development keys, when you need them, go into Cursor's environment secret store. The cloud agent can read the names it was granted. It should not be granted the Oracle vault.
+Development keys, when a specific integration needs them, go into Cursor's environment secret store or a gitignored `.env`. The cloud agent is not granted the Oracle vault. The full procedure is [secrets.md](secrets.md).
 
 ## Use
 

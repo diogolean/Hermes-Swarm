@@ -7,7 +7,7 @@
 
 A Hermes backup contains `.env` and session text. Store it like a secret.
 
-`scripts/restore.sh` calls `hermes import` only when `MASTER_SWARM_ALLOW_RESTORE=1`.
+`scripts/restore.sh` calls `hermes import` only when `HERMES_SWARM_ALLOW_RESTORE=1`.
 
 On Oracle, snapshot the block volume that holds `hermes-data` as well. That snapshot is not created by these scripts.
 

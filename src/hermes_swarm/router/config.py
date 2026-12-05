@@ -10,8 +10,8 @@ import os
 from dataclasses import dataclass
 from enum import Enum
 
-from master_swarm.paths import state_dir
-from master_swarm.providers import ProviderCatalogError, load_catalog
+from hermes_swarm.paths import state_dir
+from hermes_swarm.providers import ProviderCatalogError, load_catalog
 
 # A mis-set retry budget cannot turn a failure into an unbounded loop.
 MAX_ESCALATION_CEILING = 3

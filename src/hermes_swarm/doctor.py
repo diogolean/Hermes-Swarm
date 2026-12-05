@@ -6,10 +6,12 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 
-from master_swarm.paths import repo_root
-from master_swarm.profiles import ProfileError, iter_profiles
-from master_swarm.providers import ProviderCatalogError, load_catalog
-from master_swarm.router.config import ConfigError, load_settings
+from hermes_swarm.paths import repo_root
+from hermes_swarm.profiles import ProfileError, iter_profiles
+from hermes_swarm.providers import ProviderCatalogError, load_catalog
+from hermes_swarm.redact import redact
+from hermes_swarm.router.config import ConfigError, load_settings
+from hermes_swarm.secrets import SecretError, configured_secret_values, evaluate
 
 
 @dataclass(frozen=True)
@@ -27,6 +29,7 @@ def run_checks() -> list[Check]:
     checks.append(_hermes())
     checks.append(_gitignore())
     checks.append(_no_env_file())
+    checks.append(_secrets())
     return checks
 
 
@@ -98,6 +101,19 @@ def _gitignore() -> Check:
     if missing:
         return Check("gitignore", False, f"missing {', '.join(missing)}")
     return Check("gitignore", True, "secret and state paths are ignored")
+
+
+def _secrets() -> Check:
+    try:
+        report = evaluate()
+    except SecretError as exc:
+        return Check("secrets", False, redact(str(exc), extra=configured_secret_values()))
+    return Check(
+        "secrets",
+        True,
+        f"runtime={report.runtime} environment={report.environment} "
+        f"configured={len(report.configured)} optional-unset={len(report.unset_optional)}",
+    )
 
 
 def _no_env_file() -> Check:

@@ -1,15 +1,15 @@
 [project]
-name = "master-swarm"
+name = "hermes-swarm"
 version = "0.1.0"
 description = "Control plane for a persistent Hermes Agent deployment"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
-authors = [{name = "Master Swarm contributors"}]
+authors = [{name = "Hermes Swarm contributors"}]
 dependencies = ["PyYAML>=6"]
 
 [project.scripts]
-master-swarm = "master_swarm.cli:main"
+hermes-swarm = "hermes_swarm.cli:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]

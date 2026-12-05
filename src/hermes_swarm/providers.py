@@ -11,7 +11,7 @@ import json
 from dataclasses import dataclass
 from functools import lru_cache
 
-from master_swarm.paths import providers_catalog_path
+from hermes_swarm.paths import providers_catalog_path
 
 
 class ProviderCatalogError(ValueError):

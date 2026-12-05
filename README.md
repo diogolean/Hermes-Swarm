@@ -1,8 +1,8 @@
-# Master Swarm
+# Hermes Swarm
 
-Master Swarm is the control plane for a persistent [Hermes Agent](https://hermes-agent.nousresearch.com/) deployment. The official Hermes Agent is the runtime. This repository holds profiles, routing policy, Compose files, tests, and the Oracle deployment procedure.
+Hermes Swarm is the control plane for a persistent [Hermes Agent](https://hermes-agent.nousresearch.com/) deployment. The official Hermes Agent is the runtime. This repository holds profiles, routing policy, Compose files, tests, and the Oracle deployment procedure.
 
-The product name is Master Swarm. The GitHub repository is `hermes-swarm`. Hermes Agent remains the runtime underneath it.
+The product name is Hermes Swarm. The GitHub repository is `hermes-swarm`. Hermes Agent remains the runtime underneath it.
 
 ## What is implemented
 
@@ -12,7 +12,8 @@ The product name is Master Swarm. The GitHub repository is `hermes-swarm`. Herme
 | Model router (`auto` and `manual`) with a recorded decision log | Implemented and unit-tested |
 | Hermes CLI invocation plan | Implemented. It does not call a provider |
 | Docker Compose for the official image, loopback ports, healthcheck | Written. The image was not started here |
-| Oracle deploy, vault fetch, and cloud-init examples | Written. They refuse to run without an explicit opt-in |
+| Oracle deploy, vault fetch, and cloud-init examples | Written. They refuse to run without an explicit opt-in. Fetch also refuses Cursor Cloud |
+| Secret inventory for development, staging, and production | Implemented and unit-tested. No credential is required yet |
 | Secret scanning in CI | Implemented |
 | Native Hermes dashboard, gateway, sessions, memory, delegation, MCP, webhooks | Configured or documented. Not replaced |
 | Open WebUI, a PWA, and a live Oracle deployment | Not implemented |
@@ -38,8 +39,8 @@ cd hermes-swarm
 python3 -m pip install -e ".[dev]"
 cp .env.example .env
 python -m pytest
-python -m master_swarm doctor
-python -m master_swarm profiles
+python -m hermes_swarm doctor
+python -m hermes_swarm profiles
 ```
 
 Fill provider and model values in `.env` from your provider's own catalog. The router rejects unknown provider ids and refuses to invent a model id.
@@ -50,7 +51,7 @@ Windows notes are in [docs/local-windows.md](docs/local-windows.md). Installatio
 
 ```text
 profiles/          Hermes profile distributions
-src/master_swarm/ Router, profile renderer, doctor, secret scan
+src/hermes_swarm/ Router, profile renderer, doctor, secret checks
 runtime/           Pinned Hermes version and provider catalog
 docker/            Caddyfile for the optional edge profile
 deploy/oracle/     Host scripts that do not run unless you opt in
@@ -58,4 +59,4 @@ deploy/oracle/     Host scripts that do not run unless you opt in
 
 ## Security
 
-Secrets stay in `.env` or `secrets/hermes.env`. Both are gitignored. `.env.example` has empty secret values. Read [SECURITY.md](SECURITY.md) before copying this repository onto a server.
+Development secrets stay in `.env` or in Cursor Environment Secrets. Staging and production secrets stay in OCI Vault under separate names. None of those values are in git. Read [docs/secrets.md](docs/secrets.md) and [SECURITY.md](SECURITY.md) before copying this repository onto a server.

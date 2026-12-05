@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from master_swarm.router.classify import classify_task
-from master_swarm.router.config import ConfigError, RouterSettings
+from hermes_swarm.router.classify import classify_task
+from hermes_swarm.router.config import ConfigError, RouterSettings
 
 
 @dataclass(frozen=True)
@@ -177,7 +177,7 @@ def _manual(
                 escalated_from,
             )
         try:
-            from master_swarm.providers import ProviderCatalogError, load_catalog
+            from hermes_swarm.providers import ProviderCatalogError, load_catalog
 
             canonical = load_catalog().resolve(provider).name
         except ProviderCatalogError as exc:

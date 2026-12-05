@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-dest="${MASTER_SWARM_BACKUP_DIR:-${PWD}/var/backups}"
+dest="${HERMES_SWARM_BACKUP_DIR:-${PWD}/var/backups}"
 mkdir -p "${dest}"
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 

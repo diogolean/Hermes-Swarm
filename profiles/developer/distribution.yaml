@@ -2,12 +2,12 @@ name: developer
 version: 0.1.0
 description: Software changes, debugging, and review inside an explicit workspace.
 hermes_requires: ">=0.23.0"
-author: Master Swarm
+author: Hermes Swarm
 license: MIT
 env_requires:
-  - name: SWARM_PROFILE_MODEL_PROVIDER
+  - name: HERMES_SWARM_PROFILE_MODEL_PROVIDER
     description: Optional Hermes provider id for this profile. Leave empty to use the router.
     required: false
-  - name: SWARM_PROFILE_MODEL
+  - name: HERMES_SWARM_PROFILE_MODEL
     description: Optional model id copied from your provider. Do not invent one.
     required: false

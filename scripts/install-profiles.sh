@@ -4,9 +4,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-if [[ "${MASTER_SWARM_INSTALL_PROFILES:-}" != "1" ]]; then
+if [[ "${HERMES_SWARM_INSTALL_PROFILES:-}" != "1" ]]; then
   echo "Refusing to install profiles."
-  echo "Set MASTER_SWARM_INSTALL_PROFILES=1 and HERMES_HOME to an explicit directory."
+  echo "Set HERMES_SWARM_INSTALL_PROFILES=1 and HERMES_HOME to an explicit directory."
   exit 2
 fi
 if [[ -z "${HERMES_HOME:-}" ]]; then

@@ -6,9 +6,9 @@ fallback chain unless the operator sets ``ROUTER_ESCALATE_ON_TECHNICAL``.
 
 from __future__ import annotations
 
-from master_swarm.router.config import RouterSettings
-from master_swarm.router.decide import Decision, decide
-from master_swarm.router.validate import Validation
+from hermes_swarm.router.config import RouterSettings
+from hermes_swarm.router.decide import Decision, decide
+from hermes_swarm.router.validate import Validation
 
 _QUALITY_KINDS = frozenset({"tool_call", "structured", "incomplete"})
 

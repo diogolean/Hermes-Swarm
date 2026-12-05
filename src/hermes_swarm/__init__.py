@@ -1,4 +1,4 @@
-"""Master Swarm control plane.
+"""Hermes Swarm control plane.
 
 This package configures and routes work to the official Hermes Agent.
 It does not reimplement the agent runtime.

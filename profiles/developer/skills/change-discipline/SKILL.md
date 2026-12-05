@@ -2,7 +2,7 @@
 name: change-discipline
 description: Keep code changes small, tested, and limited to the requested workspace.
 version: 0.1.0
-author: Master Swarm
+author: Hermes Swarm
 license: MIT
 ---
 # Change discipline

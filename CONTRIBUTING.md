@@ -7,11 +7,11 @@ Python 3.11 or newer and the official Hermes CLI.
 ```bash
 python3 -m pip install -e ".[dev]"
 python -m pytest
-python -m master_swarm secret-scan
+python -m hermes_swarm secret-scan
 bash scripts/verify-runtime.sh
 ```
 
-`scripts/dev-install.sh` installs this package and reuses `hermes` when it is already on `PATH`. It downloads the official installer only when `MASTER_SWARM_INSTALL_RUNTIME=1`.
+`scripts/dev-install.sh` installs this package and reuses `hermes` when it is already on `PATH`. It downloads the official installer only when `HERMES_SWARM_INSTALL_RUNTIME=1`.
 
 ## Changes
 
@@ -29,7 +29,7 @@ GitHub Actions runs pytest and the secret scan on Ubuntu with Python 3.12. It do
 A machine that is supposed to have Hermes should run:
 
 ```bash
-MASTER_SWARM_REQUIRE_RUNTIME=1 bash scripts/verify-runtime.sh
+HERMES_SWARM_REQUIRE_RUNTIME=1 bash scripts/verify-runtime.sh
 ```
 
 ## Profiles
@@ -37,8 +37,8 @@ MASTER_SWARM_REQUIRE_RUNTIME=1 bash scripts/verify-runtime.sh
 Install only into an explicit home:
 
 ```bash
-export HERMES_HOME=/tmp/master-swarm-home
-export MASTER_SWARM_INSTALL_PROFILES=1
+export HERMES_HOME=/tmp/hermes-swarm-home
+export HERMES_SWARM_INSTALL_PROFILES=1
 bash scripts/install-profiles.sh
 ```
 

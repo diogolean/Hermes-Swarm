@@ -7,22 +7,24 @@ import json
 import sys
 from pathlib import Path
 
-from master_swarm import __version__
-from master_swarm.doctor import run_checks
-from master_swarm.profiles import ProfileError, iter_profiles, render_profiles
-from master_swarm.providers import ProviderCatalogError, load_catalog
-from master_swarm.router.config import ConfigError, load_settings
-from master_swarm.router.decide import decide
-from master_swarm.router.escalate import escalate
-from master_swarm.router.plan import PlanError, invocation_plan
-from master_swarm.router.record import record_decision
-from master_swarm.router.validate import validate_response
-from master_swarm.secret_scan import scan
+from hermes_swarm import __version__
+from hermes_swarm.doctor import run_checks
+from hermes_swarm.profiles import ProfileError, iter_profiles, render_profiles
+from hermes_swarm.providers import ProviderCatalogError, load_catalog
+from hermes_swarm.router.config import ConfigError, load_settings
+from hermes_swarm.router.decide import decide
+from hermes_swarm.router.escalate import escalate
+from hermes_swarm.router.plan import PlanError, invocation_plan
+from hermes_swarm.router.record import record_decision
+from hermes_swarm.router.validate import validate_response
+from hermes_swarm.secret_scan import scan
+from hermes_swarm.secrets import SecretError, configured_secret_values, evaluate, format_inventory, vault_names
+from hermes_swarm.redact import redact
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="master-swarm")
-    parser.add_argument("--version", action="version", version=f"master-swarm {__version__}")
+    parser = argparse.ArgumentParser(prog="hermes-swarm")
+    parser.add_argument("--version", action="version", version=f"hermes-swarm {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     route = sub.add_parser("route", help="choose a provider and model and record the decision")
@@ -43,6 +45,13 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("catalog", help="list Hermes provider ids from the pinned catalog")
     sub.add_parser("secret-scan", help="scan the checkout for credential-shaped text")
 
+    secrets = sub.add_parser("secrets", help="check secret names without printing values")
+    secrets_sub = secrets.add_subparsers(dest="secrets_command", required=True)
+    check = secrets_sub.add_parser("check", help="report missing required secrets by name")
+    check.add_argument("--env-file", default="", help="gitignored env file to read in addition to the process environment")
+    secrets_sub.add_parser("inventory", help="list variable names, environments, and permissions")
+    secrets_sub.add_parser("vault-names", help="print vault variable names, one per line")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "doctor":
@@ -53,6 +62,8 @@ def main(argv: list[str] | None = None) -> int:
             return _catalog()
         if args.command == "secret-scan":
             return _secret_scan()
+        if args.command == "secrets":
+            return _secrets(args)
         if args.command == "render":
             target = render_profiles(load_settings())
             print(target)
@@ -63,8 +74,8 @@ def main(argv: list[str] | None = None) -> int:
             return _route(args)
         if args.command == "plan":
             return _plan(args)
-    except (ConfigError, ProfileError, ProviderCatalogError, PlanError, OSError, json.JSONDecodeError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    except (ConfigError, ProfileError, ProviderCatalogError, PlanError, SecretError, OSError, json.JSONDecodeError) as exc:
+        print("error: " + redact(str(exc), extra=configured_secret_values()), file=sys.stderr)
         return 2
     print(f"error: unknown command {args.command}", file=sys.stderr)
     return 2
@@ -174,6 +185,28 @@ def _secret_scan() -> int:
     for finding in findings:
         print(finding)
     return 1
+
+
+def _secrets(args: argparse.Namespace) -> int:
+    if args.secrets_command == "inventory":
+        print(format_inventory(), end="")
+        return 0
+    if args.secrets_command == "vault-names":
+        for name in vault_names():
+            print(name)
+        return 0
+    try:
+        report = evaluate(env_file=Path(args.env_file) if args.env_file else None)
+    except SecretError as exc:
+        print("error: " + redact(str(exc), extra=configured_secret_values()), file=sys.stderr)
+        return 1
+    print(f"environment={report.environment}")
+    print(f"runtime={report.runtime}")
+    for name in report.configured:
+        print(f"configured {name}")
+    for name in report.unset_optional:
+        print(f"unset {name}")
+    return 0
 
 
 if __name__ == "__main__":
