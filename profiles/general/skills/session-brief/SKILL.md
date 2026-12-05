@@ -2,7 +2,7 @@
 name: session-brief
 description: Write a short session brief before multi-step work.
 version: 0.1.0
-author: Master Hermes
+author: Master Swarm
 license: MIT
 ---
 # Session brief

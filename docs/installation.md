@@ -12,7 +12,7 @@ cd hermes-swarm
 bash scripts/dev-install.sh
 bash scripts/verify-runtime.sh
 python -m pytest
-python -m master_hermes doctor
+python -m master_swarm doctor
 ```
 
 If `hermes` is missing, install it from the official instructions:
@@ -25,7 +25,7 @@ Linux and macOS:
 curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
 ```
 
-`scripts/dev-install.sh` runs that installer only when `MASTER_HERMES_INSTALL_RUNTIME=1`.
+`scripts/dev-install.sh` runs that installer only when `MASTER_SWARM_INSTALL_RUNTIME=1`.
 
 Copy `.env.example` to `.env` and leave the secret fields empty until you have real values. Cursor Cloud Agent environment secrets are the right place for development keys. Do not put Oracle production keys there.
 
@@ -35,11 +35,11 @@ Profiles install into a Hermes home. Use a throwaway home until you mean to chan
 
 ```bash
 export HERMES_HOME="${PWD}/.hermes-home"
-export MASTER_HERMES_INSTALL_PROFILES=1
+export MASTER_SWARM_INSTALL_PROFILES=1
 bash scripts/install-profiles.sh
 ```
 
-Then, inside that home, set the provider with `hermes model` or with `master-hermes render` after the slots in `.env` are filled. Rendered profiles land in `var/rendered-profiles/` and are gitignored.
+Then, inside that home, set the provider with `hermes model` or with `master-swarm render` after the slots in `.env` are filled. Rendered profiles land in `var/rendered-profiles/` and are gitignored.
 
 ## Docker
 

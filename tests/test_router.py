@@ -7,12 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from master_hermes.router.config import ConfigError, load_settings
-from master_hermes.router.decide import decide
-from master_hermes.router.escalate import escalate
-from master_hermes.router.plan import invocation_plan
-from master_hermes.router.record import record_decision
-from master_hermes.router.validate import validate_response
+from master_swarm.router.config import ConfigError, load_settings
+from master_swarm.router.decide import decide
+from master_swarm.router.escalate import escalate
+from master_swarm.router.plan import invocation_plan
+from master_swarm.router.record import record_decision
+from master_swarm.router.validate import validate_response
 
 
 def _settings(**overrides: str):

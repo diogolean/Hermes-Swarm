@@ -7,9 +7,9 @@ from pathlib import Path
 
 import yaml
 
-from master_hermes.paths import profiles_dir
-from master_hermes.profiles import iter_profiles
-from master_hermes.router.config import load_settings
+from master_swarm.paths import profiles_dir
+from master_swarm.profiles import iter_profiles
+from master_swarm.router.config import load_settings
 
 # Names taken from the Hermes 0.23.6 toolset registry. A typo here fails the test.
 KNOWN_TOOLSETS = {
@@ -77,7 +77,7 @@ def test_developer_keeps_terminal_and_research_does_not():
 
 
 def test_render_writes_a_model_only_when_the_slot_is_configured(tmp_path: Path):
-    from master_hermes.profiles import render_profiles
+    from master_swarm.profiles import render_profiles
 
     empty = load_settings(
         {

@@ -2,7 +2,7 @@
 name: source-ledger
 description: Attach every non-obvious claim to a retrieved source.
 version: 0.1.0
-author: Master Hermes
+author: Master Swarm
 license: MIT
 ---
 # Source ledger

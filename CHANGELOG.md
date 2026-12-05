@@ -2,7 +2,7 @@
 
 ## 0.1.0
 
-First control-plane drop.
+First Master Swarm control-plane drop.
 
 - Added the five Hermes profile distributions and their skills.
 - Added the auto/manual model router, response checks, escalation cap, and decision log.

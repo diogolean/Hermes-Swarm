@@ -4,8 +4,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-if [[ "${MASTER_HERMES_ALLOW_SECRET_FETCH:-}" != "1" ]]; then
-  echo "Refusing to fetch secrets. Set MASTER_HERMES_ALLOW_SECRET_FETCH=1 on the Oracle instance."
+if [[ "${MASTER_SWARM_ALLOW_SECRET_FETCH:-}" != "1" ]]; then
+  echo "Refusing to fetch secrets. Set MASTER_SWARM_ALLOW_SECRET_FETCH=1 on the Oracle instance."
   exit 2
 fi
 if ! command -v oci >/dev/null 2>&1; then
@@ -19,7 +19,7 @@ if [[ -z "${vault_id}" ]]; then
   exit 2
 fi
 
-out="${MASTER_HERMES_ENV_FILE:-secrets/hermes.env}"
+out="${MASTER_SWARM_ENV_FILE:-secrets/hermes.env}"
 umask 077
 tmp="$(mktemp)"
 trap 'rm -f "${tmp}"' EXIT

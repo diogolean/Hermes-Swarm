@@ -2,7 +2,7 @@
 name: webhook-contract
 description: Describe an inbound webhook before enabling it.
 version: 0.1.0
-author: Master Hermes
+author: Master Swarm
 license: MIT
 ---
 # Webhook contract

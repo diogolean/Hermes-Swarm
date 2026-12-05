@@ -8,5 +8,5 @@ mcp_servers:
     args:
       - "-y"
       - "@modelcontextprotocol/server-filesystem"
-      - "${MASTER_HERMES_MCP_ROOT}"
+      - "${MASTER_SWARM_MCP_ROOT}"
     enabled: false

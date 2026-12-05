@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from master_hermes.paths import repo_root
-from master_hermes.secret_scan import scan
+from master_swarm.paths import repo_root
+from master_swarm.secret_scan import scan
 
 
 def test_checkout_has_no_credential_shaped_text():
@@ -39,5 +39,5 @@ def test_gitignore_covers_secret_paths():
 
 def test_deploy_script_refuses_without_an_explicit_opt_in():
     script = (repo_root() / "deploy" / "oracle" / "deploy.sh").read_text(encoding="utf-8")
-    assert 'MASTER_HERMES_ALLOW_DEPLOY:-}" != "1"' in script
+    assert 'MASTER_SWARM_ALLOW_DEPLOY:-}" != "1"' in script
     assert "GITHUB_ACTIONS" in script

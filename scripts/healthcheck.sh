@@ -9,7 +9,7 @@ if ! command -v curl >/dev/null 2>&1; then
   echo "curl is required."
   exit 1
 fi
-code="$(curl --silent --show-error --output /tmp/master-hermes-health.json --write-out '%{http_code}' --max-time 5 "${url}" || true)"
+code="$(curl --silent --show-error --output /tmp/master-swarm-health.json --write-out '%{http_code}' --max-time 5 "${url}" || true)"
 if [[ "${code}" != "200" ]]; then
   echo "health check failed for ${url} (HTTP ${code:-none})."
   echo "The API server is off until API_SERVER_ENABLED=true and API_SERVER_KEY is set."

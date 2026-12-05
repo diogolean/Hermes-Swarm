@@ -24,7 +24,7 @@ SSH: password authentication off, root login off, one operator user. `deploy/ora
 ```bash
 export OCI_VAULT_ID=ocid1.vault.oc1...
 export OCI_COMPARTMENT_ID=ocid1.compartment.oc1...
-export MASTER_HERMES_ALLOW_SECRET_FETCH=1
+export MASTER_SWARM_ALLOW_SECRET_FETCH=1
 bash deploy/oracle/fetch-secrets.sh
 ```
 
@@ -32,10 +32,10 @@ bash deploy/oracle/fetch-secrets.sh
 
 ```bash
 bash deploy/oracle/preflight.sh
-MASTER_HERMES_ALLOW_DEPLOY=1 bash deploy/oracle/deploy.sh
+MASTER_SWARM_ALLOW_DEPLOY=1 bash deploy/oracle/deploy.sh
 ```
 
-`deploy.sh` exits 2 unless `MASTER_HERMES_ALLOW_DEPLOY=1`, and it exits 2 when `CI` or `GITHUB_ACTIONS` is set. Running it twice is `docker compose up -d`, which is the idempotent step.
+`deploy.sh` exits 2 unless `MASTER_SWARM_ALLOW_DEPLOY=1`, and it exits 2 when `CI` or `GITHUB_ACTIONS` is set. Running it twice is `docker compose up -d`, which is the idempotent step.
 
 6. Set the dashboard password inside the data volume before tunneling to port 9119:
 

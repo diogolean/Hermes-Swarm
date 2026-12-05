@@ -1,4 +1,4 @@
-# Master Hermes runtime compose.
+# Master Swarm runtime compose.
 #
 # The image is the official Hermes Agent image. The digest is the Docker Hub
 # `stable` tag observed on 2026-12-05. This file does not build a second agent.
@@ -10,7 +10,7 @@
 # no-new-privileges is not set: the official image uses s6-overlay to remap
 # HERMES_UID, and that path was not re-tested under a capability drop.
 
-name: master-hermes
+name: master-swarm
 
 services:
   gateway:

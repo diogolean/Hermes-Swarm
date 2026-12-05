@@ -2,7 +2,7 @@
 
 ## `hermes` is not on PATH
 
-The official install puts the binary in `~/.local/bin`. Open a new shell or add that directory to `PATH`. `scripts/dev-install.sh` will not download Hermes unless `MASTER_HERMES_INSTALL_RUNTIME=1`.
+The official install puts the binary in `~/.local/bin`. Open a new shell or add that directory to `PATH`. `scripts/dev-install.sh` will not download Hermes unless `MASTER_SWARM_INSTALL_RUNTIME=1`.
 
 ## `doctor` says the version does not match
 
@@ -14,7 +14,7 @@ The slot for that task has an empty provider or model. Set both environment vari
 
 ## `route` returns `rejected` and names the provider
 
-The provider id is not in `runtime/providers.json`. Run `python -m master_hermes catalog`. Aliases such as `or` and `claude` are accepted. Invented gateway names are not.
+The provider id is not in `runtime/providers.json`. Run `python -m master_swarm catalog`. Aliases such as `or` and `claude` are accepted. Invented gateway names are not.
 
 ## `custom` is rejected
 
@@ -26,7 +26,7 @@ Hermes 0.23.6 reads that key in `agent/subagents/config.py`. `hermes config get`
 
 ## Profile install prompts or refuses
 
-Pass `-y`. `scripts/install-profiles.sh` does. It also refuses to run until `MASTER_HERMES_INSTALL_PROFILES=1` and `HERMES_HOME` are both set, so it does not edit `~/.hermes` by surprise.
+Pass `-y`. `scripts/install-profiles.sh` does. It also refuses to run until `MASTER_SWARM_INSTALL_PROFILES=1` and `HERMES_HOME` are both set, so it does not edit `~/.hermes` by surprise.
 
 ## Dashboard or API is unreachable
 

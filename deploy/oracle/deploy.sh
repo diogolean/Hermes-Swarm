@@ -4,9 +4,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-if [[ "${MASTER_HERMES_ALLOW_DEPLOY:-}" != "1" ]]; then
+if [[ "${MASTER_SWARM_ALLOW_DEPLOY:-}" != "1" ]]; then
   echo "Refusing to deploy. Oracle deployment is prepared, not executed."
-  echo "On the instance, after preflight: MASTER_HERMES_ALLOW_DEPLOY=1 deploy/oracle/deploy.sh"
+  echo "On the instance, after preflight: MASTER_SWARM_ALLOW_DEPLOY=1 deploy/oracle/deploy.sh"
   exit 2
 fi
 if [[ -n "${GITHUB_ACTIONS:-}" || -n "${CI:-}" ]]; then
@@ -15,6 +15,6 @@ if [[ -n "${GITHUB_ACTIONS:-}" || -n "${CI:-}" ]]; then
 fi
 
 bash deploy/oracle/preflight.sh
-env_file="${MASTER_HERMES_ENV_FILE:-secrets/hermes.env}"
+env_file="${MASTER_SWARM_ENV_FILE:-secrets/hermes.env}"
 docker compose --env-file "${env_file}" up -d --remove-orphans
 docker compose ps

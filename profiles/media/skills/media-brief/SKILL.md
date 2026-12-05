@@ -2,7 +2,7 @@
 name: media-brief
 description: Write a brief before generating or analyzing media.
 version: 0.1.0
-author: Master Hermes
+author: Master Swarm
 license: MIT
 ---
 # Media brief

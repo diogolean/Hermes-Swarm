@@ -6,10 +6,10 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 
-from master_hermes.paths import repo_root
-from master_hermes.profiles import ProfileError, iter_profiles
-from master_hermes.providers import ProviderCatalogError, load_catalog
-from master_hermes.router.config import ConfigError, load_settings
+from master_swarm.paths import repo_root
+from master_swarm.profiles import ProfileError, iter_profiles
+from master_swarm.providers import ProviderCatalogError, load_catalog
+from master_swarm.router.config import ConfigError, load_settings
 
 
 @dataclass(frozen=True)

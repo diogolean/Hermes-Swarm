@@ -16,7 +16,7 @@ Production values are not required to build or test this repository. Do not past
 1. Create the secret in OCI Vault in a compartment used only by this host.
 2. Name it the same as the environment variable (`API_SERVER_KEY`, `OPENROUTER_API_KEY`, and so on).
 3. Grant the instance's dynamic group `read secret-bundles` on those secrets and nothing else. Do not grant `manage vaults`.
-4. On the instance, `MASTER_HERMES_ALLOW_SECRET_FETCH=1 deploy/oracle/fetch-secrets.sh` writes `secrets/hermes.env`. The script prints names, not values.
+4. On the instance, `MASTER_SWARM_ALLOW_SECRET_FETCH=1 deploy/oracle/fetch-secrets.sh` writes `secrets/hermes.env`. The script prints names, not values.
 
 Development keys, when you need them, go into Cursor's environment secret store. The cloud agent can read the names it was granted. It should not be granted the Oracle vault.
 

@@ -1,5 +1,5 @@
 # Optional TLS proxy. It is not started by `docker compose up`.
-# Enable it only after MASTER_HERMES_DOMAIN is set and dashboard auth exists:
+# Enable it only after MASTER_SWARM_DOMAIN is set and dashboard auth exists:
 #   docker compose -f docker-compose.yml -f docker-compose.edge.yml --profile edge up -d
 #
 # Published ports stay on loopback. See docs/oracle-deployment.md before

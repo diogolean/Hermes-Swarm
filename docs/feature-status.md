@@ -14,7 +14,7 @@ States mean what they say. A row is tested only when this environment ran that c
 | Model router auto/manual | Implemented and unit-tested | `python -m pytest` |
 | Quality escalation | Implemented and unit-tested | One step to the strong slot, then stop |
 | Transport fallback | Not reimplemented | Use `hermes fallback`. Technical failures do not escalate unless `ROUTER_ESCALATE_ON_TECHNICAL=true` |
-| Router calling Hermes | Partial | `master-hermes plan` prints argv. It does not execute Hermes and does not proxy the API |
+| Router calling Hermes | Partial | `master-swarm plan` prints argv. It does not execute Hermes and does not proxy the API |
 | Gateway and OpenAI-compatible API | Documented | Official ports 8642 and `/v1`. Compose does not enable the API until a key is set |
 | Dashboard | Documented, not started | `hermes dashboard`, port 9119. Auth is Hermes's, not a second login |
 | Open WebUI | Not installed | Compatible as an API client. Left out so there is one web UI |
@@ -24,6 +24,6 @@ States mean what they say. A row is tested only when this environment ran that c
 | Compose file | Written and schema-checked | Image not pulled. Docker is not installed here |
 | Container health | Partial | Compose checks that `hermes --version` runs and `/opt/data` exists. It does not call a model. `scripts/healthcheck.sh` probes `/health` and fails until the API server is on |
 | Backups | Scripted, not run | `scripts/backup.sh` calls `hermes backup`. It was not run, because a backup of the existing home would copy that home's secrets into `var/` |
-| Oracle deploy | Prepared, not executed | `deploy/oracle/deploy.sh` exits 2 without `MASTER_HERMES_ALLOW_DEPLOY=1` |
+| Oracle deploy | Prepared, not executed | `deploy/oracle/deploy.sh` exits 2 without `MASTER_SWARM_ALLOW_DEPLOY=1` |
 | OCI Vault | Scripted, not executed | `fetch-secrets.sh` requires the instance principal and an opt-in |
 | GitHub secret scanning product | Not enabled by this change | CI runs the local scanner. Turn on GitHub secret scanning and push protection in the repository settings |

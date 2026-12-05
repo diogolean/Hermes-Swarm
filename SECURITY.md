@@ -1,6 +1,6 @@
 # Security
 
-Master Hermes is secure only when the host, Hermes, and the secret store are. This file is the policy. The lifecycle steps are in [docs/credential-lifecycle.md](docs/credential-lifecycle.md).
+Master Swarm is secure only when the host, Hermes, and the secret store are. This file is the policy. The lifecycle steps are in [docs/credential-lifecycle.md](docs/credential-lifecycle.md).
 
 ## Rules
 
@@ -29,7 +29,7 @@ Do not copy the development `.env` onto the instance. Do not put the instance's 
 
 ## GitHub
 
-CI has `contents: read` and runs the unit tests plus `master-hermes secret-scan`.
+CI has `contents: read` and runs the unit tests plus `master-swarm secret-scan`.
 
 Enable GitHub secret scanning and push protection on the repository. This change cannot turn those settings on. Secret scanning is the backstop for credentials the local scanner does not know.
 

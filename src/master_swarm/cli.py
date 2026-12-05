@@ -7,22 +7,22 @@ import json
 import sys
 from pathlib import Path
 
-from master_hermes import __version__
-from master_hermes.doctor import run_checks
-from master_hermes.profiles import ProfileError, iter_profiles, render_profiles
-from master_hermes.providers import ProviderCatalogError, load_catalog
-from master_hermes.router.config import ConfigError, load_settings
-from master_hermes.router.decide import decide
-from master_hermes.router.escalate import escalate
-from master_hermes.router.plan import PlanError, invocation_plan
-from master_hermes.router.record import record_decision
-from master_hermes.router.validate import validate_response
-from master_hermes.secret_scan import scan
+from master_swarm import __version__
+from master_swarm.doctor import run_checks
+from master_swarm.profiles import ProfileError, iter_profiles, render_profiles
+from master_swarm.providers import ProviderCatalogError, load_catalog
+from master_swarm.router.config import ConfigError, load_settings
+from master_swarm.router.decide import decide
+from master_swarm.router.escalate import escalate
+from master_swarm.router.plan import PlanError, invocation_plan
+from master_swarm.router.record import record_decision
+from master_swarm.router.validate import validate_response
+from master_swarm.secret_scan import scan
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="master-hermes")
-    parser.add_argument("--version", action="version", version=f"master-hermes {__version__}")
+    parser = argparse.ArgumentParser(prog="master-swarm")
+    parser.add_argument("--version", action="version", version=f"master-swarm {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     route = sub.add_parser("route", help="choose a provider and model and record the decision")

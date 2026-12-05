@@ -13,7 +13,7 @@ fi
 command -v docker >/dev/null 2>&1 && ok "docker" || note "docker is not installed"
 docker compose version >/dev/null 2>&1 && ok "docker compose" || note "docker compose is not installed"
 
-env_file="${MASTER_HERMES_ENV_FILE:-secrets/hermes.env}"
+env_file="${MASTER_SWARM_ENV_FILE:-secrets/hermes.env}"
 if [[ ! -f "${env_file}" ]]; then
   note "missing ${env_file}; copy secrets/hermes.env.example and fill it from OCI Vault"
 else

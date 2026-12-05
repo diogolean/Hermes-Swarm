@@ -1,6 +1,6 @@
-# Master Hermes profile: research
+# Master Swarm profile: research
 # Model provider and model id are intentionally absent.
-# master-hermes render writes them from the operator environment.
+# master-swarm render writes them from the operator environment.
 
 memory:
   memory_enabled: true

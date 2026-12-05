@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install Master Hermes Python tools. Reuse an existing Hermes CLI.
+# Install Master Swarm Python tools. Reuse an existing Hermes CLI.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -12,8 +12,8 @@ fi
 
 echo "Hermes CLI is not on PATH."
 echo "Install the official runtime from https://hermes-agent.nousresearch.com/docs/getting-started/installation"
-echo "This script does not download it unless MASTER_HERMES_INSTALL_RUNTIME=1."
-if [[ "${MASTER_HERMES_INSTALL_RUNTIME:-}" != "1" ]]; then
+echo "This script does not download it unless MASTER_SWARM_INSTALL_RUNTIME=1."
+if [[ "${MASTER_SWARM_INSTALL_RUNTIME:-}" != "1" ]]; then
   exit 1
 fi
 curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash

@@ -9,8 +9,8 @@ from pathlib import Path
 
 import yaml
 
-from master_hermes.paths import profiles_dir, state_dir
-from master_hermes.router.config import RouterSettings
+from master_swarm.paths import profiles_dir, state_dir
+from master_swarm.router.config import RouterSettings
 
 REQUIRED_FILES = (
     "distribution.yaml",
@@ -121,7 +121,7 @@ def _apply_model(config_path: Path, profile: Profile, settings: RouterSettings) 
         model["base_url"] = settings.openai_compatible_base_url
     config["model"] = model
     header = (
-        "# Rendered by master-hermes. Do not commit this file.\n"
+        "# Rendered by master-swarm. Do not commit this file.\n"
         "# The model id came from the operator environment, not from this repository.\n"
     )
     config_path.write_text(header + yaml.safe_dump(config, sort_keys=False), encoding="utf-8")

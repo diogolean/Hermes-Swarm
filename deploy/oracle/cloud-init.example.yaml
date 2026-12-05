@@ -19,7 +19,7 @@ users:
       - ${HERMES_SSH_PUBLIC_KEY}
 
 write_files:
-  - path: /etc/ssh/sshd_config.d/master-hermes.conf
+  - path: /etc/ssh/sshd_config.d/master-swarm.conf
     content: |
       PasswordAuthentication no
       KbdInteractiveAuthentication no

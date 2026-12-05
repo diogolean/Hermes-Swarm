@@ -1,8 +1,8 @@
-# Master Hermes
+# Master Swarm
 
-Master Hermes is the control plane for a persistent [Hermes Agent](https://hermes-agent.nousresearch.com/) deployment. The official Hermes Agent is the runtime. This repository holds profiles, routing policy, Compose files, tests, and the Oracle deployment procedure.
+Master Swarm is the control plane for a persistent [Hermes Agent](https://hermes-agent.nousresearch.com/) deployment. The official Hermes Agent is the runtime. This repository holds profiles, routing policy, Compose files, tests, and the Oracle deployment procedure.
 
-The GitHub repository for this checkout is `hermes-swarm`. A separate repository named `master-hermes` was not created.
+The product name is Master Swarm. The GitHub repository is `hermes-swarm`. Hermes Agent remains the runtime underneath it.
 
 ## What is implemented
 
@@ -38,8 +38,8 @@ cd hermes-swarm
 python3 -m pip install -e ".[dev]"
 cp .env.example .env
 python -m pytest
-python -m master_hermes doctor
-python -m master_hermes profiles
+python -m master_swarm doctor
+python -m master_swarm profiles
 ```
 
 Fill provider and model values in `.env` from your provider's own catalog. The router rejects unknown provider ids and refuses to invent a model id.
@@ -50,7 +50,7 @@ Windows notes are in [docs/local-windows.md](docs/local-windows.md). Installatio
 
 ```text
 profiles/          Hermes profile distributions
-src/master_hermes/ Router, profile renderer, doctor, secret scan
+src/master_swarm/ Router, profile renderer, doctor, secret scan
 runtime/           Pinned Hermes version and provider catalog
 docker/            Caddyfile for the optional edge profile
 deploy/oracle/     Host scripts that do not run unless you opt in

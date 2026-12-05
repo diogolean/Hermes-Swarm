@@ -24,8 +24,8 @@ iex (irm https://hermes-agent.nousresearch.com/install.ps1)
 The Windows home is `%LOCALAPPDATA%\hermes`. WSL uses `~/.hermes`. Pick one and set `HERMES_HOME` explicitly before `scripts/install-profiles.sh`. Git Bash can run the shell scripts. PowerShell users can run the Python module directly:
 
 ```powershell
-py -3.11 -m master_hermes doctor
-py -3.11 -m master_hermes profiles
+py -3.11 -m master_swarm doctor
+py -3.11 -m master_swarm profiles
 ```
 
 ## Secrets on Windows

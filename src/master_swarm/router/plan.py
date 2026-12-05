@@ -5,7 +5,7 @@ The plan names environment variables. It does not copy secret values.
 
 from __future__ import annotations
 
-from master_hermes.router.decide import Decision
+from master_swarm.router.decide import Decision
 
 
 class PlanError(ValueError):

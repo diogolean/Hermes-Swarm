@@ -8,7 +8,7 @@ These commands assume the checkout is the working directory and Hermes is on `PA
 
 Until `API_SERVER_ENABLED=true` and a key is set, that request fails. That failure is the expected development state. The Compose healthcheck is narrower: it checks that the `hermes` binary runs and `/opt/data` exists. It does not prove that a model provider is reachable.
 
-`python -m master_hermes doctor` checks the catalog, the profiles, the router environment, the CLI version, and that `.env` is not sitting in the checkout.
+`python -m master_swarm doctor` checks the catalog, the profiles, the router environment, the CLI version, and that `.env` is not sitting in the checkout.
 
 ## Logs
 
@@ -27,7 +27,7 @@ This calls `hermes backup -o` into `var/backups/` when the CLI is present, and c
 Restore is opt-in because it overwrites a Hermes home:
 
 ```bash
-MASTER_HERMES_ALLOW_RESTORE=1 bash scripts/restore.sh /path/to/hermes-backup.zip
+MASTER_SWARM_ALLOW_RESTORE=1 bash scripts/restore.sh /path/to/hermes-backup.zip
 ```
 
 On Oracle, also snapshot the block volume that holds the Compose volume. The zip and the volume snapshot are two different recovery paths. Test a restore on a copy of the volume before you need it.

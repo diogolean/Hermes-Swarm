@@ -13,9 +13,9 @@ The media profile then rewrites an economy choice to `specialist`. A strong choi
 `ROUTING_MODE=manual` does not classify. Pass `--slot economy|strong|specialist` or `--provider` and `--model`.
 
 ```bash
-python -m master_hermes route --profile general --task "Summarize this note"
-python -m master_hermes route --profile developer --task "Threat model the gateway"
-python -m master_hermes plan --profile general --task "Summarize this note"
+python -m master_swarm route --profile general --task "Summarize this note"
+python -m master_swarm route --profile developer --task "Threat model the gateway"
+python -m master_swarm plan --profile general --task "Summarize this note"
 ```
 
 `route` appends a redacted JSON line to the decision log. `plan` prints the Hermes argv and does not launch it.
