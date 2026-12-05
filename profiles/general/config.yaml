@@ -1,0 +1,55 @@
+# Master Hermes profile: general
+# Model provider and model id are intentionally absent.
+# master-hermes render writes them from the operator environment.
+
+memory:
+  memory_enabled: true
+  user_profile_enabled: true
+  nudge_interval: 10
+
+group_sessions_per_user: true
+
+agent:
+  disabled_toolsets:
+    - terminal
+    - computer_use
+    - image_gen
+    - video_gen
+    - video
+    - cronjob
+    - kanban
+
+platform_toolsets:
+  cli:
+    - web
+    - file
+    - memory
+    - skills
+    - todo
+    - clarify
+    - session_search
+    - delegation
+  telegram: [web, memory, todo, clarify]
+  discord: [web, memory, todo, clarify]
+  slack: [web, memory, todo, clarify]
+
+delegation:
+  max_concurrent_children: 2
+  max_spawn_depth: 1
+  orchestrator_enabled: false
+
+approvals:
+  mode: manual
+  cron_mode: deny
+  single_query_mode: deny
+  unattended_mode: deny
+  destructive_slash_confirm: true
+  mcp_reload_confirm: true
+  deny:
+    - "rm -rf /*"
+    - "mkfs*"
+    - "shutdown*"
+    - "reboot*"
+    - "dd if=*"
+
+mcp_servers: {}

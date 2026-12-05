@@ -1,1 +1,61 @@
-# hermes-swarm
+# Master Hermes
+
+Master Hermes is the control plane for a persistent [Hermes Agent](https://hermes-agent.nousresearch.com/) deployment. The official Hermes Agent is the runtime. This repository holds profiles, routing policy, Compose files, tests, and the Oracle deployment procedure.
+
+The GitHub repository for this checkout is `hermes-swarm`. A separate repository named `master-hermes` was not created.
+
+## What is implemented
+
+| Area | State |
+| --- | --- |
+| Profile distributions for general, developer, research, automation, and media | Implemented |
+| Model router (`auto` and `manual`) with a recorded decision log | Implemented and unit-tested |
+| Hermes CLI invocation plan | Implemented. It does not call a provider |
+| Docker Compose for the official image, loopback ports, healthcheck | Written. The image was not started here |
+| Oracle deploy, vault fetch, and cloud-init examples | Written. They refuse to run without an explicit opt-in |
+| Secret scanning in CI | Implemented |
+| Native Hermes dashboard, gateway, sessions, memory, delegation, MCP, webhooks | Configured or documented. Not replaced |
+| Open WebUI, a PWA, and a live Oracle deployment | Not implemented |
+
+Details and limits are in [docs/feature-status.md](docs/feature-status.md).
+
+## Runtime
+
+Development on this environment used Hermes Agent **v0.23.6 (2026.9.24)**, already installed at `~/.hermes/hermes-agent`. Setup scripts reuse that CLI. They do not reinstall it.
+
+```bash
+hermes --version
+bash scripts/verify-runtime.sh
+```
+
+The Compose file pins `nousresearch/hermes-agent` to the Docker Hub `stable` digest recorded in [runtime/PIN](runtime/PIN). Docker is not installed in this development environment, so that image was not run.
+
+## Local use
+
+```bash
+git clone https://github.com/diogolean/hermes-swarm.git
+cd hermes-swarm
+python3 -m pip install -e ".[dev]"
+cp .env.example .env
+python -m pytest
+python -m master_hermes doctor
+python -m master_hermes profiles
+```
+
+Fill provider and model values in `.env` from your provider's own catalog. The router rejects unknown provider ids and refuses to invent a model id.
+
+Windows notes are in [docs/local-windows.md](docs/local-windows.md). Installation, routing, operations, and Oracle steps are under [docs/](docs/).
+
+## Layout
+
+```text
+profiles/          Hermes profile distributions
+src/master_hermes/ Router, profile renderer, doctor, secret scan
+runtime/           Pinned Hermes version and provider catalog
+docker/            Caddyfile for the optional edge profile
+deploy/oracle/     Host scripts that do not run unless you opt in
+```
+
+## Security
+
+Secrets stay in `.env` or `secrets/hermes.env`. Both are gitignored. `.env.example` has empty secret values. Read [SECURITY.md](SECURITY.md) before copying this repository onto a server.

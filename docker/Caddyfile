@@ -1,0 +1,6 @@
+# HTTP reverse proxy to the Hermes dashboard on the compose network.
+# Automatic HTTPS is not enabled. Put a real site address here only when
+# the DNS name and certificate strategy are yours. See docs/oracle-deployment.md.
+:80 {
+	reverse_proxy dashboard:9119
+}

@@ -1,0 +1,13 @@
+name: general
+version: 0.1.0
+description: Everyday questions, summaries, and light coordination across the other profiles.
+hermes_requires: ">=0.23.0"
+author: Master Hermes
+license: MIT
+env_requires:
+  - name: MH_PROFILE_MODEL_PROVIDER
+    description: Optional Hermes provider id for this profile. Leave empty to use the router.
+    required: false
+  - name: MH_PROFILE_MODEL
+    description: Optional model id copied from your provider. Do not invent one.
+    required: false
