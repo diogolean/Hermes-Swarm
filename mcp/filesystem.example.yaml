@@ -1,0 +1,12 @@
+# Example only. It is not loaded by any profile.
+# Add a server with `hermes mcp add` after you choose a directory that
+# this profile is allowed to see. Do not point it at the Hermes home.
+
+mcp_servers:
+  workspace:
+    command: npx
+    args:
+      - "-y"
+      - "@modelcontextprotocol/server-filesystem"
+      - "${HERMES_SWARM_MCP_ROOT}"
+    enabled: false

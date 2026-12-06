@@ -1,1 +1,62 @@
-# hermes-swarm
+# Hermes Swarm
+
+Hermes Swarm is the control plane for a persistent [Hermes Agent](https://hermes-agent.nousresearch.com/) deployment. The official Hermes Agent is the runtime. This repository holds profiles, routing policy, Compose files, tests, and the Oracle deployment procedure.
+
+The product name is Hermes Swarm. The GitHub repository is `hermes-swarm`. Hermes Agent remains the runtime underneath it.
+
+## What is implemented
+
+| Area | State |
+| --- | --- |
+| Profile distributions for general, developer, research, automation, and media | Implemented |
+| Model router (`auto` and `manual`) with DeepSeek execution | Implemented. `hermes-swarm session` launches Hermes with the selected model. `run` calls the API directly |
+| DeepSeek `deepseek-flash` and `deepseek-v4-pro` | Verified against the live model list and one smoke completion |
+| Docker Compose for the official image, loopback ports, healthcheck | Running on the dedicated VM. Gateway and dashboard are healthy |
+| Oracle deploy, vault fetch, Ubuntu bootstrap, and the dedicated-VM runbook | Bootstrap and the official agent ran on the existing VM. Vault fetch has not |
+| Secret inventory for development, staging, and production | Implemented and unit-tested. Tests use fake keys. The live smoke used the injected development key |
+| Secret scanning in CI | Implemented |
+| Native Hermes dashboard, gateway, sessions, memory, delegation, MCP, webhooks | Configured or documented. Not replaced |
+| Native dashboard on the VM, Tailscale serve, Telegram forum topics | Dashboard verified on loopback. Tailscale and Telegram wait for Cursor secrets. No PWA |
+
+Details and limits are in [docs/feature-status.md](docs/feature-status.md).
+
+## Runtime
+
+Development on this environment used Hermes Agent **v0.23.6 (2026.9.24)**, already installed at `~/.hermes/hermes-agent`. Setup scripts reuse that CLI. They do not reinstall it.
+
+```bash
+hermes --version
+bash scripts/verify-runtime.sh
+```
+
+The Compose file pins `nousresearch/hermes-agent` to the Docker Hub `stable` digest recorded in [runtime/PIN](runtime/PIN). Docker is not installed in this development environment, so that image was not run.
+
+## Local use
+
+```bash
+git clone https://github.com/diogolean/hermes-swarm.git
+cd hermes-swarm
+python3 -m pip install -e ".[dev]"
+cp .env.example .env
+python -m pytest
+python -m hermes_swarm doctor
+python -m hermes_swarm profiles
+```
+
+Fill provider and model values in `.env` from your provider's own catalog. The router rejects unknown provider ids and refuses to invent a model id.
+
+Windows notes are in [docs/local-windows.md](docs/local-windows.md). Installation, routing, operations, and Oracle steps are under [docs/](docs/).
+
+## Layout
+
+```text
+profiles/          Hermes profile distributions
+src/hermes_swarm/ Router, profile renderer, doctor, secret checks
+runtime/           Pinned Hermes version and provider catalog
+docker/            Caddyfile for the optional edge profile
+deploy/oracle/     Host scripts that do not run unless you opt in
+```
+
+## Security
+
+Development secrets stay in `.env` or in Cursor Environment Secrets. Staging and production secrets stay in OCI Vault under separate names. None of those values are in git. Read [docs/secrets.md](docs/secrets.md) and [SECURITY.md](SECURITY.md) before copying this repository onto a server.

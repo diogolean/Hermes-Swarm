@@ -1,0 +1,22 @@
+[project]
+name = "hermes-swarm"
+version = "0.1.0"
+description = "Control plane for a persistent Hermes Agent deployment"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+authors = [{name = "Hermes Swarm contributors"}]
+dependencies = ["PyYAML>=6"]
+
+[project.scripts]
+hermes-swarm = "hermes_swarm.cli:main"
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
