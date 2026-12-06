@@ -101,6 +101,23 @@ button[type="submit"], .new-agent {
 .row { display: flex; gap: 8px; }
 fieldset { border: 1px solid var(--line); border-radius: 12px; }
 #tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.connections { flex: 1; overflow: auto; padding: 16px; display: grid; gap: 12px; align-content: start; }
+.connection, .connection-form { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 12px; display: grid; gap: 8px; }
+.connection header { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+.connection .status { color: var(--gold-a); font-size: 0.85rem; }
+.scopes { display: flex; flex-wrap: wrap; gap: 8px; }
+.connection button, .connection-form button {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 8px 12px;
+  background: var(--surface-2);
+}
+.connection button.is-primary {
+  border: 0;
+  background: linear-gradient(180deg, #2fe0e8, var(--teal-deep));
+  color: #041416;
+  font-weight: 700;
+}
 .tasks { margin-top: 18px; }
 .tasks ul { margin: 8px 0 0; padding-left: 18px; color: var(--muted); }
 #close-sidebar, #open-sidebar, #open-panel, #close-panel { display: none; }

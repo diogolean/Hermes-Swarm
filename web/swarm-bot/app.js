@@ -79,6 +79,76 @@ function fillEditor() {
   $("archive").hidden = state.creating || agent.id === "general";
 }
 
+function showChat() {
+  $("connections").hidden = true;
+  $("transcript").hidden = false;
+  $("composer").hidden = false;
+}
+
+async function drawConnections() {
+  const data = await api("/api/connections");
+  state.connections = data;
+  const rows = data.presets.map((preset) => {
+    const saved = (data.connections || []).find((item) => item.id === preset.id);
+    const status = preset.blocked ? "blocked" : (saved ? (saved.status === "saved" ? "saved, not started" : saved.status) : "available");
+    const missing = saved && saved.missing && saved.missing.length ? `Needs ${saved.missing.join(", ")}` : "";
+    const scopes = saved ? state.agents.map((agent) => {
+      const checked = (saved.agents || []).includes(agent.id) ? "checked" : "";
+      return `<label><input type="checkbox" data-scope="${saved.id}" value="${agent.id}" ${checked}> ${escapeHtml(agent.name)}</label>`;
+    }).join("") : "";
+    return `<article class="connection">
+      <header><strong>${escapeHtml(preset.title)}</strong><span class="status">${escapeHtml(status)}</span></header>
+      <p>${escapeHtml(preset.note)}</p>
+      <p>${escapeHtml(missing)}</p>
+      <div class="row">
+        ${preset.blocked || saved ? "" : `<button type="button" class="is-primary" data-preset="${preset.id}">Add</button>`}
+        ${saved && !preset.blocked ? `<button type="button" class="is-primary" data-toggle="${saved.id}" data-enabled="${saved.enabled ? "1" : "0"}">${saved.enabled ? "Disable" : "Enable"}</button>` : ""}
+      </div>
+      ${scopes ? `<fieldset><legend>Agents</legend><div class="scopes">${scopes}</div></fieldset>` : ""}
+    </article>`;
+  }).join("");
+  const custom = (data.connections || []).filter((item) => !item.preset).map((item) => `
+    <article class="connection">
+      <header><strong>${escapeHtml(item.title)}</strong><span class="status">${escapeHtml(item.status === "saved" ? "saved, not started" : item.status)}</span></header>
+      <p>${escapeHtml(item.target)}</p>
+    </article>`).join("");
+  $("connection-list").innerHTML = rows + custom;
+  for (const button of $("connection-list").querySelectorAll("[data-preset]")) {
+    button.addEventListener("click", async () => {
+      try {
+        await api("/api/connections", { method: "POST", body: JSON.stringify({ preset: button.dataset.preset }) });
+        $("connection-error").textContent = "";
+        await drawConnections();
+      } catch (error) {
+        $("connection-error").textContent = error.message;
+      }
+    });
+  }
+  for (const button of $("connection-list").querySelectorAll("[data-toggle]")) {
+    button.addEventListener("click", async () => {
+      const turnOn = button.dataset.enabled !== "1";
+      try {
+        await api(`/api/connections/${button.dataset.toggle}/${turnOn ? "enable" : "disable"}`, { method: "POST", body: "{}" });
+        $("connection-error").textContent = "";
+        await drawConnections();
+      } catch (error) {
+        $("connection-error").textContent = error.message;
+      }
+    });
+  }
+  for (const box of $("connection-list").querySelectorAll("[data-scope]")) {
+    box.addEventListener("change", async () => {
+      const ident = box.dataset.scope;
+      const agents = [...$("connection-list").querySelectorAll(`[data-scope="${ident}"]:checked`)].map((item) => item.value);
+      try {
+        await api(`/api/connections/${ident}/agents`, { method: "POST", body: JSON.stringify({ agents }) });
+      } catch (error) {
+        $("connection-error").textContent = error.message;
+      }
+    });
+  }
+}
+
 function showModel(model) {
   state.model = model;
   $("model-line").textContent = `Active model: ${model}`;
@@ -87,6 +157,7 @@ function showModel(model) {
 }
 
 async function selectAgent(id) {
+  showChat();
   state.current = id;
   state.creating = false;
   const agent = currentAgent();
@@ -200,6 +271,36 @@ $("regen").addEventListener("click", async () => {
   if (index >= 0) state.agents[index] = data.agent;
   drawAgents();
   fillEditor();
+});
+$("open-connections").addEventListener("click", async () => {
+  $("transcript").hidden = true;
+  $("composer").hidden = true;
+  $("connections").hidden = false;
+  $("agent-name").textContent = "Conexões";
+  $("agent-desc").textContent = "MCP, presets, and REST tokens";
+  try {
+    await drawConnections();
+    $("connection-error").textContent = "";
+  } catch (error) {
+    $("connection-error").textContent = error.message;
+  }
+  $("sidebar").classList.remove("is-open");
+});
+$("connection-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const kind = $("connection-kind").value;
+  const target = $("connection-target").value.trim();
+  const secret = $("connection-secret").value.trim();
+  const payload = { kind, title: $("connection-title").value.trim(), secrets: secret ? [secret] : [] };
+  if (kind === "stdio") payload.command = ["npx", "-y", target];
+  else payload.url = target;
+  try {
+    await api("/api/connections", { method: "POST", body: JSON.stringify(payload) });
+    event.target.reset();
+    await drawConnections();
+  } catch (error) {
+    $("connection-error").textContent = error.message;
+  }
 });
 $("open-sidebar").addEventListener("click", () => $("sidebar").classList.add("is-open"));
 $("close-sidebar").addEventListener("click", () => $("sidebar").classList.remove("is-open"));

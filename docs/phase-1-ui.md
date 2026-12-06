@@ -4,6 +4,8 @@ The native Hermes dashboard stays the root chat UI. It is already in the officia
 
 The dashboard process listens on `0.0.0.0` inside the container so Docker can publish `127.0.0.1:9119`. Hermes treats that bind as public and exits unless a password hash exists. `deploy/oracle/set-dashboard-password.sh` writes the hash. The password file is `/srv/hermes/secrets/dashboard-password`, mode `600`, owner root. The username is `diogo`. The script does not print the password.
 
+The dashboard container cannot see the gateway process. `GATEWAY_HEALTH_URL=http://gateway:8642/health` is how it learns the gateway is up after a gateway recreate. The host publishes `8642` only on `127.0.0.1`. Tailscale does not serve that port. The API process still binds `0.0.0.0` inside its container, which is what Docker publishes, and Hermes logs a warning because the terminal backend stays `local`. A Docker terminal sandbox would need the host Docker socket. That socket is refused, and a nested daemon does not fit this 2 OCPU host, so the backend stays local.
+
 ## Tailscale
 
 Cloudflare is not used. Nothing is published on the public internet. The OCI security list stays TCP 22 and ICMP.
@@ -55,3 +57,5 @@ https://hermes-swarm.tail4bd83a.ts.net:8443
 ```
 
 The process is `hermes-swarm-bot.service` on `127.0.0.1:9120`. The browser never receives the gateway API key. Login uses the same username and password file as the dashboard. Agent definitions live in `/srv/hermes/swarm-bot/agents.json`, not in git. Archiving an agent closes its forum topic and leaves the history in place. General cannot be archived.
+
+Conexões is the catalog on that same site. A row can be a preset, an https MCP URL, a pinned `npx` or `uvx` command, or a REST base URL whose token stays in a named environment variable. The catalog file is `/srv/hermes/swarm-bot/connections.json`, mode 600. An agent uses a connection only after it is checked on that row. Send, delete, and publish require an approval; five minutes with no answer denies it. Saving a row does not start the remote process. WhatsApp's personal account is not a preset that can be turned on.

@@ -29,6 +29,7 @@
         <button id="close-sidebar" class="icon-button" type="button" aria-label="Close agents">×</button>
       </div>
       <button id="new-agent" class="new-agent" type="button">New agent</button>
+      <button id="open-connections" class="new-agent" type="button">Conexões</button>
       <ul id="agents"></ul>
     </aside>
     <main class="chat">
@@ -46,6 +47,25 @@
       </header>
       <p id="model-line" class="model-line">Active model: deepseek-flash</p>
       <div id="transcript" class="transcript"></div>
+      <section id="connections" class="connections" hidden>
+        <h2 class="gold">Conexões</h2>
+        <p class="hint">Every agent starts with none. Send, delete, and publish wait for approval. A timeout denies them. Saved means the choice is stored. The remote process is not started from this page.</p>
+        <p id="connection-error" class="error"></p>
+        <div id="connection-list"></div>
+        <form id="connection-form" class="connection-form">
+          <label>Name <input id="connection-title" required></label>
+          <label>Kind
+            <select id="connection-kind">
+              <option value="remote">MCP URL</option>
+              <option value="stdio">Pinned command</option>
+              <option value="rest">REST token</option>
+            </select>
+          </label>
+          <label>URL or pinned package <input id="connection-target" required></label>
+          <label>Secret name <input id="connection-secret" placeholder="BILLING_TOKEN"></label>
+          <button type="submit">Add</button>
+        </form>
+      </section>
       <form id="composer" class="composer">
         <textarea id="message" rows="1" placeholder="Message this agent" required></textarea>
         <button type="submit">Send</button>

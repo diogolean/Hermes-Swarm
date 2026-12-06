@@ -166,10 +166,54 @@ def test_ui_login_model_toggle_and_loopback(tmp_path: Path):
     status, page, _cookie = call("/")
     assert status == 200
     assert "Hermes Swarm Bot" in page
+    assert "Conexões" in page
     with pytest.raises(BotUIError):
         make_server("0.0.0.0", 0, directory, "ui-pass", b"session-secret", "http://127.0.0.1:9", "")
     assert check_login("diogo", "ui-pass", "ui-pass")
     assert not check_login("diogo", "nope", "ui-pass")
+    server.shutdown()
+
+
+def test_connections_api_refuses_a_secret_value(tmp_path: Path):
+    from hermes_swarm.connections import Catalog
+
+    directory = AgentDirectory(tmp_path / "agents.json", tmp_path / "sessions.json")
+    catalog = Catalog(tmp_path / "connections.json", present=lambda name: False)
+    server = make_server("127.0.0.1", 0, directory, "ui-pass", b"session-secret", "http://127.0.0.1:9", "", catalog)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    login = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/login",
+        data=json.dumps({"username": "diogo", "password": "ui-pass"}).encode(),
+        method="POST",
+    )
+    with urllib.request.urlopen(login, timeout=5) as response:
+        cookie = (response.headers.get("Set-Cookie") or "").split(";", 1)[0]
+
+    def post(path: str, payload: dict):
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}{path}",
+            data=json.dumps(payload).encode(),
+            method="POST",
+            headers={"Cookie": cookie, "Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as response:
+                return response.status, json.loads(response.read().decode())
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode())
+
+    status, body = post("/api/connections", {"preset": "filesystem"})
+    assert status == 201
+    assert body["connection"]["status"] == "disabled"
+    status, body = post("/api/connections/filesystem/enable", {})
+    assert status == 200
+    assert body["connection"]["status"] == "saved"
+    status, body = post("/api/connections", {"kind": "rest", "title": "Hooks", "url": "https://hooks.example/v1", "token": "not-a-real-token-value"})
+    assert status == 400
+    stored = (tmp_path / "connections.json").read_text(encoding="utf-8")
+    assert "not-a-real-token-value" not in stored
     server.shutdown()
 
 

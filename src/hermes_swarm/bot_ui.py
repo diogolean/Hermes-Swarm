@@ -37,6 +37,7 @@ from hermes_swarm.bot_agents import (
     topic_routes,
     validate_agent,
 )
+from hermes_swarm.connections import Catalog, ConnectionError
 from hermes_swarm.paths import repo_root
 
 WEB_ROOT = repo_root() / "web" / "swarm-bot"
@@ -249,6 +250,7 @@ class BotHandler(BaseHTTPRequestHandler):
     api_base: str
     api_key: str
     web_root: Path
+    catalog: Catalog | None = None
 
     def log_message(self, fmt: str, *args) -> None:
         return
@@ -291,7 +293,10 @@ class BotHandler(BaseHTTPRequestHandler):
             self._guard(lambda: self._json(200, {"model": self.directory.active_model(key), "default_model": FLASH_MODEL}))
             return
         if path == "/api/tasks":
-            self._guard(lambda: self._json(200, {"tasks": [], "approvals": []}))
+            self._guard(lambda: self._json(200, {"tasks": [], "approvals": self._pending_approvals()}))
+            return
+        if path == "/api/connections":
+            self._guard(lambda: self._json(200, self._catalog().public()))
             return
         if path == "/manifest.webmanifest":
             self._file("manifest.webmanifest", "application/manifest+json")
@@ -338,6 +343,11 @@ class BotHandler(BaseHTTPRequestHandler):
                 reply = self.directory.command(str(body.get("text") or ""), str(body.get("session") or "telegram"), True)
                 self._json(200, {"reply": reply or ""})
                 return
+            if path == "/api/connections":
+                self._add_connection()
+                return
+            if self._connection_action(path):
+                return
             parts = path.strip("/").split("/")
             if len(parts) == 4 and parts[:2] == ["api", "agents"] and parts[3] == "archive":
                 agent = self.directory.archive(parts[2])
@@ -348,7 +358,7 @@ class BotHandler(BaseHTTPRequestHandler):
                 self._json(200, {"agent": agent.public(), "avatar": polygon_svg(agent.avatar_seed)})
                 return
             self._json(404, {"error": "not found"})
-        except (AgentError, BotUIError, json.JSONDecodeError) as exc:
+        except (AgentError, BotUIError, ConnectionError, json.JSONDecodeError) as exc:
             self._json(400, {"error": public_error(str(exc), self.api_key)})
 
     def do_PATCH(self) -> None:
@@ -389,6 +399,55 @@ class BotHandler(BaseHTTPRequestHandler):
         reply = _sse_text(raw) or raw[-2000:]
         self._json(200, {"model": model, "reply": reply})
 
+    def _catalog(self) -> Catalog:
+        if self.catalog is None:
+            raise BotUIError("connections are not configured")
+        return self.catalog
+
+    def _pending_approvals(self) -> list[dict]:
+        if self.catalog is None:
+            return []
+        return self.catalog.public()["approvals"]
+
+    def _add_connection(self) -> None:
+        body = self._read_json()
+        if body.get("preset"):
+            conn = self._catalog().add_preset(str(body["preset"]))
+        else:
+            conn = self._catalog().add_custom(body)
+        self._json(201, {"connection": conn.public(self._catalog().present)})
+
+    def _connection_action(self, path: str) -> bool:
+        parts = path.strip("/").split("/")
+        if len(parts) == 4 and parts[:2] == ["api", "connections"]:
+            ident, action = parts[2], parts[3]
+            body = self._read_json()
+            catalog = self._catalog()
+            if action == "enable":
+                conn = catalog.set_enabled(ident, True)
+            elif action == "disable":
+                conn = catalog.set_enabled(ident, False)
+            elif action == "agents":
+                conn = catalog.set_agents(ident, list(body.get("agents") or []))
+            else:
+                return False
+            self._json(200, {"connection": conn.public(catalog.present)})
+            return True
+        if len(parts) == 3 and parts[:2] == ["api", "approvals"] and parts[2] == "request":
+            body = self._read_json()
+            approval = self._catalog().request_approval(
+                str(body.get("connection") or ""),
+                str(body.get("agent") or ""),
+                str(body.get("action") or ""),
+            )
+            self._json(201, {"approval": approval.public()})
+            return True
+        if len(parts) == 4 and parts[:2] == ["api", "approvals"]:
+            approval = self._catalog().decide(parts[2], str(self._read_json().get("decision") or ""))
+            self._json(200, {"approval": approval.public()})
+            return True
+        return False
+
     def _login(self) -> None:
         body = self._read_json()
         if not check_login(str(body.get("username") or ""), str(body.get("password") or ""), self.password):
@@ -415,7 +474,16 @@ class BotHandler(BaseHTTPRequestHandler):
         self._send(200, path.read_bytes(), content_type)
 
 
-def make_server(host: str, port: int, directory: AgentDirectory, password: str, secret: bytes, api_base: str, api_key: str) -> ThreadingHTTPServer:
+def make_server(
+    host: str,
+    port: int,
+    directory: AgentDirectory,
+    password: str,
+    secret: bytes,
+    api_base: str,
+    api_key: str,
+    catalog: Catalog | None = None,
+) -> ThreadingHTTPServer:
     if host != "127.0.0.1":
         raise BotUIError("the bot UI binds loopback only")
 
@@ -428,6 +496,7 @@ def make_server(host: str, port: int, directory: AgentDirectory, password: str, 
     Bound.api_base = api_base
     Bound.api_key = api_key
     Bound.web_root = WEB_ROOT
+    Bound.catalog = catalog
     return ThreadingHTTPServer((host, port), Bound)
 
 
@@ -443,6 +512,7 @@ def main() -> None:
         secret_path.write_text(os.urandom(32).hex(), encoding="utf-8")
         secret_path.chmod(0o600)
     directory = AgentDirectory(store, sessions)
+    catalog = Catalog(Path(os.environ.get("HERMES_SWARM_CONNECTIONS", "/srv/hermes/swarm-bot/connections.json")))
     if os.environ.get("HERMES_SWARM_BOT_LIVE") == "1":
         from hermes_swarm.bot_host import live_directory
 
@@ -457,6 +527,7 @@ def main() -> None:
         secret_path.read_text(encoding="utf-8").strip().encode(),
         os.environ.get("HERMES_SWARM_API_BASE", "http://127.0.0.1:8642"),
         api_key,
+        catalog,
     )
     server.serve_forever()
 

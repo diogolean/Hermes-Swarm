@@ -23,5 +23,7 @@ First Hermes Swarm control-plane drop.
 - Tailscale Serve is on for the native dashboard at the MagicDNS root. Funnel is not used.
 - Hermes Swarm Bot is a separate tailnet site on port 8443. The saved model stays `deepseek-flash`. `deepseek-v4-pro` is chosen per topic with `/v4` and `/flash`, and per chat with the panel toggle.
 - Named profiles inherit the DeepSeek provider and key from the host secret file. `hermes-swarm profile-health` fails if any installed profile cannot reach `deepseek-flash`.
+- The dashboard probes the gateway over the Compose network, so a gateway recreate no longer leaves Gateway Status stopped. Host port 8642 stays on loopback.
+- Swarm Bot has a Conexões catalog for presets, a remote MCP URL, a pinned stdio command, and a REST token name. Agents start with no connection. Send, delete, and publish wait for approval, and a five-minute timeout denies them. Secret values are refused.
 
 Not in this version: a public URL, Open WebUI, or Tailscale Funnel.
