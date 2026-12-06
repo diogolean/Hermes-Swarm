@@ -20,6 +20,7 @@ from hermes_swarm.router.escalate import escalate
 from hermes_swarm.router.execute import execute_task
 from hermes_swarm.hermes_session import SessionError, run_turn
 from hermes_swarm.inference.health import check_providers
+from hermes_swarm.profile_provider import ProfileProviderError, apply_installed_profiles, probe_profile, read_env_value
 from hermes_swarm.router.plan import PlanError, invocation_plan
 from hermes_swarm.router.record import record_decision
 from hermes_swarm.router.validate import validate_response
@@ -62,6 +63,9 @@ def main(argv: list[str] | None = None) -> int:
     session.add_argument("--image", default="")
     session.add_argument("--format", default="text", choices=["text", "stream-json"])
     sub.add_parser("health", help="check verified providers without printing credentials")
+    profiles_health = sub.add_parser("profile-health", help="fail unless every installed profile can reach deepseek-flash")
+    profiles_health.add_argument("--home", required=True)
+    profiles_health.add_argument("--secret-file", required=True)
     sub.add_parser("providers", help="list provider adapters and whether each one has been tested")
 
     validate = sub.add_parser("validate", help="validate a JSON response file")
@@ -111,9 +115,11 @@ def main(argv: list[str] | None = None) -> int:
             return _session(args)
         if args.command == "health":
             return _health()
+        if args.command == "profile-health":
+            return _profile_health(Path(args.home), Path(args.secret_file))
         if args.command == "providers":
             return _providers()
-    except (ConfigError, ProfileError, ProviderCatalogError, PlanError, SecretError, InferenceError, SessionError, OSError, json.JSONDecodeError) as exc:
+    except (ConfigError, ProfileError, ProfileProviderError, ProviderCatalogError, PlanError, SecretError, InferenceError, SessionError, OSError, json.JSONDecodeError) as exc:
         print("error: " + redact(str(exc), extra=configured_secret_values()), file=sys.stderr)
         return 2
     print(f"error: unknown command {args.command}", file=sys.stderr)
@@ -222,6 +228,23 @@ def _health() -> int:
     if not called:
         return 0
     return 0 if all(item.get("ok") for item in called) else 1
+
+
+def _profile_health(home: Path, secret_file: Path) -> int:
+    import urllib.request
+
+    key = read_env_value(secret_file, "DEEPSEEK_API_KEY")
+    names = apply_installed_profiles(home, key)
+    failed = False
+    for name in names:
+        try:
+            result = probe_profile(home / "profiles" / name, opener=urllib.request.urlopen)
+        except ProfileProviderError as exc:
+            print(f"fail {name}: {exc}")
+            failed = True
+            continue
+        print(f"ok {name} {result['model']} {result['reply']}")
+    return 1 if failed else 0
 
 
 def _providers() -> int:

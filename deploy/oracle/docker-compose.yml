@@ -18,7 +18,6 @@ services:
     environment:
       HERMES_UID: ${HERMES_UID:-10000}
       HERMES_GID: ${HERMES_GID:-10000}
-      API_SERVER_ENABLED: ${API_SERVER_ENABLED:-false}
       API_SERVER_HOST: 0.0.0.0
     volumes:
       - /srv/hermes:/opt/data

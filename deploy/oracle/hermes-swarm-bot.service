@@ -1,0 +1,20 @@
+[Unit]
+Description=Hermes Swarm Bot loopback UI
+After=network-online.target docker.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ubuntu/hermes-deploy
+Environment=PYTHONPATH=/home/ubuntu/hermes-deploy/src
+Environment=HERMES_SWARM_ROOT=/home/ubuntu/hermes-deploy
+Environment=HERMES_SWARM_BOT_HOST=127.0.0.1
+Environment=HERMES_SWARM_BOT_PORT=9120
+Environment=HERMES_SWARM_BOT_LIVE=1
+Environment=HERMES_SWARM_HOME=/srv/hermes
+Environment=HERMES_SWARM_BOT_OWNER=10000:10000
+ExecStart=/usr/bin/python3 -m hermes_swarm.bot_ui
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

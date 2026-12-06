@@ -20,4 +20,8 @@ First Hermes Swarm control-plane drop.
 - The VM joined the tailnet as `hermes-swarm`. MagicDNS is `https://hermes-swarm.tail4bd83a.ts.net`. Serve stays off until the tailnet admin enables it. Funnel is not used.
 - The native Telegram gateway polls as `@HermesSwarmCoreBot` for one allowed user. Forum topics are created after the first group message, because `getUpdates` had no chat id.
 
-Not in this version: a public URL, Open WebUI, a PWA, or Tailscale Funnel.
+- Tailscale Serve is on for the native dashboard at the MagicDNS root. Funnel is not used.
+- Hermes Swarm Bot is a separate tailnet site on port 8443. The saved model stays `deepseek-flash`. `deepseek-v4-pro` is chosen per topic with `/v4` and `/flash`, and per chat with the panel toggle.
+- Named profiles inherit the DeepSeek provider and key from the host secret file. `hermes-swarm profile-health` fails if any installed profile cannot reach `deepseek-flash`.
+
+Not in this version: a public URL, Open WebUI, or Tailscale Funnel.
