@@ -14,7 +14,7 @@ The instance exists. It was not created by this repository. Do not modify the Om
 | Login | `ubuntu`, SSH key only |
 | Cost | Free tier |
 
-SSH to `163.176.215.116` was tested by the operator. The private path from `10.0.0.115` to `10.0.0.30:22` is open. This repository has not logged in: `HERMES_VM_HOST`, `HERMES_VM_USER`, and `HERMES_VM_SSH_KEY` were not in the development environment. Bootstrap and Compose have not been run.
+SSH to `163.176.215.116` was tested by the operator. On 6 December 2026 this environment logged in with `HERMES_VM_HOST`, `HERMES_VM_USER`, and `HERMES_VM_SSH_KEY`, ran `deploy/oracle/bootstrap-ubuntu.sh` from commit `caf05d4`, and started the official Hermes Agent with `docker compose -f deploy/oracle/docker-compose.yml up -d`. The swarm router was not deployed, and `deploy/oracle/deploy.sh` was not used. A TCP connect from this VM to `10.0.0.30:22` succeeded. No other traffic was sent to that host.
 
 ## Network
 
@@ -44,8 +44,28 @@ bash deploy/oracle/validate.sh
 
 The bootstrap installs Docker, the Compose plugin, fail2ban, and ufw. ufw allows SSH and `10.0.0.0/24`, and denies other inbound traffic. It creates `/srv/hermes/secrets/hermes.env` mode `600`, owned by root, with no secret value. It does not start Hermes.
 
-After the key exists only on that host, a later `docker compose -f deploy/oracle/docker-compose.yml up -d` is a separate operator step. Do not run it until the swarm is ready to serve. `deploy/oracle/deploy.sh` still refuses without `HERMES_SWARM_ALLOW_DEPLOY=1`.
+After the key exists only on that host, `docker compose -f deploy/oracle/docker-compose.yml up -d` starts the official agent. That command has been run on this instance. It does not deploy the swarm router. `deploy/oracle/deploy.sh` still refuses without `HERMES_SWARM_ALLOW_DEPLOY=1`.
 
 `validate.sh` checks the compose file and `hermes --version` when the binary is installed. It does not read the env file.
 
 The image digest in `deploy/oracle/docker-compose.yml` is the multi-arch manifest `sha256:0baca7f8fc79c3cac0b06d3537e8d2e98b5ee1283f2d7d73a763d42cabfa579b`. It includes `linux/arm64`. Compose restarts with `unless-stopped`. Gateway and dashboard share `/srv/hermes` mounted at `/opt/data`.
+
+## Runtime
+
+Bootstrap finished and left Hermes stopped. The later Compose start pulled `nousresearch/hermes-agent` digest `sha256:0baca7f8fc79c3cac0b06d3537e8d2e98b5ee1283f2d7d73a763d42cabfa579b` for arm64.
+
+`deploy/oracle/validate.sh` on the VM printed:
+
+```text
+ok compose
+hermes is not on PATH; version check skipped
+validate passed
+```
+
+The host has no `hermes` binary. Inside the gateway container, `hermes --version` printed `Hermes Agent v0.23.6 (2026.9.24)`. The gateway container is healthy. It listens on `127.0.0.1:8642`. A request to `http://127.0.0.1:8642/` returned HTTP 404.
+
+The dashboard command is `--host 0.0.0.0` so Docker can publish `127.0.0.1:9119`. The pinned image refuses that bind when no dashboard auth provider is configured, and the container exits. `restart: unless-stopped` starts it again. The published address stays `127.0.0.1:9119`. No public rule was added for 8642 or 9119.
+
+`/srv/hermes/secrets/hermes.env` is mode `600`, owner root, and names `DEEPSEEK_API_KEY`. The value is not in this repository.
+
+ufw is active: deny incoming, allow `22/tcp`, allow from `10.0.0.0/24`. The security list is still TCP 22 and ICMP. The host also listens on port 111. That listener was already present, and ufw does not allow it from the public side. The private-subnet rule does reach it.

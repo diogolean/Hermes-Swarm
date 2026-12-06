@@ -15,9 +15,9 @@ No separate Grokbot thread was available from this development environment. The 
 ## What is verified here
 
 - Hermes Agent v0.23.6 accepts `--provider deepseek` and `-m deepseek-flash` or `deepseek-v4-pro`.
-- The pinned image digest lists `linux/arm64` and `linux/amd64`. The image was not pulled. Docker is not installed in this environment.
+- The pinned image digest lists `linux/arm64` and `linux/amd64`. The arm64 image was pulled on the VM. Docker is not installed in this development environment.
 - `hermes dashboard --host 127.0.0.1 --port 9119` answered HTTP 200 on loopback. `/api/sessions` and `/api/config` answered 401.
 
 ## Instance
 
-`hermes-swarm` exists in `sa-saopaulo-1`: 2 OCPU, 12 GB, 100 GB boot, Ubuntu 24.04.5 aarch64, public `163.176.215.116`, private `10.0.0.115`. The security list allows TCP 22 and ICMP. The operator confirmed SSH and the private path to `10.0.0.30:22`. This environment did not receive `HERMES_VM_HOST`, `HERMES_VM_USER`, or `HERMES_VM_SSH_KEY`, so it did not log in. Compose has not been started. The gateway has not been started.
+`hermes-swarm` exists in `sa-saopaulo-1`: 2 OCPU, 12 GB, 100 GB boot, Ubuntu 24.04.5 aarch64, public `163.176.215.116`, private `10.0.0.115`. The security list allows TCP 22 and ICMP. Bootstrap from commit `caf05d4` completed, and the official agent Compose is up. The gateway container is healthy on `127.0.0.1:8642`. The dashboard container exits until an auth provider is configured for its in-container `0.0.0.0` bind. A TCP connect to `10.0.0.30:22` succeeded. No other traffic was sent to that host. The swarm router was not deployed.
