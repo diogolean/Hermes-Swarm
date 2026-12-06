@@ -1,0 +1,66 @@
+# Hermes Agent on the dedicated Ubuntu VM.
+# Bind-mounts the host directory /srv/hermes at /opt/data.
+# Does not interpolate provider keys. Those stay in
+# /srv/hermes/secrets/hermes.env, mode 600, owned by root.
+# The image digest is the multi-arch `stable` manifest observed on 2026-12-05.
+# It lists linux/amd64 and linux/arm64. Docker on aarch64 pulls the arm64 image.
+
+name: hermes-swarm
+
+services:
+  gateway:
+    image: nousresearch/hermes-agent@sha256:0baca7f8fc79c3cac0b06d3537e8d2e98b5ee1283f2d7d73a763d42cabfa579b
+    restart: unless-stopped
+    command: ["gateway", "run"]
+    env_file:
+      - path: /srv/hermes/secrets/hermes.env
+        required: false
+    environment:
+      HERMES_UID: ${HERMES_UID:-10000}
+      HERMES_GID: ${HERMES_GID:-10000}
+      API_SERVER_ENABLED: ${API_SERVER_ENABLED:-false}
+      API_SERVER_HOST: 0.0.0.0
+    volumes:
+      - /srv/hermes:/opt/data
+    ports:
+      - "127.0.0.1:${HERMES_API_PORT:-8642}:8642"
+    mem_limit: ${HERMES_MEMORY_LIMIT:-2g}
+    cpus: "${HERMES_CPU_LIMIT:-1.0}"
+    pids_limit: 512
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD-SHELL", "hermes --version >/dev/null && test -d /opt/data"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
+
+  dashboard:
+    image: nousresearch/hermes-agent@sha256:0baca7f8fc79c3cac0b06d3537e8d2e98b5ee1283f2d7d73a763d42cabfa579b
+    restart: unless-stopped
+    command: ["dashboard", "--host", "0.0.0.0", "--no-open", "--skip-build"]
+    depends_on:
+      gateway:
+        condition: service_healthy
+    env_file:
+      - path: /srv/hermes/secrets/hermes.env
+        required: false
+    environment:
+      HERMES_UID: ${HERMES_UID:-10000}
+      HERMES_GID: ${HERMES_GID:-10000}
+    volumes:
+      - /srv/hermes:/opt/data
+    ports:
+      - "127.0.0.1:${HERMES_DASHBOARD_PORT:-9119}:9119"
+    mem_limit: ${HERMES_MEMORY_LIMIT:-2g}
+    cpus: "${HERMES_CPU_LIMIT:-1.0}"
+    pids_limit: 512
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"

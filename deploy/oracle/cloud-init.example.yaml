@@ -1,4 +1,5 @@
-# Example only. Supply the public key through OCI at instance creation.
+# Example only. The supported host setup is deploy/oracle/bootstrap-ubuntu.sh.
+# Supply the public key through OCI at instance creation.
 # Do not commit a private key, a tenancy OCID, or a real public key.
 
 #cloud-config

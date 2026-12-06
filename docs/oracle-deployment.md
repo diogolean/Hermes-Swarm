@@ -1,6 +1,6 @@
 # Oracle deployment
 
-This is the procedure for a later host. It was not run. The development agent has no Oracle credentials and must not be given them.
+This is the procedure for a later host. It was not run. The development agent has no Oracle credentials and must not be given them. The dedicated-VM size, subnet, and IAM policy are in [oci-vm.md](oci-vm.md). `deploy/oracle/bootstrap-ubuntu.sh` prepares Ubuntu 24.04 aarch64 and does not start Hermes.
 
 ## Target
 
