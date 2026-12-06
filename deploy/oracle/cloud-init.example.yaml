@@ -25,7 +25,7 @@ write_files:
       PasswordAuthentication no
       KbdInteractiveAuthentication no
       PermitRootLogin no
-      AllowUsers hermes
+      AllowUsers ubuntu hermes
 
 runcmd:
   - systemctl enable --now docker

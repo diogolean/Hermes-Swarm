@@ -18,9 +18,6 @@ No separate Grokbot thread was available from this development environment. The 
 - The pinned image digest lists `linux/arm64` and `linux/amd64`. The image was not pulled. Docker is not installed in this environment.
 - `hermes dashboard --host 127.0.0.1 --port 9119` answered HTTP 200 on loopback. `/api/sessions` and `/api/config` answered 401.
 
-## Blocked on the VM
+## Instance
 
-- Tenancy type is still unknown, so the A1.Flex size is not chosen.
-- No instance, private address, security list, or IAM policy has been created from this repository.
-- Compose has not been started. The gateway has not been started.
-- A private-network check from the new address to Omni has not been run.
+`hermes-swarm` exists in `sa-saopaulo-1`: 2 OCPU, 12 GB, 100 GB boot, Ubuntu 24.04.5 aarch64, public `163.176.215.116`, private `10.0.0.115`. The security list allows TCP 22 and ICMP. The operator confirmed SSH and the private path to `10.0.0.30:22`. This environment did not receive `HERMES_VM_HOST`, `HERMES_VM_USER`, or `HERMES_VM_SSH_KEY`, so it did not log in. Compose has not been started. The gateway has not been started.

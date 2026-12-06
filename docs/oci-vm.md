@@ -1,24 +1,24 @@
 # Dedicated Hermes VM
 
-This runbook describes a second instance in the existing Sao Paulo VCN. Nothing in this repository creates it. Do not modify the Omni-Engine VM (`VM.Standard.A1.Flex`, 2 OCPU, 12 GB, private address `10.0.0.30`).
+The instance exists. It was not created by this repository. Do not modify the Omni-Engine VM (`VM.Standard.A1.Flex`, 2 OCPU, 12 GB, private address `10.0.0.30`).
 
-The tenancy billing type was not confirmed. Pick the size after checking the A1 quota. Stay at or under US$15 per month.
+| | hermes-swarm |
+| --- | --- |
+| Shape | `VM.Standard.A1.Flex` |
+| Size | 2 OCPU, 12 GB memory, 100 GB boot |
+| Image | Ubuntu 24.04.5 aarch64 |
+| Region | `sa-saopaulo-1` |
+| Subnet | `10.0.0.0/24` |
+| Public address | `163.176.215.116` |
+| Private address | `10.0.0.115` |
+| Login | `ubuntu`, SSH key only |
+| Cost | Free tier |
 
-| | Free quota still available on PAYG | Always Free quota already used |
-| --- | --- | --- |
-| Shape | `VM.Standard.A1.Flex` | `VM.Standard.A1.Flex` |
-| OCPU | 2 | 1 |
-| Memory | 12 GB | 6 GB |
-| Boot volume | 100 GB | 50 GB |
-| Expected cost | US$0 while the free A1 allowance covers it | about US$13.87 per month |
-
-Region `sa-saopaulo-1`, availability domain AD-1, subnet `10.0.0.0/24`. The new address must be a free `10.0.0.x` address so the instance can reach Omni at `10.0.0.30`. Do not create another VCN. Do not add a second block volume; `/srv/hermes` is a directory on the boot disk.
-
-Image: Ubuntu 24.04 aarch64. Put the instance and its boot volume in a compartment used only by this stack. Attach the existing subnet. Do not grant this user manage rights on the Omni instance.
+SSH to `163.176.215.116` was tested by the operator. The private path from `10.0.0.115` to `10.0.0.30:22` is open. This repository has not logged in: `HERMES_VM_HOST`, `HERMES_VM_USER`, and `HERMES_VM_SSH_KEY` were not in the development environment. Bootstrap and Compose have not been run.
 
 ## Network
 
-Security list and network security group ingress: TCP 22 from the operator address only. No ingress for 8642 or 9119. Those ports are published on the host loopback by Compose. Egress TCP 443 is enough for the image pull and the DeepSeek API. Private traffic to `10.0.0.30` stays inside the VCN.
+The security list allows only TCP 22 and ICMP. Do not add a public rule for 8642 or 9119. Compose publishes those ports on the host loopback. Private traffic to `10.0.0.30` stays inside the VCN.
 
 ## Identity
 
@@ -34,7 +34,7 @@ Replace `<vcn-compartment>` with the compartment that already holds the subnet. 
 
 ## First login
 
-SSH as the operator user with a key. Password login and root login are turned off by `deploy/oracle/bootstrap-ubuntu.sh`.
+SSH as `ubuntu` with the dedicated key. Password login and root login are turned off by `deploy/oracle/bootstrap-ubuntu.sh`. The script keeps the invoking sudo user, default `ubuntu`, in `AllowUsers` together with `hermes`, so that login is not removed.
 
 ```bash
 sudo HERMES_SWARM_ALLOW_BOOTSTRAP=1 HERMES_SSH_PUBLIC_KEY='ssh-ed25519 AAAA... operator' \

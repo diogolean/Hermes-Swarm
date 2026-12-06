@@ -86,11 +86,20 @@ if [[ -f /home/hermes/.ssh/authorized_keys ]]; then
 fi
 
 install -d -m 755 /etc/ssh/sshd_config.d
-cat > /etc/ssh/sshd_config.d/hermes-swarm.conf << 'EOF'
+admin_user="${SUDO_USER:-ubuntu}"
+if [[ "${admin_user}" == "root" || -z "${admin_user}" ]]; then
+  admin_user="ubuntu"
+fi
+if [[ "${admin_user}" == "hermes" ]]; then
+  allow_users="hermes"
+else
+  allow_users="${admin_user} hermes"
+fi
+cat > /etc/ssh/sshd_config.d/hermes-swarm.conf << EOF
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin no
-AllowUsers hermes
+AllowUsers ${allow_users}
 EOF
 systemctl reload ssh || systemctl reload sshd
 

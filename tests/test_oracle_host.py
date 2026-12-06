@@ -38,6 +38,8 @@ def test_bootstrap_refuses_cursor_cloud_and_ci():
     for needle in (
         "PasswordAuthentication no",
         "PermitRootLogin no",
+        "AllowUsers ${allow_users}",
+        "SUDO_USER:-ubuntu",
         "fail2ban",
         "ufw allow 22/tcp",
         'HERMES_SWARM_PRIVATE_CIDR:-10.0.0.0/24',

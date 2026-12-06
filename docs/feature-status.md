@@ -28,7 +28,7 @@ States mean what they say. A row is tested only when this environment ran that c
 | Backups | Tested on the isolated home | `hermes backup -q` did not include `profiles/<name>/state.db`. `scripts/backup.sh` now archives `profiles/` without `.env` or `cache/`, and it skips the default `~/.hermes` |
 | Oracle deploy | Prepared, not executed | `deploy/oracle/deploy.sh` exits 2 without `HERMES_SWARM_ALLOW_DEPLOY=1` |
 | Ubuntu VM bootstrap | Written, not executed | `deploy/oracle/bootstrap-ubuntu.sh` exits 2 in Cursor Cloud and without the opt-in. It does not start Hermes. `validate.sh` checks the compose file and `hermes --version` without reading secrets |
-| Dedicated OCI instance | Documented, not created | `docs/oci-vm.md`. No instance, volume, or policy was created. The Omni host at `10.0.0.30` was not changed |
+| Dedicated OCI instance | Created, not bootstrapped from here | `docs/oci-vm.md`. Name `hermes-swarm`, public `163.176.215.116`, private `10.0.0.115`. The SSH secrets were not in this environment, so bootstrap and Compose were not run. The Omni host at `10.0.0.30` was not changed |
 | OCI Vault | Scripted, not executed | `fetch-secrets.sh` requires the instance principal, an opt-in, and `HERMES_SWARM_ENV` of staging or production. It refuses Cursor Cloud. It was not run against Oracle |
 | Secret inventory and checks | Implemented and unit-tested | `secrets/inventory.yaml`, `.env.example`, `hermes-swarm secrets check`. Development does not require a credential. Staging and production are separate vault names |
 | GitHub secret scanning product | Not enabled by this change | CI runs the local scanner. Turn on GitHub secret scanning and push protection in the repository settings |
