@@ -22,6 +22,7 @@ from hermes_swarm.bot_agents import (
     profile_files,
     topic_routes,
 )
+from hermes_swarm.connections import Catalog
 from hermes_swarm.bot_ui import (
     AgentDirectory,
     BotUIError,
@@ -214,6 +215,117 @@ def test_connections_api_refuses_a_secret_value(tmp_path: Path):
     assert status == 400
     stored = (tmp_path / "connections.json").read_text(encoding="utf-8")
     assert "not-a-real-token-value" not in stored
+    server.shutdown()
+
+
+def test_panel_chat_returns_the_model_reply(tmp_path: Path):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Gateway(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args) -> None:
+            return
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or "0")
+            self.rfile.read(length)
+            if self.path.endswith("/chat/stream"):
+                payload = b'event: assistant.delta\ndata: {"delta": "pong from the model"}\n\n'
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+            else:
+                payload = b'{"object":"hermes.session"}'
+                self.send_response(201)
+                self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    gateway = ThreadingHTTPServer(("127.0.0.1", 0), Gateway)
+    gateway_thread = threading.Thread(target=gateway.serve_forever, daemon=True)
+    gateway_thread.start()
+    directory = AgentDirectory(tmp_path / "agents.json", tmp_path / "sessions.json")
+    phrase = "panel-gateway-key"
+    server = make_server(
+        "127.0.0.1",
+        0,
+        directory,
+        "ui-pass",
+        b"session-secret",
+        f"http://127.0.0.1:{gateway.server_address[1]}",
+        phrase,
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    login = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/login",
+        data=json.dumps({"username": "diogo", "password": "ui-pass"}).encode(),
+        method="POST",
+    )
+    with urllib.request.urlopen(login, timeout=5) as response:
+        cookie = (response.headers.get("Set-Cookie") or "").split(";", 1)[0]
+    chat = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/chat",
+        data=json.dumps({"agent": "general", "message": "Reply with pong.", "session": "panel:general"}).encode(),
+        method="POST",
+        headers={"Cookie": cookie, "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(chat, timeout=5) as response:
+        body = json.loads(response.read().decode())
+    assert body["reply"] == "pong from the model"
+    assert phrase not in json.dumps(body)
+    server.shutdown()
+    gateway.shutdown()
+
+
+def test_telegram_panel_login_hides_the_session(tmp_path: Path):
+    phrase = "session-value-not-shown"
+    directory = AgentDirectory(tmp_path / "agents.json", tmp_path / "sessions.json")
+    catalog = Catalog(tmp_path / "connections.json")
+    server = make_server(
+        "127.0.0.1",
+        0,
+        directory,
+        "ui-pass",
+        b"session-secret",
+        "http://127.0.0.1:9",
+        "",
+        catalog,
+        telegram_session_path=tmp_path / "telegram-user.session",
+        login_writer=lambda code: phrase if code == "12345" else "",
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    login = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/login",
+        data=json.dumps({"username": "diogo", "password": "ui-pass"}).encode(),
+        method="POST",
+    )
+    with urllib.request.urlopen(login, timeout=5) as response:
+        cookie = (response.headers.get("Set-Cookie") or "").split(";", 1)[0]
+
+    def post(payload: dict):
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/connections/telegram-user/login",
+            data=json.dumps(payload).encode(),
+            method="POST",
+            headers={"Cookie": cookie, "Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as response:
+                return response.status, response.read().decode()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read().decode()
+
+    status, body = post({"session": phrase})
+    assert status == 400
+    assert phrase not in body
+    status, body = post({"code": "12345"})
+    assert status == 200
+    assert phrase not in body
+    assert json.loads(body) == {"ok": True}
+    assert (tmp_path / "telegram-user.session").read_text(encoding="utf-8").strip() == phrase
     server.shutdown()
 
 

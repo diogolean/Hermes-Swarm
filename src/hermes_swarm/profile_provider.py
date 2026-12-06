@@ -17,6 +17,7 @@ from hermes_swarm.inference.deepseek import DEEPSEEK_BASE_URL, ECONOMY_MODEL
 
 PROVIDER = "deepseek"
 KEY_NAME = "DEEPSEEK_API_KEY"
+GATEWAY_KEY_NAME = "API_SERVER_KEY"
 CHAT_URL = DEEPSEEK_BASE_URL + "/v1/chat/completions"
 BEGIN = "# hermes-swarm-provider: begin"
 END = "# hermes-swarm-provider: end"
@@ -102,6 +103,53 @@ def ensure_profile_provider(home: Path, profile: str, api_key: str) -> None:
     env_path.write_text("\n".join(kept) + "\n", encoding="utf-8")
     env_path.chmod(0o600)
     _own(env_path)
+
+
+def resolve_gateway_api_key(home: Path, key_file: Path | None = None) -> str:
+    """Use the key Hermes loads from the home ``.env``. That file overrides the process env."""
+    preferred = read_env_value(home / ".env", GATEWAY_KEY_NAME)
+    if preferred:
+        return preferred
+    if key_file is not None and key_file.is_file():
+        text = key_file.read_text(encoding="utf-8").strip()
+        if text and "\n" not in text and "\r" not in text:
+            return text
+    return os.environ.get(GATEWAY_KEY_NAME, "").strip()
+
+
+def ensure_profile_gateway_key(home: Path, profile: str, gateway_key: str) -> None:
+    """Copy the gateway key into one profile ``.env`` so ``/p/<profile>`` accepts it."""
+    root = assert_profile_home(home)
+    key = gateway_key.strip()
+    if not key or "\n" in key or "\r" in key:
+        raise ProfileProviderError(f"{profile} has no gateway key")
+    folder = root / "profiles" / profile
+    if not folder.is_dir():
+        raise ProfileProviderError(f"{profile} is not installed")
+    config = folder / "config.yaml"
+    if config.is_file() and key in config.read_text(encoding="utf-8"):
+        raise ProfileProviderError(f"{profile} config must not contain the gateway key")
+    env_path = folder / ".env"
+    lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.is_file() else []
+    prefix = GATEWAY_KEY_NAME + "="
+    kept = [line for line in lines if not line.startswith(prefix) and not line.startswith("export " + prefix)]
+    kept.append(prefix + key)
+    env_path.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    env_path.chmod(0o600)
+    _own(env_path)
+
+
+def sync_profile_gateway_keys(home: Path, gateway_key: str) -> list[str]:
+    root = assert_profile_home(home)
+    profiles = root / "profiles"
+    if not profiles.is_dir():
+        return []
+    names = []
+    for path in sorted(profiles.iterdir()):
+        if path.is_dir() and (path / "config.yaml").is_file():
+            ensure_profile_gateway_key(root, path.name, gateway_key)
+            names.append(path.name)
+    return names
 
 
 def apply_installed_profiles(home: Path, api_key: str) -> list[str]:

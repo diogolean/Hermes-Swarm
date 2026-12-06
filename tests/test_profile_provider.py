@@ -11,9 +11,11 @@ from hermes_swarm.profile_provider import (
     ProfileProviderError,
     apply_installed_profiles,
     ensure_model_text,
+    ensure_profile_gateway_key,
     ensure_profile_provider,
     probe_profile,
     read_env_value,
+    resolve_gateway_api_key,
 )
 
 
@@ -79,6 +81,22 @@ def test_probe_fails_closed_without_printing_the_key(tmp_path: Path):
     with pytest.raises(ProfileProviderError) as caught:
         probe_profile(tmp_path / "profiles" / "research", opener=broken)
     assert phrase not in str(caught.value)
+
+
+def test_home_env_wins_the_gateway_key(tmp_path: Path):
+    phrase = "home-gateway-key"
+    other = "file-gateway-key"
+    (tmp_path / ".env").write_text("API_SERVER_KEY=" + phrase + "\n", encoding="utf-8")
+    key_file = tmp_path / "api-server-key"
+    key_file.write_text(other + "\n", encoding="utf-8")
+    assert resolve_gateway_api_key(tmp_path, key_file) == phrase
+    _profile(tmp_path, "general")
+    ensure_profile_gateway_key(tmp_path, "general", phrase)
+    config = (tmp_path / "profiles" / "general" / "config.yaml").read_text(encoding="utf-8")
+    env = (tmp_path / "profiles" / "general" / ".env").read_text(encoding="utf-8")
+    assert phrase not in config
+    assert phrase in env
+    assert other not in env
 
 
 def test_model_text_replaces_an_existing_block():

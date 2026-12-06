@@ -17,6 +17,16 @@ from urllib.parse import urlparse
 
 SANDBOX_ROOT = "/srv/hermes/sandbox"
 APPROVAL_TIMEOUT = timedelta(minutes=5)
+DEVELOPMENT = "development"
+PIPEDREAM_SECRETS = (
+    "PIPEDREAM_CLIENT_ID",
+    "PIPEDREAM_CLIENT_SECRET",
+    "PIPEDREAM_PROJECT_ID",
+    "PIPEDREAM_ENVIRONMENT",
+)
+GOOGLE_SECRETS = ("GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET")
+GITHUB_SECRETS = ("GITHUB_PAT",)
+TELEGRAM_SECRETS = ("TELEGRAM_API_ID", "TELEGRAM_API_HASH")
 _SLUG = re.compile(r"^[a-z][a-z0-9-]{1,40}$")
 _ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{2,40}$")
 _PIN = re.compile(r"(@[0-9][0-9A-Za-z._-]*|==[0-9][0-9A-Za-z._+-]*)$")
@@ -43,6 +53,8 @@ class Preset:
     secrets: tuple[str, ...]
     note: str
     blocked: bool = False
+    provider: str = ""
+    app_slug: str = ""
 
 
 PRESETS: tuple[Preset, ...] = (
@@ -52,8 +64,10 @@ PRESETS: tuple[Preset, ...] = (
         "remote",
         "https://gmailmcp.googleapis.com/mcp/v1",
         (),
-        ("GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"),
-        "Google Cloud personal-mode OAuth client, Desktop, AI-agent flag on. Same client as Calendar and Drive.",
+        GOOGLE_SECRETS,
+        "Native Google OAuth web client, shared with Calendar and Drive. Send and delete wait for approval.",
+        provider="google",
+        app_slug="gmail",
     ),
     Preset(
         "calendar",
@@ -61,8 +75,10 @@ PRESETS: tuple[Preset, ...] = (
         "remote",
         "https://calendarmcp.googleapis.com/mcp/v1",
         (),
-        ("GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"),
-        "Uses the Gmail client's Calendar scopes.",
+        GOOGLE_SECRETS,
+        "Same Google OAuth client as Gmail. Send and delete wait for approval.",
+        provider="google",
+        app_slug="calendar",
     ),
     Preset(
         "drive",
@@ -70,8 +86,10 @@ PRESETS: tuple[Preset, ...] = (
         "remote",
         "https://drivemcp.googleapis.com/mcp/v1",
         (),
-        ("GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"),
-        "Uses the Gmail client's Drive scopes.",
+        GOOGLE_SECRETS,
+        "Same Google OAuth client as Gmail. Send and delete wait for approval.",
+        provider="google",
+        app_slug="drive",
     ),
     Preset(
         "telegram-user",
@@ -79,8 +97,9 @@ PRESETS: tuple[Preset, ...] = (
         "stdio",
         "telethon",
         (),
-        ("TELEGRAM_API_ID", "TELEGRAM_API_HASH"),
-        "MTProto user session from my.telegram.org. Separate from the bot token. The session file stays under /srv/hermes/secrets.",
+        TELEGRAM_SECRETS,
+        "API id and hash from my.telegram.org. The one-time login stores the session under /srv/hermes/secrets and never prints it.",
+        provider="telegram",
     ),
     Preset(
         "github",
@@ -88,8 +107,9 @@ PRESETS: tuple[Preset, ...] = (
         "remote",
         "https://api.githubcopilot.com/mcp/",
         (),
-        ("GITHUB_PAT",),
-        "Fine-grained personal access token. Writes wait for approval.",
+        GITHUB_SECRETS,
+        "Fine-grained personal access token. Repository contents, issues, and pull requests read. Writes wait for approval.",
+        provider="github",
     ),
     Preset(
         "notion",
@@ -98,7 +118,8 @@ PRESETS: tuple[Preset, ...] = (
         "https://mcp.notion.com/mcp",
         (),
         (),
-        "Hosted OAuth on the tailnet. Create NOTION_API_TOKEN only if that consent cannot stay on the tailnet.",
+        "Remote MCP with OAuth dynamic registration. No app to create first. Pipedream is only the free fallback.",
+        provider="dcr",
     ),
     Preset(
         "slack",
@@ -106,8 +127,19 @@ PRESETS: tuple[Preset, ...] = (
         "remote",
         "https://mcp.slack.com/mcp",
         (),
-        ("SLACK_BOT_TOKEN",),
-        "Internal Slack app. No public Events API URL.",
+        (),
+        "Remote MCP with OAuth dynamic registration. No public Events API URL.",
+        provider="dcr",
+    ),
+    Preset(
+        "linear",
+        "Linear",
+        "remote",
+        "https://mcp.linear.app/mcp",
+        (),
+        (),
+        "Remote MCP with OAuth dynamic registration. No app to create first.",
+        provider="dcr",
     ),
     Preset(
         "whatsapp",
@@ -125,8 +157,9 @@ PRESETS: tuple[Preset, ...] = (
         "remote",
         "https://mcp.cloudflare.com/mcp",
         (),
-        ("CLOUDFLARE_API_TOKEN",),
-        "API token with only the permissions you want. DNS and firewall changes wait for approval.",
+        (),
+        "Remote MCP with OAuth dynamic registration. DNS and firewall changes wait for approval.",
+        provider="dcr",
     ),
     Preset(
         "vercel",
@@ -134,8 +167,9 @@ PRESETS: tuple[Preset, ...] = (
         "remote",
         "https://mcp.vercel.com",
         (),
-        ("HERMES_VERCEL_TOKEN",),
-        "Account token. Deploys wait for approval.",
+        (),
+        "Remote MCP with OAuth dynamic registration. Deploys wait for approval.",
+        provider="dcr",
     ),
     Preset(
         "oci",
@@ -242,23 +276,29 @@ class Connection:
     note: str = ""
     blocked: bool = False
     preset: str = ""
+    provider: str = ""
+    app_slug: str = ""
 
     def missing(self, present: Callable[[str], bool]) -> list[str]:
         return [name for name in self.secrets if not present(name)]
 
-    def status(self, present: Callable[[str], bool]) -> str:
+    def status(self, present: Callable[[str], bool], environment: str = DEVELOPMENT, session_ready: bool = False) -> str:
         if self.blocked:
             return "blocked"
+        if self.provider == "pipedream" and environment != DEVELOPMENT:
+            return "development_only"
         missing = self.missing(present)
         if missing:
             return "needs_secret"
+        if self.provider == "telegram" and not session_ready:
+            return "needs_login"
         if self.transport == "policy":
             return "needs_policy"
         if not self.enabled:
             return "disabled"
         return "saved"
 
-    def public(self, present: Callable[[str], bool]) -> dict[str, Any]:
+    def public(self, present: Callable[[str], bool], environment: str = DEVELOPMENT, session_ready: bool = False) -> dict[str, Any]:
         return {
             "id": self.id,
             "title": self.title,
@@ -271,7 +311,9 @@ class Connection:
             "agents": self.agents,
             "note": self.note,
             "preset": self.preset,
-            "status": self.status(present),
+            "provider": self.provider,
+            "app_slug": self.app_slug,
+            "status": self.status(present, environment, session_ready),
         }
 
 
@@ -318,11 +360,15 @@ class Catalog:
         *,
         present: Callable[[str], bool] | None = None,
         allow_browser: bool = False,
+        environment: Callable[[], str] | None = None,
+        session_ready: Callable[[str], bool] | None = None,
     ) -> None:
         self.path = path
         self.approvals_path = approvals_path or path.with_name("approvals.json")
         self.present = present or _env_present
         self.allow_browser = allow_browser
+        self.environment = environment or _environment
+        self.session_ready = session_ready or (lambda _ident: False)
         self.connections: dict[str, Connection] = {}
         self.approvals: dict[str, Approval] = {}
         self._load()
@@ -355,6 +401,8 @@ class Catalog:
                     "note": item.note,
                     "blocked": item.blocked,
                     "preset": item.preset,
+                    "provider": item.provider,
+                    "app_slug": item.app_slug,
                 }
                 for item in self.connections.values()
             ]
@@ -376,10 +424,15 @@ class Catalog:
                     "secrets": list(item.secrets),
                     "note": item.note,
                     "blocked": item.blocked,
+                    "provider": item.provider,
+                    "app_slug": item.app_slug,
                 }
                 for item in PRESETS
             ],
-            "connections": [item.public(self.present) for item in self.connections.values()],
+            "connections": [
+                item.public(self.present, self.environment(), self.session_ready(item.id))
+                for item in self.connections.values()
+            ],
             "approvals": [item.public() for item in self.approvals.values() if item.state == "pending"],
         }
 
@@ -397,6 +450,8 @@ class Catalog:
             note=preset.note,
             blocked=preset.blocked,
             preset=preset.id,
+            provider=preset.provider,
+            app_slug=preset.app_slug,
         )
         self.connections[conn.id] = conn
         self.save()
@@ -413,14 +468,22 @@ class Catalog:
             raise ConnectionError("choose a short unused id")
         if kind == "remote":
             target = _https_url(str(payload.get("url") or ""))
-            command: list[str] = []
+            command = []
             secrets = _secret_names(payload.get("secrets") or [])
             transport = "remote"
+            provider = str(payload.get("provider") or "dcr")
+            app_slug = str(payload.get("app_slug") or "")
+            if provider not in {"dcr", "pipedream"}:
+                raise ConnectionError("remote provider must be dcr or pipedream")
+            if provider == "pipedream" and not re.fullmatch(r"[a-z][a-z0-9_]{1,40}", app_slug):
+                raise ConnectionError("Pipedream needs an app slug")
         elif kind == "stdio":
             command = _pinned_command([str(part) for part in payload.get("command") or []])
             target = command[2] if len(command) > 2 else command[-1]
             secrets = _secret_names(payload.get("secrets") or [])
             transport = "stdio"
+            provider = ""
+            app_slug = ""
         elif kind == "rest":
             target = _https_url(str(payload.get("url") or ""))
             command = []
@@ -428,6 +491,8 @@ class Catalog:
             if not secrets:
                 raise ConnectionError("name the environment variable that holds the token")
             transport = "rest"
+            provider = ""
+            app_slug = ""
         else:
             raise ConnectionError("kind must be remote, stdio, or rest")
         conn = Connection(
@@ -438,6 +503,8 @@ class Catalog:
             command=command,
             secrets=secrets,
             note=str(payload.get("note") or "")[:240],
+            provider=provider,
+            app_slug=app_slug,
         )
         self.connections[conn.id] = conn
         self.save()
@@ -447,6 +514,8 @@ class Catalog:
         conn = self._get(ident)
         if conn.blocked:
             raise ConnectionError(conn.note or "this preset stays off")
+        if enabled and conn.provider == "pipedream" and self.environment() != DEVELOPMENT:
+            raise ConnectionError("Pipedream stays on the free development environment")
         if enabled and conn.missing(self.present):
             missing = ", ".join(conn.missing(self.present))
             raise ConnectionError(f"missing {missing}")
@@ -520,7 +589,8 @@ class Catalog:
 
     def authorize(self, agent_id: str, connection_id: str, action: str, moment: datetime | None = None) -> str:
         conn = self._get(connection_id)
-        if conn.status(self.present) != "saved":
+        ready = self.session_ready(connection_id) if conn.provider == "telegram" else False
+        if conn.status(self.present, self.environment(), ready) != "saved":
             raise ConnectionError("connection is not saved for use")
         if agent_id not in conn.agents:
             raise ConnectionError("this agent is not allowed to use that connection")
@@ -566,3 +636,7 @@ def _secret_names(values: Any) -> list[str]:
 
 def _env_present(name: str) -> bool:
     return bool(os.environ.get(name, "").strip())
+
+
+def _environment() -> str:
+    return os.environ.get("PIPEDREAM_ENVIRONMENT", DEVELOPMENT).strip() or DEVELOPMENT

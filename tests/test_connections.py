@@ -72,6 +72,45 @@ def test_custom_entries_reject_secret_values_and_unpinned_commands(tmp_path: Pat
     assert "super-secret" not in text
 
 
+def test_native_and_fallback_routes(tmp_path: Path):
+    catalog = Catalog(tmp_path / "connections.json", present=_present(set()))
+    github = catalog.add_preset("github")
+    assert github.provider == "github"
+    assert "GITHUB_PAT" in github.secrets
+    with pytest.raises(ConnectionError, match="GITHUB_PAT"):
+        catalog.set_enabled("github", True)
+    telegram = catalog.add_preset("telegram-user")
+    assert telegram.public(catalog.present)["status"] == "needs_secret"
+    ready = Catalog(
+        tmp_path / "telegram.json",
+        present=_present({"TELEGRAM_API_ID", "TELEGRAM_API_HASH"}),
+    )
+    ready.add_preset("telegram-user")
+    assert ready.connections["telegram-user"].public(ready.present)["status"] == "needs_login"
+    logged = Catalog(
+        tmp_path / "logged.json",
+        present=_present({"TELEGRAM_API_ID", "TELEGRAM_API_HASH"}),
+        session_ready=lambda ident: ident == "telegram-user",
+    )
+    logged.add_preset("telegram-user")
+    logged.set_enabled("telegram-user", True)
+    assert logged.connections["telegram-user"].public(logged.present, session_ready=True)["status"] == "saved"
+    fallback = Catalog(tmp_path / "fallback.json", environment=lambda: "production")
+    fallback.add_custom(
+        {
+            "kind": "remote",
+            "title": "Other App",
+            "url": "https://remote.mcp.pipedream.net/v3",
+            "provider": "pipedream",
+            "app_slug": "asana",
+        }
+    )
+    with pytest.raises(ConnectionError, match="development"):
+        fallback.set_enabled("other-app", True)
+    assert catalog.add_preset("notion").provider == "dcr"
+    assert catalog.add_preset("gmail").provider == "google"
+
+
 def test_scope_and_approval_timeout_denies(tmp_path: Path):
     start = datetime(2026, 12, 6, 18, 0, tzinfo=timezone.utc)
     catalog = Catalog(tmp_path / "connections.json", present=_present(set()))

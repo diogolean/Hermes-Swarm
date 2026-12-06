@@ -379,6 +379,19 @@ HERMES_SWARM_INSTALL_PROFILES=
 HERMES_SWARM_INSTALL_RUNTIME=
 HERMES_SWARM_REQUIRE_RUNTIME=
 
+# Conexões. Empty until the matching Cursor secrets exist.
+# Google is one OAuth web client. Telegram personal is the userbot, not the bot token.
+# GitHub is a fine-grained PAT. Pipedream stays on the free development environment.
+GOOGLE_OAUTH_CLIENT_ID=
+GOOGLE_OAUTH_CLIENT_SECRET=
+TELEGRAM_API_ID=
+TELEGRAM_API_HASH=
+GITHUB_PAT=
+PIPEDREAM_CLIENT_ID=
+PIPEDREAM_CLIENT_SECRET=
+PIPEDREAM_PROJECT_ID=
+PIPEDREAM_ENVIRONMENT=
+
 # Provider credentials from runtime/providers.json.
 # Set only the variables for the provider you select. Each environment has its own value.
 # Staging and production copies live in OCI Vault as <environment>-<NAME>.

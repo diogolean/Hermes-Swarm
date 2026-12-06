@@ -49,7 +49,11 @@
       <div id="transcript" class="transcript"></div>
       <section id="connections" class="connections" hidden>
         <h2 class="gold">Conexões</h2>
-        <p class="hint">Every agent starts with none. Send, delete, and publish wait for approval. A timeout denies them. Saved means the choice is stored. The remote process is not started from this page.</p>
+        <p class="hint">Google, Telegram pessoal e GitHub são nativos. Notion, Slack e Linear conectam por OAuth automático. Pipedream só entra na conta grátis, em development. Enviar, apagar e publicar pedem a sua aprovação.</p>
+        <form id="telegram-login" hidden>
+          <label>Código do Telegram <input id="telegram-code" inputmode="numeric" autocomplete="one-time-code"></label>
+          <button class="is-primary" type="submit">Entrar</button>
+        </form>
         <p id="connection-error" class="error"></p>
         <div id="connection-list"></div>
         <form id="connection-form" class="connection-form">

@@ -6,4 +6,6 @@ Hermes Swarm Bot is a second surface on the same tailnet, at `https://hermes-swa
 
 The browser talks only to this UI. The UI calls the Hermes API on `127.0.0.1:8642` with a key that stays in `/srv/hermes/secrets`. Login reuses the dashboard username and the password file already on the host.
 
+Connections stay on that same site. Google, Telegram personal, and GitHub are native. Notion, Slack, and Linear use OAuth dynamic registration. Pipedream is the free development fallback for anything else, and production is refused. Send, delete, and publish still wait for approval.
+
 The saved model default remains `deepseek-flash`. `deepseek-v4-pro` is a per-session choice: `/v4` and `/flash` in the current Telegram topic, and the model toggle in each Swarm Bot chat. A new agent profile receives that same provider. The API key stays in the profile `.env` under the Hermes home, copied from the host secret file, and is never stored in the profile `config.yaml`.

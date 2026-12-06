@@ -102,6 +102,7 @@ async function drawConnections() {
       <p>${escapeHtml(missing)}</p>
       <div class="row">
         ${preset.blocked || saved ? "" : `<button type="button" class="is-primary" data-preset="${preset.id}">Add</button>`}
+        ${saved && !preset.blocked && saved.provider ? `<button type="button" class="is-primary" data-connect="${saved.id}">Connect</button>` : ""}
         ${saved && !preset.blocked ? `<button type="button" class="is-primary" data-toggle="${saved.id}" data-enabled="${saved.enabled ? "1" : "0"}">${saved.enabled ? "Disable" : "Enable"}</button>` : ""}
       </div>
       ${scopes ? `<fieldset><legend>Agents</legend><div class="scopes">${scopes}</div></fieldset>` : ""}
@@ -113,12 +114,40 @@ async function drawConnections() {
       <p>${escapeHtml(item.target)}</p>
     </article>`).join("");
   $("connection-list").innerHTML = rows + custom;
+  const waiting = (data.connections || []).some((item) => item.status === "needs_login");
+  $("telegram-login").hidden = !waiting;
   for (const button of $("connection-list").querySelectorAll("[data-preset]")) {
     button.addEventListener("click", async () => {
       try {
         await api("/api/connections", { method: "POST", body: JSON.stringify({ preset: button.dataset.preset }) });
         $("connection-error").textContent = "";
         await drawConnections();
+      } catch (error) {
+        $("connection-error").textContent = error.message;
+      }
+    });
+  }
+  for (const button of $("connection-list").querySelectorAll("[data-connect]")) {
+    button.addEventListener("click", async () => {
+      try {
+        const data = await api(`/api/connections/${button.dataset.connect}/connect`, {
+          method: "POST",
+          body: JSON.stringify({ agent: state.current }),
+        });
+        if (data.authorize_url || data.connect_url) {
+          window.location.href = data.authorize_url || data.connect_url;
+          return;
+        }
+        if (data.login) {
+          $("telegram-login").hidden = false;
+          $("connection-error").textContent = "Envie só o código. A sessão não aparece aqui.";
+          return;
+        }
+        if (data.fallback === "pipedream") {
+          $("connection-error").textContent = "Sem OAuth neste servidor. Pipedream fica só na conta grátis.";
+          return;
+        }
+        $("connection-error").textContent = data.ready ? "GitHub usa o secret GITHUB_PAT." : "Este servidor pede um bearer. O valor não entra no catálogo.";
       } catch (error) {
         $("connection-error").textContent = error.message;
       }
@@ -286,6 +315,20 @@ $("open-connections").addEventListener("click", async () => {
   }
   $("sidebar").classList.remove("is-open");
 });
+$("telegram-login").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const code = $("telegram-code").value.trim();
+  if (!code) return;
+  try {
+    await api("/api/connections/telegram-user/login", { method: "POST", body: JSON.stringify({ code }) });
+    $("telegram-code").value = "";
+    $("connection-error").textContent = "Login guardado. A sessão não foi mostrada.";
+    await drawConnections();
+  } catch (error) {
+    $("connection-error").textContent = error.message;
+  }
+});
+
 $("connection-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const kind = $("connection-kind").value;

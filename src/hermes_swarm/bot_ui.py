@@ -10,7 +10,10 @@ import hashlib
 import hmac
 import json
 import os
+import re
+import sqlite3
 import time
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -81,11 +84,23 @@ def check_login(username: str, password: str, expected_password: str) -> bool:
     return user_ok and pass_ok
 
 
+_PROFILE = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
+
+
+def profile_api_root(api_base: str, profile: str) -> str:
+    base = api_base.rstrip("/")
+    if profile in {"", "default"}:
+        return base
+    if not _PROFILE.fullmatch(profile):
+        raise BotUIError("unknown profile")
+    return f"{base}/p/{profile}"
+
+
 def chat_request(api_base: str, api_key: str, profile: str, session_id: str, message: str, model: str) -> urllib.request.Request:
     if model not in MODELS:
         raise BotUIError("unknown model")
     body = {"message": message, "model": model, "provider": "deepseek"}
-    url = f"{api_base.rstrip('/')}/p/{profile}/api/sessions/{session_id}/chat/stream"
+    url = f"{profile_api_root(api_base, profile)}/api/sessions/{session_id}/chat/stream"
     return urllib.request.Request(
         url,
         data=json.dumps(body).encode(),
@@ -98,20 +113,92 @@ def chat_request(api_base: str, api_key: str, profile: str, session_id: str, mes
     )
 
 
+def create_session_request(api_base: str, api_key: str, profile: str, session_id: str) -> urllib.request.Request:
+    url = f"{profile_api_root(api_base, profile)}/api/sessions"
+    return urllib.request.Request(
+        url,
+        data=json.dumps({"id": session_id}).encode(),
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        method="POST",
+    )
+
+
+def history_request(api_base: str, api_key: str, profile: str, session_id: str) -> urllib.request.Request:
+    url = f"{profile_api_root(api_base, profile)}/api/sessions/{session_id}/messages"
+    return urllib.request.Request(url, headers={"Authorization": f"Bearer {api_key}"})
+
+
+def telegram_session_id(db: Path, thread_id: str) -> str:
+    if not thread_id.isdigit() or not db.is_file():
+        return ""
+    try:
+        connection = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            row = connection.execute(
+                "select id from sessions where source = 'telegram' and thread_id = ? order by last_activity_at desc limit 1",
+                (thread_id,),
+            ).fetchone()
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        return ""
+    return str(row[0]) if row else ""
+
+
+def resolve_chat_target(home: Path | None, agent: Agent) -> tuple[str, str]:
+    """Use the Hermes session Telegram already writes, when one exists for this topic."""
+    if home is not None and agent.topic_id:
+        if agent.id == "general":
+            found = telegram_session_id(home / "state.db", agent.topic_id)
+            if found:
+                return "default", found
+        found = telegram_session_id(home / "profiles" / agent.id / "state.db", agent.topic_id)
+        if found:
+            return agent.id, found
+    return agent.id, f"swarm-panel-{agent.id}"
+
+
+def message_lines(payload: dict) -> list[dict[str, str]]:
+    rows = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        return []
+    lines = []
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        content = item.get("content")
+        if role in {"user", "assistant"} and isinstance(content, str) and content.strip():
+            lines.append({"role": role, "text": content})
+    return lines
+
+
 def _sse_text(raw: str) -> str:
-    parts: list[str] = []
+    deltas: list[str] = []
+    completed = ""
+    event = ""
     for line in raw.splitlines():
+        if line.startswith("event:"):
+            event = line.split(":", 1)[1].strip()
+            continue
         if not line.startswith("data:"):
             continue
         try:
             payload = json.loads(line[5:].strip() or "{}")
         except json.JSONDecodeError:
             continue
-        if isinstance(payload, dict):
-            delta = payload.get("delta") or payload.get("text") or ""
+        if not isinstance(payload, dict):
+            continue
+        if event in {"", "assistant.delta"}:
+            delta = payload.get("delta") or ""
             if isinstance(delta, str):
-                parts.append(delta)
-    return "".join(parts)
+                deltas.append(delta)
+        elif event == "assistant.completed":
+            content = payload.get("content")
+            if isinstance(content, str):
+                completed = content
+    text = "".join(deltas).strip()
+    return text or completed.strip()
 
 
 def public_error(text: str, secret: str) -> str:
@@ -284,6 +371,9 @@ class BotHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = urlparse(self.path).path
+        if path == "/oauth/google/callback":
+            self._google_callback()
+            return
         if path == "/api/agents":
             self._guard(lambda: self._json(200, {"agents": self.directory.list_public(), "models": list(MODELS), "default_model": FLASH_MODEL}))
             return
@@ -387,16 +477,36 @@ class BotHandler(BaseHTTPRequestHandler):
         if not self.api_key:
             self._json(503, {"error": "gateway api is not configured", "model": model})
             return
-        request = chat_request(self.api_base, self.api_key, profile, str(body.get("hermes_session") or "swarm-bot"), message, model)
+        agent = self.directory.agents[profile]
+        home = getattr(self, "hermes_home", None)
+        api_profile, session_id = resolve_chat_target(home, agent)
+        if body.get("hermes_session"):
+            session_id = str(body.get("hermes_session"))
+        opener = getattr(self, "urlopen", urllib.request.urlopen)
+        created = create_session_request(self.api_base, self.api_key, api_profile, session_id)
         try:
-            with urllib.request.urlopen(request, timeout=90) as response:
+            with opener(created, timeout=20) as response:
+                response.read()
+        except urllib.error.HTTPError as exc:
+            if exc.code not in {200, 201, 409}:
+                self._json(502, {"error": "gateway request failed", "model": model})
+                return
+        except Exception:
+            self._json(502, {"error": "gateway request failed", "model": model})
+            return
+        request = chat_request(self.api_base, self.api_key, api_profile, session_id, message, model)
+        try:
+            with opener(request, timeout=90) as response:
                 raw = response.read().decode("utf-8", "replace")
         except Exception:
             self._json(502, {"error": "gateway request failed", "model": model})
             return
-        if self.api_key in raw:
+        if self.api_key and self.api_key in raw:
             raw = raw.replace(self.api_key, "")
-        reply = _sse_text(raw) or raw[-2000:]
+        reply = _sse_text(raw)
+        if not reply:
+            self._json(502, {"error": "gateway request failed", "model": model})
+            return
         self._json(200, {"model": model, "reply": reply})
 
     def _catalog(self) -> Catalog:
@@ -429,6 +539,12 @@ class BotHandler(BaseHTTPRequestHandler):
                 conn = catalog.set_enabled(ident, False)
             elif action == "agents":
                 conn = catalog.set_agents(ident, list(body.get("agents") or []))
+            elif action == "connect":
+                self._connect(ident, body)
+                return True
+            elif action == "login":
+                self._telegram_code(ident, body)
+                return True
             else:
                 return False
             self._json(200, {"connection": conn.public(catalog.present)})
@@ -447,6 +563,127 @@ class BotHandler(BaseHTTPRequestHandler):
             self._json(200, {"approval": approval.public()})
             return True
         return False
+
+    def _value(self, name: str) -> str:
+        reader = getattr(self, "secret_values", None)
+        if reader is not None:
+            return str(reader(name) or "").strip()
+        return os.environ.get(name, "").strip()
+
+    def _tokens(self):
+        path = getattr(self, "token_store", None)
+        if path is None:
+            raise BotUIError("connection token store is not configured")
+        from hermes_swarm.oauth_dcr import TokenStore
+
+        return TokenStore(Path(path))
+
+    def _pipedream_free(self) -> bool:
+        from hermes_swarm.connections import DEVELOPMENT, PIPEDREAM_SECRETS
+
+        if self._value("PIPEDREAM_ENVIRONMENT") != DEVELOPMENT:
+            return False
+        return all(self._value(name) for name in PIPEDREAM_SECRETS)
+
+    def _connect(self, ident: str, body: dict) -> None:
+        from hermes_swarm.connections import ConnectionError
+        from hermes_swarm.google_connect import authorize_url
+        from hermes_swarm.oauth_dcr import discover_oauth, pkce_pair
+
+        conn = self._catalog()._get(ident)
+        if conn.blocked:
+            raise ConnectionError(conn.note or "this preset stays off")
+        if conn.provider == "google":
+            client_id = self._value("GOOGLE_OAUTH_CLIENT_ID")
+            client_secret = self._value("GOOGLE_OAUTH_CLIENT_SECRET")
+            if not client_id or not client_secret:
+                raise ConnectionError("missing GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET")
+            verifier, challenge = pkce_pair()
+            state = os.urandom(12).hex()
+            url = authorize_url(client_id, conn.app_slug, state, challenge)
+            if client_secret in url:
+                raise ConnectionError("google oauth client is not configured")
+            self._tokens().put("google:" + state, {"verifier": verifier, "connection": conn.id, "client_id": client_id})
+            self._json(200, {"authorize_url": url})
+            return
+        if conn.provider == "github":
+            if not self._value("GITHUB_PAT"):
+                raise ConnectionError("missing GITHUB_PAT")
+            self._json(200, {"ready": True, "secret": "GITHUB_PAT"})
+            return
+        if conn.provider == "telegram":
+            if not self._value("TELEGRAM_API_ID") or not self._value("TELEGRAM_API_HASH"):
+                raise ConnectionError("missing TELEGRAM_API_ID, TELEGRAM_API_HASH")
+            self._json(200, {"login": True})
+            return
+        if conn.provider == "pipedream":
+            from hermes_swarm.pipedream_connect import config_from_values, connect_link, external_user_id
+
+            agent = str(body.get("agent") or "")
+            config = config_from_values(self._value)
+            opener = getattr(self, "urlopen", urllib.request.urlopen)
+            link = connect_link(config, agent, conn.app_slug, opener)
+            if config.client_secret and config.client_secret in link:
+                raise ConnectionError("Pipedream request failed")
+            self._json(200, {"connect_url": link, "external_user_id": external_user_id(agent), "environment": "development"})
+            return
+        if conn.provider == "dcr":
+            opener = getattr(self, "urlopen", urllib.request.urlopen)
+            server = discover_oauth(conn.target, opener)
+            if server is None:
+                self._json(200, {"fallback": "pipedream" if self._pipedream_free() else "bearer"})
+                return
+            verifier, challenge = pkce_pair()
+            state = os.urandom(12).hex()
+            from hermes_swarm.oauth_dcr import authorization_url, register_client
+
+            redirect = os.environ.get(
+                "HERMES_SWARM_OAUTH_REDIRECT",
+                "https://hermes-swarm.tail4bd83a.ts.net:8443/oauth/callback",
+            )
+            client_id = register_client(server, redirect, opener)
+            url = authorization_url(server, client_id, redirect, state, challenge)
+            self._tokens().put("dcr:" + state, {"verifier": verifier, "connection": conn.id, "client_id": client_id})
+            self._json(200, {"authorize_url": url})
+            return
+        raise ConnectionError("this connection has no connect flow")
+
+    def _google_callback(self) -> None:
+        from hermes_swarm.google_connect import exchange_code
+
+        query = parse_qs(urlparse(self.path).query)
+        state = (query.get("state") or [""])[0]
+        code = (query.get("code") or [""])[0]
+        page = "Não foi possível concluir o Google. Nada deste endereço foi mostrado."
+        try:
+            pending = self._tokens().get("google:" + state) or {}
+            client_id = str(pending.get("client_id") or "")
+            verifier = str(pending.get("verifier") or "")
+            secret = self._value("GOOGLE_OAUTH_CLIENT_SECRET")
+            connection = str(pending.get("connection") or "")
+            tokens = exchange_code(client_id, secret, code, verifier, getattr(self, "urlopen", urllib.request.urlopen))
+            if connection:
+                self._tokens().put("account:" + connection, tokens)
+            page = "Google ligado. Pode fechar esta página."
+        except Exception:
+            page = "Não foi possível concluir o Google. Nada deste endereço foi mostrado."
+        if code and code in page:
+            page = "Não foi possível concluir o Google."
+        if secret_text := self._value("GOOGLE_OAUTH_CLIENT_SECRET"):
+            page = page.replace(secret_text, "")
+        self._send(200, f"<p>{page}</p>".encode(), "text/html; charset=utf-8")
+
+    def _telegram_code(self, ident: str, body: dict) -> None:
+        from hermes_swarm.connections import ConnectionError
+        from hermes_swarm.telegram_login import finish_telegram_login
+
+        if ident != "telegram-user" or "session" in body:
+            raise ConnectionError("send the login code, not the session")
+        path = getattr(self, "telegram_session_path", None)
+        writer = getattr(self, "login_writer", None)
+        if path is None or writer is None:
+            raise ConnectionError("telegram login failed")
+        self._json(200, finish_telegram_login(str(body.get("code") or ""), writer, Path(path)))
 
     def _login(self) -> None:
         body = self._read_json()
@@ -483,6 +720,12 @@ def make_server(
     api_base: str,
     api_key: str,
     catalog: Catalog | None = None,
+    hermes_home: Path | None = None,
+    token_store: Path | None = None,
+    telegram_session_path: Path | None = None,
+    login_writer: Callable[[str], str] | None = None,
+    secret_values: Callable[[str], str] | None = None,
+    urlopen: Callable | None = None,
 ) -> ThreadingHTTPServer:
     if host != "127.0.0.1":
         raise BotUIError("the bot UI binds loopback only")
@@ -497,6 +740,13 @@ def make_server(
     Bound.api_key = api_key
     Bound.web_root = WEB_ROOT
     Bound.catalog = catalog
+    Bound.hermes_home = hermes_home
+    Bound.token_store = token_store
+    Bound.telegram_session_path = telegram_session_path
+    Bound.login_writer = staticmethod(login_writer) if login_writer is not None else None
+    Bound.secret_values = staticmethod(secret_values) if secret_values is not None else None
+    if urlopen is not None:
+        Bound.urlopen = staticmethod(urlopen)
     return ThreadingHTTPServer((host, port), Bound)
 
 
@@ -518,7 +768,15 @@ def main() -> None:
 
         directory = live_directory(store, sessions)
     key_file = Path(os.environ.get("HERMES_SWARM_API_KEY_FILE", "/srv/hermes/secrets/api-server-key"))
-    api_key = key_file.read_text(encoding="utf-8").strip() if key_file.is_file() else os.environ.get("API_SERVER_KEY", "")
+    home = Path(os.environ.get("HERMES_SWARM_HOME", "/srv/hermes"))
+    from hermes_swarm.profile_provider import resolve_gateway_api_key, sync_profile_gateway_keys
+
+    api_key = resolve_gateway_api_key(home, key_file)
+    if os.environ.get("HERMES_SWARM_BOT_LIVE") == "1" and api_key:
+        try:
+            sync_profile_gateway_keys(home, api_key)
+        except Exception:
+            pass
     server = make_server(
         host,
         port,
@@ -528,6 +786,9 @@ def main() -> None:
         os.environ.get("HERMES_SWARM_API_BASE", "http://127.0.0.1:8642"),
         api_key,
         catalog,
+        hermes_home=home,
+        token_store=Path(os.environ.get("HERMES_SWARM_TOKEN_STORE", "/srv/hermes/secrets/connection-tokens.bin")),
+        telegram_session_path=Path(os.environ.get("HERMES_SWARM_TELEGRAM_SESSION", "/srv/hermes/secrets/telegram-user.session")),
     )
     server.serve_forever()
 
