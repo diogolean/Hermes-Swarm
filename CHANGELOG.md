@@ -19,6 +19,7 @@ First Hermes Swarm control-plane drop.
 - The VM dashboard stays up with a password hash, on loopback only. The home model is direct DeepSeek `deepseek-flash`.
 - The VM joined the tailnet as `hermes-swarm`. MagicDNS is `https://hermes-swarm.tail4bd83a.ts.net`. Serve stays off until the tailnet admin enables it. Funnel is not used.
 - The native Telegram gateway polls as `@HermesSwarmCoreBot` for one allowed user. Forum topics are created after the first group message, because `getUpdates` had no chat id.
+- Added the `ui-reverse` profile and `hermes-swarm ui-reverse run`. Gemini Flash-Lite describes each screenshot. DeepSeek writes `BUILD.md`. A visible password or card skips that file.
 
 - Tailscale Serve is on for the native dashboard at the MagicDNS root. Funnel is not used.
 - Hermes Swarm Bot is a separate tailnet site on port 8443. The saved model stays `deepseek-flash`. `deepseek-v4-pro` is chosen per topic with `/v4` and `/flash`, and per chat with the panel toggle.

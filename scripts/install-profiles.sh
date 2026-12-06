@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install the five profile distributions into a Hermes home.
+# Install the shipped profile distributions into a Hermes home.
 # Refuses to touch a home unless you set both variables.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -19,7 +19,7 @@ if ! command -v hermes >/dev/null 2>&1; then
 fi
 
 mkdir -p "${HERMES_HOME}"
-for name in general developer research automation media; do
+for name in general developer research automation media ui-reverse; do
   hermes profile install "${PWD}/profiles/${name}" --name "${name}" -y
 done
 hermes profile list

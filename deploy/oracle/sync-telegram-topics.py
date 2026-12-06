@@ -143,7 +143,11 @@ def main() -> int:
         elif chat_type in {"group", "supergroup"}:
             group_texts += 1
             threads.add(str(message.get("message_thread_id") or "1"))
-    ordered = " ".join(f"{name}={topics[name]}" for name in ("General", "Developer", "Research", "Automation", "Media") if name in topics)
+    ordered = " ".join(
+        f"{name}={topics[name]}"
+        for name in ("General", "Developer", "Research", "Automation", "Media", "UI Reverse")
+        if name in topics
+    )
     print(
         f"telegram chat_id {chat_id} forum {str(is_forum).lower()} users {len(users)} "
         f"topics {ordered} pending_group_texts {group_texts} pending_threads {','.join(sorted(threads)) or '-'} "

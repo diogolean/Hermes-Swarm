@@ -34,6 +34,7 @@ from hermes_swarm.secrets import (
     vault_names,
 )
 from hermes_swarm.redact import redact
+from hermes_swarm.ui_reverse import UiReverseError, estimate_study, list_images, run_study
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -87,6 +88,15 @@ def main(argv: list[str] | None = None) -> int:
     availability = secrets_sub.add_parser("availability", help="report whether a named secret is present")
     availability.add_argument("name")
 
+    ui = sub.add_parser("ui-reverse", help="describe screenshots and write BUILD.md")
+    ui_sub = ui.add_subparsers(dest="ui_command", required=True)
+    estimate = ui_sub.add_parser("estimate", help="price a zip or folder without calling a model")
+    estimate.add_argument("path")
+    study = ui_sub.add_parser("run", help="run vision then the plan for a zip or folder")
+    study.add_argument("path")
+    study.add_argument("--output", default="")
+    study.add_argument("--logged-in-from", default="")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "doctor":
@@ -119,11 +129,31 @@ def main(argv: list[str] | None = None) -> int:
             return _profile_health(Path(args.home), Path(args.secret_file))
         if args.command == "providers":
             return _providers()
-    except (ConfigError, ProfileError, ProfileProviderError, ProviderCatalogError, PlanError, SecretError, InferenceError, SessionError, OSError, json.JSONDecodeError) as exc:
+        if args.command == "ui-reverse":
+            return _ui_reverse(args)
+    except (ConfigError, ProfileError, ProfileProviderError, ProviderCatalogError, PlanError, SecretError, InferenceError, SessionError, UiReverseError, OSError, json.JSONDecodeError) as exc:
         print("error: " + redact(str(exc), extra=configured_secret_values()), file=sys.stderr)
         return 2
     print(f"error: unknown command {args.command}", file=sys.stderr)
     return 2
+
+
+def _ui_reverse(args: argparse.Namespace) -> int:
+    source = Path(args.path)
+    jobs = list_images(source)
+    print(json.dumps(estimate_study(jobs), indent=2))
+    if args.ui_command == "estimate":
+        return 0
+    destination = Path(args.output) if args.output else source.parent / "ui-reverse-out" / source.stem
+    result = run_study(
+        source,
+        destination,
+        gemini_key=os.environ.get("GEMINI_API_KEY", ""),
+        deepseek_key=os.environ.get("DEEPSEEK_API_KEY", ""),
+        logged_in_from=args.logged_in_from,
+    )
+    print(json.dumps({"build": result["build"], "screens": result["screens"], "skipped": result["skipped"]}, indent=2))
+    return 0
 
 
 def _add_task_args(parser: argparse.ArgumentParser) -> None:

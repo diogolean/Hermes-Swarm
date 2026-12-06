@@ -44,6 +44,7 @@ def test_profiles_match_the_expected_set():
         "general",
         "media",
         "research",
+        "ui-reverse",
     ]
     assert next(profile.economy_bias for profile in profiles if profile.name == "media") == "specialist"
 
