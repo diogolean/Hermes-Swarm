@@ -1,0 +1,311 @@
+"""Command line for routing, profile rendering, and local checks."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+from hermes_swarm import __version__
+from hermes_swarm.doctor import run_checks
+from hermes_swarm.profiles import ProfileError, iter_profiles, render_profiles
+from hermes_swarm.providers import ProviderCatalogError, load_catalog
+from hermes_swarm.router.config import ConfigError, load_settings
+from hermes_swarm.inference.errors import InferenceError
+from hermes_swarm.inference.registry import list_specs
+from hermes_swarm.router.decide import decide
+from hermes_swarm.router.escalate import escalate
+from hermes_swarm.router.execute import execute_task
+from hermes_swarm.hermes_session import SessionError, run_turn
+from hermes_swarm.inference.health import check_providers
+from hermes_swarm.router.plan import PlanError, invocation_plan
+from hermes_swarm.router.record import record_decision
+from hermes_swarm.router.validate import validate_response
+from hermes_swarm.secret_scan import scan
+from hermes_swarm.secrets import (
+    SecretError,
+    configured_secret_values,
+    evaluate,
+    format_inventory,
+    secret_availability,
+    vault_names,
+)
+from hermes_swarm.redact import redact
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="hermes-swarm")
+    parser.add_argument("--version", action="version", version=f"hermes-swarm {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    route = sub.add_parser("route", help="choose a provider and model and record the decision")
+    _add_task_args(route)
+    route.add_argument("--response-file", help="optional JSON response to validate and maybe escalate")
+    route.add_argument("--expect-json", action="store_true")
+
+    plan = sub.add_parser("plan", help="print a Hermes CLI plan for a task")
+    _add_task_args(plan)
+
+    run = sub.add_parser("run", help="select a model and execute it through the provider adapter")
+    _add_task_args(run)
+    run.add_argument("--stream", action="store_true")
+    run.add_argument("--max-tokens", type=int, default=0)
+    run.add_argument("--expect-json", action="store_true")
+
+    session = sub.add_parser("session", help="route a task and run it as a Hermes Agent session")
+    _add_task_args(session)
+    session.add_argument("--resume", default="")
+    session.add_argument("--home", default="")
+    session.add_argument("--max-turns", type=int, default=2)
+    session.add_argument("--image", default="")
+    session.add_argument("--format", default="text", choices=["text", "stream-json"])
+    sub.add_parser("health", help="check verified providers without printing credentials")
+    sub.add_parser("providers", help="list provider adapters and whether each one has been tested")
+
+    validate = sub.add_parser("validate", help="validate a JSON response file")
+    validate.add_argument("--response-file", required=True)
+    validate.add_argument("--expect-json", action="store_true")
+
+    sub.add_parser("doctor", help="check the checkout and the local Hermes CLI")
+    sub.add_parser("render", help="render profile distributions into var/rendered-profiles")
+    sub.add_parser("profiles", help="list shipped profiles")
+    sub.add_parser("catalog", help="list Hermes provider ids from the pinned catalog")
+    sub.add_parser("secret-scan", help="scan the checkout for credential-shaped text")
+
+    secrets = sub.add_parser("secrets", help="check secret names without printing values")
+    secrets_sub = secrets.add_subparsers(dest="secrets_command", required=True)
+    check = secrets_sub.add_parser("check", help="report missing required secrets by name")
+    check.add_argument("--env-file", default="", help="gitignored env file to read in addition to the process environment")
+    secrets_sub.add_parser("inventory", help="list variable names, environments, and permissions")
+    secrets_sub.add_parser("vault-names", help="print vault variable names, one per line")
+    availability = secrets_sub.add_parser("availability", help="report whether a named secret is present")
+    availability.add_argument("name")
+
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "doctor":
+            return _doctor()
+        if args.command == "profiles":
+            return _profiles()
+        if args.command == "catalog":
+            return _catalog()
+        if args.command == "secret-scan":
+            return _secret_scan()
+        if args.command == "secrets":
+            return _secrets(args)
+        if args.command == "render":
+            target = render_profiles(load_settings())
+            print(target)
+            return 0
+        if args.command == "validate":
+            return _validate(Path(args.response_file), expect_json=args.expect_json)
+        if args.command == "route":
+            return _route(args)
+        if args.command == "plan":
+            return _plan(args)
+        if args.command == "run":
+            return _run(args)
+        if args.command == "session":
+            return _session(args)
+        if args.command == "health":
+            return _health()
+        if args.command == "providers":
+            return _providers()
+    except (ConfigError, ProfileError, ProviderCatalogError, PlanError, SecretError, InferenceError, SessionError, OSError, json.JSONDecodeError) as exc:
+        print("error: " + redact(str(exc), extra=configured_secret_values()), file=sys.stderr)
+        return 2
+    print(f"error: unknown command {args.command}", file=sys.stderr)
+    return 2
+
+
+def _add_task_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--task", required=True)
+    parser.add_argument("--profile", default="")
+    parser.add_argument("--slot", default="", choices=["", "economy", "strong", "specialist"])
+    parser.add_argument("--provider", default="")
+    parser.add_argument("--model", default="")
+
+
+def _bias(profile_name: str) -> str:
+    if not profile_name:
+        return ""
+    for profile in iter_profiles():
+        if profile.name == profile_name:
+            return profile.economy_bias
+    raise ProfileError(f"unknown profile {profile_name!r}")
+
+
+def _decision_from_args(args: argparse.Namespace):
+    settings = load_settings()
+    decision = decide(
+        args.task,
+        settings,
+        profile=args.profile,
+        economy_bias=_bias(args.profile),
+        slot=args.slot,
+        provider=args.provider,
+        model=args.model,
+    )
+    return settings, decision
+
+
+def _route(args: argparse.Namespace) -> int:
+    settings, decision = _decision_from_args(args)
+    validation = None
+    if args.response_file:
+        payload = json.loads(Path(args.response_file).read_text(encoding="utf-8"))
+        validation = validate_response(payload, expect_json=args.expect_json)
+        nxt = escalate(
+            args.task,
+            settings,
+            decision,
+            validation,
+            profile=args.profile,
+            economy_bias=_bias(args.profile),
+        )
+        record_decision(settings.log_path, decision, task=args.task, validation=validation)
+        if nxt is not None:
+            record_decision(settings.log_path, nxt, task=args.task, validation=validation)
+            decision = nxt
+    else:
+        record_decision(settings.log_path, decision, task=args.task)
+    print(json.dumps(decision.as_dict(), indent=2))
+    return 0 if decision.status == "selected" else 1
+
+
+def _run(args: argparse.Namespace) -> int:
+    settings, decision = _decision_from_args(args)
+    del decision
+    execution = execute_task(
+        args.task,
+        settings,
+        profile=args.profile,
+        economy_bias=_bias(args.profile),
+        slot=args.slot,
+        provider=args.provider,
+        model=args.model,
+        stream=args.stream,
+        max_tokens=args.max_tokens or None,
+        expect_json=args.expect_json,
+    )
+    print(json.dumps(execution.as_dict(), indent=2))
+    return 0 if execution.ok else 1
+
+
+def _session(args: argparse.Namespace) -> int:
+    if not args.profile:
+        raise SessionError("--profile is required")
+    settings, decision = _decision_from_args(args)
+    home = Path(args.home).expanduser() if args.home else None
+    image = Path(args.image).expanduser() if args.image else None
+    turn = run_turn(
+        decision,
+        args.task,
+        profile=args.profile,
+        home=home,
+        resume=args.resume,
+        image=image,
+        max_turns=args.max_turns,
+        output_format=args.format,
+    )
+    record_decision(settings.log_path, decision, task=args.task)
+    print(json.dumps(turn.as_dict(), indent=2))
+    return 0 if turn.ok else 1
+
+
+def _health() -> int:
+    report = check_providers(os.environ)
+    print(json.dumps(report, indent=2))
+    called = [item for item in report if item.get("called")]
+    if not called:
+        return 0
+    return 0 if all(item.get("ok") for item in called) else 1
+
+
+def _providers() -> int:
+    for spec in list_specs():
+        state = "verified" if spec.verified else "declared"
+        print(f"{spec.name}\t{state}\t{spec.role}\t{spec.base_url}\t{spec.auth_env}")
+    return 0
+
+
+def _plan(args: argparse.Namespace) -> int:
+    _settings, decision = _decision_from_args(args)
+    if not args.profile:
+        raise PlanError("--profile is required")
+    plan = invocation_plan(decision, args.task, profile=args.profile)
+    print(json.dumps(plan, indent=2))
+    return 0
+
+
+def _validate(path: Path, *, expect_json: bool) -> int:
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    result = validate_response(payload, expect_json=expect_json)
+    print(json.dumps(result.as_dict(), indent=2))
+    return 0 if result.ok else 1
+
+
+def _doctor() -> int:
+    checks = run_checks()
+    failed = False
+    for check in checks:
+        mark = "ok" if check.ok else "fail"
+        print(f"{mark:4} {check.name}: {check.detail}")
+        failed = failed or not check.ok
+    return 1 if failed else 0
+
+
+def _profiles() -> int:
+    for profile in iter_profiles():
+        print(f"{profile.name}\t{profile.version}\tbias={profile.economy_bias or '-'}\t{profile.description}")
+    return 0
+
+
+def _catalog() -> int:
+    catalog = load_catalog()
+    print(f"# Hermes {catalog.hermes_version}")
+    for entry in catalog.providers:
+        alias = f" aliases={','.join(entry.aliases)}" if entry.aliases else ""
+        print(f"{entry.name}{alias}")
+    return 0
+
+
+def _secret_scan() -> int:
+    findings = scan()
+    if not findings:
+        print("ok no credential-shaped text")
+        return 0
+    for finding in findings:
+        print(finding)
+    return 1
+
+
+def _secrets(args: argparse.Namespace) -> int:
+    if args.secrets_command == "inventory":
+        print(format_inventory(), end="")
+        return 0
+    if args.secrets_command == "vault-names":
+        for name in vault_names():
+            print(name)
+        return 0
+    if args.secrets_command == "availability":
+        print(json.dumps(secret_availability(args.name), indent=2))
+        return 0
+    try:
+        report = evaluate(env_file=Path(args.env_file) if args.env_file else None)
+    except SecretError as exc:
+        print("error: " + redact(str(exc), extra=configured_secret_values()), file=sys.stderr)
+        return 1
+    print(f"environment={report.environment}")
+    print(f"runtime={report.runtime}")
+    for name in report.configured:
+        print(f"configured {name}")
+    for name in report.unset_optional:
+        print(f"unset {name}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
