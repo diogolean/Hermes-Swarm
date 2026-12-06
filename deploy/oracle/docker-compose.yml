@@ -64,3 +64,9 @@ services:
       options:
         max-size: "10m"
         max-file: "5"
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import socket; s=socket.create_connection(('127.0.0.1',9119),5); s.close()\""]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 40s

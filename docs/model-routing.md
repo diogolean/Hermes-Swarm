@@ -1,5 +1,7 @@
 # Model routing
 
+Phase 1 chat does not use this classifier. The Hermes dashboard and gateway use `model.provider` and `model.default` in the Hermes home. On 2026-12-06 the live DeepSeek list for this key was `deepseek-flash` and `deepseek-v4-pro`. `deepseek-chat` and `deepseek-reasoner` were not in that list, so the home default is `deepseek` / `deepseek-flash`. The dashboard can still switch the model for a session. Economy, specialist, and strong remain config slots for the CLI. Automatic classification stays in this module and is not on the chat path.
+
 ## Modes
 
 `ROUTING_MODE=auto` classifies the task on this machine:

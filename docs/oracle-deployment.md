@@ -57,7 +57,7 @@ That command is interactive. It is not scripted here, and there is no default pa
 | Admin access | SSH on a restricted CIDR, or OCI OS Login, or Tailscale |
 | TLS | Optional Caddy profile, also loopback until you edit it |
 
-Tailscale is not started by Compose. A later sidecar can use `tailscale/tailscale` with `TS_AUTHKEY` taken from the vault into a mode `600` file. Do not commit the auth key. Prefer Tailscale SSH or an SSH tunnel over opening the dashboard.
+Tailscale is a host service, not a Compose port. `deploy/oracle/enable-tailscale.sh` reads `TS_AUTHKEY` from `/srv/hermes/secrets/ts-authkey` and runs `tailscale up --hostname hermes-swarm`, then `tailscale serve` to `127.0.0.1:9119`. That publishes HTTPS only on the tailnet MagicDNS name. It does not open a public port. The script does nothing until the key file exists. Do not commit the auth key.
 
 The edge file is:
 

@@ -11,12 +11,12 @@ The product name is Hermes Swarm. The GitHub repository is `hermes-swarm`. Herme
 | Profile distributions for general, developer, research, automation, and media | Implemented |
 | Model router (`auto` and `manual`) with DeepSeek execution | Implemented. `hermes-swarm session` launches Hermes with the selected model. `run` calls the API directly |
 | DeepSeek `deepseek-flash` and `deepseek-v4-pro` | Verified against the live model list and one smoke completion |
-| Docker Compose for the official image, loopback ports, healthcheck | Written. The image was not started here |
-| Oracle deploy, vault fetch, Ubuntu bootstrap, and the dedicated-VM runbook | Written. They refuse to run without an explicit opt-in. No instance was created |
+| Docker Compose for the official image, loopback ports, healthcheck | Running on the dedicated VM. Gateway and dashboard are healthy |
+| Oracle deploy, vault fetch, Ubuntu bootstrap, and the dedicated-VM runbook | Bootstrap and the official agent ran on the existing VM. Vault fetch has not |
 | Secret inventory for development, staging, and production | Implemented and unit-tested. Tests use fake keys. The live smoke used the injected development key |
 | Secret scanning in CI | Implemented |
 | Native Hermes dashboard, gateway, sessions, memory, delegation, MCP, webhooks | Configured or documented. Not replaced |
-| Open WebUI, a PWA, and a live Oracle deployment | Not implemented |
+| Native dashboard on the VM, Tailscale serve, Telegram forum topics | Dashboard verified on loopback. Tailscale and Telegram wait for Cursor secrets. No PWA |
 
 Details and limits are in [docs/feature-status.md](docs/feature-status.md).
 

@@ -64,7 +64,11 @@ validate passed
 
 The host has no `hermes` binary. Inside the gateway container, `hermes --version` printed `Hermes Agent v0.23.6 (2026.9.24)`. The gateway container is healthy. It listens on `127.0.0.1:8642`. A request to `http://127.0.0.1:8642/` returned HTTP 404.
 
-The dashboard command is `--host 0.0.0.0` so Docker can publish `127.0.0.1:9119`. The pinned image refuses that bind when no dashboard auth provider is configured, and the container exits. `restart: unless-stopped` starts it again. The published address stays `127.0.0.1:9119`. No public rule was added for 8642 or 9119.
+The dashboard listens on `127.0.0.1:9119` and is healthy. A password hash is stored for username `diogo`. The password file is `/srv/hermes/secrets/dashboard-password`, mode `600`, owner root. Sign-in returned HTTP 200. The container restart count stayed at 0.
+
+The Hermes home model is `deepseek` / `deepseek-flash` at `https://api.deepseek.com/v1`. The image's first config pointed that block at OpenRouter, which rejected the DeepSeek key. One live turn answered `pong` in session `local-14ad9f7d012e655882d88e183eb141eb211f77bc6d001c27fb811882ed882be0`.
+
+Tailscale is the private path from a PC or phone. `TS_AUTHKEY` is not on this host, so the node has not joined a tailnet and there is no MagicDNS URL yet. `deploy/oracle/enable-tailscale.sh` joins as `hermes-swarm` and serves the loopback dashboard. The security list stays TCP 22 and ICMP. Telegram is not connected: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USER_IDS`, and `TELEGRAM_CHAT_ID` are absent. See [phase-1-ui.md](phase-1-ui.md).
 
 `/srv/hermes/secrets/hermes.env` is mode `600`, owner root, and names `DEEPSEEK_API_KEY`. The value is not in this repository.
 
