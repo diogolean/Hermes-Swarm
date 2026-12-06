@@ -85,14 +85,26 @@ def test_oracle_compose_is_loopback_and_uses_the_host_directory():
     assert Path(repo_root() / "docs" / "oci-vm.md").is_file()
 
 
-def test_validate_script_passes_without_reading_secrets():
+def test_validate_script_passes_without_reading_secrets(tmp_path: Path):
+    skipped = _run(
+        "deploy/oracle/validate.sh",
+        {"PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", "/tmp")},
+    )
+    assert skipped.returncode == 0, skipped.stderr
+    assert "ok compose" in skipped.stdout
+    assert "version check skipped" in skipped.stdout
+    assert "validate passed" in skipped.stdout
+
+    hermes = tmp_path / "hermes"
+    hermes.write_text("#!/bin/sh\necho 'Hermes Agent v0.23.6 (test)'\n", encoding="utf-8")
+    hermes.chmod(0o755)
     completed = _run(
         "deploy/oracle/validate.sh",
-        {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/tmp")},
+        {"PATH": f"{tmp_path}:/usr/bin:/bin", "HOME": os.environ.get("HOME", "/tmp")},
     )
     assert completed.returncode == 0, completed.stderr
     assert "ok compose" in completed.stdout
-    assert "ok hermes" in completed.stdout
+    assert "ok hermes Hermes Agent v0.23.6 (test)" in completed.stdout
     assert "validate passed" in completed.stdout
     assert "sk-" not in completed.stdout
     assert "DEEPSEEK_API_KEY=" not in completed.stdout
