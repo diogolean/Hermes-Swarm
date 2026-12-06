@@ -68,7 +68,7 @@ The dashboard listens on `127.0.0.1:9119` and is healthy. A password hash is sto
 
 The Hermes home model is `deepseek` / `deepseek-flash` at `https://api.deepseek.com/v1`. The image's first config pointed that block at OpenRouter, which rejected the DeepSeek key. One live turn answered `pong` in session `local-14ad9f7d012e655882d88e183eb141eb211f77bc6d001c27fb811882ed882be0`.
 
-Tailscale is the private path from a PC or phone. `TS_AUTHKEY` is not on this host, so the node has not joined a tailnet and there is no MagicDNS URL yet. `deploy/oracle/enable-tailscale.sh` joins as `hermes-swarm` and serves the loopback dashboard. The security list stays TCP 22 and ICMP. Telegram is not connected: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USER_IDS`, and `TELEGRAM_CHAT_ID` are absent. See [phase-1-ui.md](phase-1-ui.md).
+Tailscale is joined as `hermes-swarm`. The MagicDNS name is `https://hermes-swarm.tail4bd83a.ts.net`. Serve is waiting on one tailnet admin click, documented in [phase-1-ui.md](phase-1-ui.md). Funnel is off. The security list stays TCP 22 and ICMP. The Telegram gateway is polling as `@HermesSwarmCoreBot` for one allowed user. The group chat id is not known yet because `getUpdates` was empty, so the forum topics are created by `hermes-telegram-watch.service` after the first group message.
 
 `/srv/hermes/secrets/hermes.env` is mode `600`, owner root, and names `DEEPSEEK_API_KEY`. The value is not in this repository.
 

@@ -16,6 +16,8 @@ First Hermes Swarm control-plane drop.
 - Added an opt-in Ubuntu 24.04 aarch64 bootstrap, a loopback Compose file that bind-mounts `/srv/hermes`, and the dedicated-VM runbook. No OCI resource was created.
 - `hermes-swarm session` launches the official Hermes Agent with the routed provider and model, in an isolated home, and can resume that session.
 
-- The VM dashboard stays up with a password hash, on loopback only. The home model is direct DeepSeek `deepseek-flash`. Tailscale and Telegram are prepared and stay off until their Cursor secrets exist.
+- The VM dashboard stays up with a password hash, on loopback only. The home model is direct DeepSeek `deepseek-flash`.
+- The VM joined the tailnet as `hermes-swarm`. MagicDNS is `https://hermes-swarm.tail4bd83a.ts.net`. Serve stays off until the tailnet admin enables it. Funnel is not used.
+- The native Telegram gateway polls as `@HermesSwarmCoreBot` for one allowed user. Forum topics are created after the first group message, because `getUpdates` had no chat id.
 
-Not in this version: a public URL, Open WebUI, a PWA, or a joined tailnet. `TS_AUTHKEY`, `TELEGRAM_BOT_TOKEN`, and `TELEGRAM_ALLOWED_USER_IDS` were not in this environment.
+Not in this version: a public URL, Open WebUI, a PWA, or Tailscale Funnel.

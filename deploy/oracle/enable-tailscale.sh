@@ -28,7 +28,8 @@ tailscale up \
   --reset
 unset auth_key
 
-tailscale serve --bg --https=443 "http://127.0.0.1:${HERMES_DASHBOARD_PORT:-9119}"
+# --yes skips the interactive confirm. Without it, serve waits on stdin forever.
+tailscale serve --bg --yes "http://127.0.0.1:${HERMES_DASHBOARD_PORT:-9119}"
 if command -v ufw >/dev/null 2>&1; then
   ufw allow in on tailscale0 comment hermes-swarm-tailscale
 fi

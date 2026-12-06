@@ -14,29 +14,35 @@ When `/srv/hermes/secrets/ts-authkey` exists:
 sudo HERMES_SWARM_ALLOW_TAILSCALE=1 bash deploy/oracle/enable-tailscale.sh
 ```
 
-The script joins the tailnet as `hermes-swarm` and runs `tailscale serve` to the loopback dashboard. ufw gains an inbound allow only on `tailscale0`. Ports 8642 and 9119 stay off the public interface.
+The script joins the tailnet as `hermes-swarm` and runs `tailscale serve --bg --yes` to the loopback dashboard. `--yes` is required. Without it, the command waits on stdin. ufw gains an inbound allow only on `tailscale0`. Ports 8642 and 9119 stay off the public interface. Funnel is not used.
 
-From a PC or phone that is on the same tailnet, open the MagicDNS name:
+The node is online as `hermes-swarm`. Its MagicDNS name is:
 
 ```text
-https://hermes-swarm.<tailnet>.ts.net
+https://hermes-swarm.tail4bd83a.ts.net
 ```
 
-Install the Tailscale app, sign in to Diogo's tailnet, then open that URL in the browser. The page still asks for the dashboard username and password. The password is only on the VM, in the file above.
+Serve is not active yet. The tailnet has not enabled Tailscale Serve, so the command stops and prints an admin link. Diogo opens this once, while signed in to the tailnet admin account:
 
-`TS_AUTHKEY` was not in this environment, so the script was not run.
+```text
+https://login.tailscale.com/f/serve?node=nxAJZbQBiM11CNTRL
+```
+
+`hermes-tailscale-serve.timer` retries the serve command every two minutes. After that click, the same URL opens the dashboard over HTTPS on the tailnet. A machine outside the tailnet cannot resolve the name. The dashboard login on the VM loopback returned HTTP 200 for username `diogo`. The password is only in the file above.
+
+Install the Tailscale app, sign in to Diogo's tailnet, then open that URL in the browser.
 
 ## Telegram
 
 The native Hermes gateway already keeps a session per `message_thread_id`, replies on that thread, and can pin a thread to a profile with `gateway.profile_routes`. A separate bot process is not added.
 
-The forum supergroup is the only group. `TELEGRAM_ALLOWED_USER_IDS` becomes `TELEGRAM_ALLOWED_USERS` and `TELEGRAM_GROUP_ALLOWED_USERS`. `TELEGRAM_CHAT_ID` becomes `TELEGRAM_GROUP_ALLOWED_CHATS`. An empty allowlist is refused. Direct messages from an allowed user use the General profile. The built-in General topic (`message_thread_id` 1) is General. Developer, Research, Automation, and Media get one forum topic each, created once with `createForumTopic` when the token and chat id are both present.
+The forum supergroup is the only group. `TELEGRAM_ALLOWED_USER_IDS` becomes `TELEGRAM_ALLOWED_USERS` and `TELEGRAM_GROUP_ALLOWED_USERS`. `TELEGRAM_CHAT_ID` becomes `TELEGRAM_GROUP_ALLOWED_CHATS`. An empty allowlist is refused. Direct messages from an allowed user use the General profile. The built-in General topic (`message_thread_id` 1) is General. Calling `createForumTopic` for that name would add a second General tab, so it is not called. Developer, Research, Automation, and Media are created once with `createForumTopic`.
+
+The five profiles are installed in the Hermes home. The gateway is connected to `@HermesSwarmCoreBot` in polling mode, with `GATEWAY_ALLOW_ALL_USERS=false` and one allowed user. `getUpdates` returned an empty queue, so the group chat id is not known yet and the topics have not been created. `hermes-telegram-watch.service` watches the Hermes session database for the first group chat id, runs `deploy/oracle/sync-telegram-topics.py`, and restarts the gateway once. An outbound DM from the bot to the allowed user was accepted. No inbound group message or topic reply has been observed.
 
 ```bash
-bash deploy/oracle/apply-telegram.sh
+sudo PYTHONPATH=src python3 deploy/oracle/sync-telegram-topics.py
 ```
-
-`TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USER_IDS`, and `TELEGRAM_CHAT_ID` were not in this environment. The script reports that and does not call Telegram. When the token arrives without a chat id, discovery reads `getUpdates` and reports only the numeric forum id so it can be saved as `TELEGRAM_CHAT_ID`.
 
 ## Model
 

@@ -16,7 +16,7 @@ The product name is Hermes Swarm. The GitHub repository is `hermes-swarm`. Herme
 | Secret inventory for development, staging, and production | Implemented and unit-tested. Tests use fake keys. The live smoke used the injected development key |
 | Secret scanning in CI | Implemented |
 | Native Hermes dashboard, gateway, sessions, memory, delegation, MCP, webhooks | Configured or documented. Not replaced |
-| Native dashboard on the VM, Tailscale serve, Telegram forum topics | Dashboard verified on loopback. Tailscale and Telegram wait for Cursor secrets. No PWA |
+| Native dashboard on the VM, Tailscale serve, Telegram forum topics | Dashboard login verified on loopback. Tailscale is joined. Serve and the forum topics still need one admin click and one group message. No PWA |
 
 Details and limits are in [docs/feature-status.md](docs/feature-status.md).
 
