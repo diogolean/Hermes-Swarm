@@ -18,7 +18,11 @@ python -m hermes_swarm run --profile general --task "Summarize this note"
 python -m hermes_swarm plan --profile general --task "Summarize this note"
 ```
 
-`route` records the decision and does not call a provider. `run` calls the selected provider once, then at most one escalation to the strong slot. `plan` prints the Hermes argv for a profile turn and does not launch Hermes.
+`route` records the decision and does not call a provider. `run` calls the selected provider once through the Swarm adapter, then at most one escalation to the strong slot. `session` launches the official `hermes` binary with that provider and model, in an isolated `HERMES_HOME`, and resumes with `--resume`. `plan` prints the argv and does not launch Hermes.
+
+```bash
+python -m hermes_swarm session --profile general --task "Reply with the single word pong."
+```
 
 ## Validation and escalation
 

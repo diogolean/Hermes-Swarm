@@ -11,4 +11,6 @@ A Hermes backup contains `.env` and session text. Store it like a secret.
 
 On Oracle, snapshot the block volume that holds `hermes-data` as well. That snapshot is not created by these scripts.
 
-Neither script was executed in the development environment. Backing up the existing Hermes home would have copied its credentials into this workspace.
+`hermes backup -q` writes a snapshot of the root home. On Hermes 0.23.6 that snapshot did not include `profiles/<name>/state.db`, which is where a named profile stores sessions. `scripts/backup.sh` therefore also archives `profiles/` and excludes `.env` and `cache/`. It refuses the default `~/.hermes` home.
+
+The isolated development home was backed up this way. The default Hermes home was not.

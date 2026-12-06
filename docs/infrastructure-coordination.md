@@ -1,0 +1,26 @@
+# Infrastructure coordination
+
+Grokbot owns the Oracle VM. This repository does not create, start, or resize it, and it does not change the Omni-Engine host.
+
+No separate Grokbot thread was available from this development environment. The requirements below are the software side of the handoff already recorded in [oci-vm.md](oci-vm.md).
+
+## What the VM must provide
+
+- Ubuntu 24.04 aarch64, Docker Engine, and the Compose v2 plugin. `deploy/oracle/bootstrap-ubuntu.sh` installs those and does not start Hermes.
+- A directory at `/srv/hermes`, mounted by `deploy/oracle/docker-compose.yml` at `/opt/data`.
+- Gateway `8642` and dashboard `9119` published on the host loopback only.
+- Private reachability toward Omni. The subnet and the protected host address are `HERMES_SWARM_PRIVATE_CIDR` (default `10.0.0.0/24`) and `HERMES_SWARM_PROTECTED_HOST` (default `10.0.0.30`). The bootstrap refuses to run on the protected host.
+- `DEEPSEEK_API_KEY` in `/srv/hermes/secrets/hermes.env`, mode `600`, owned by root. The compose file does not contain the value.
+
+## What is verified here
+
+- Hermes Agent v0.23.6 accepts `--provider deepseek` and `-m deepseek-flash` or `deepseek-v4-pro`.
+- The pinned image digest lists `linux/arm64` and `linux/amd64`. The image was not pulled. Docker is not installed in this environment.
+- `hermes dashboard --host 127.0.0.1 --port 9119` answered HTTP 200 on loopback. `/api/sessions` and `/api/config` answered 401.
+
+## Blocked on the VM
+
+- Tenancy type is still unknown, so the A1.Flex size is not chosen.
+- No instance, private address, security list, or IAM policy has been created from this repository.
+- Compose has not been started. The gateway has not been started.
+- A private-network check from the new address to Omni has not been run.

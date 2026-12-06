@@ -21,8 +21,10 @@ if [[ "$(id -u)" -ne 0 ]]; then
   exit 1
 fi
 
-if ip -4 addr show 2>/dev/null | grep -q 'inet 10\.0\.0\.30/'; then
-  echo "Refusing to bootstrap the Omni-Engine host at 10.0.0.30."
+protected_host="${HERMES_SWARM_PROTECTED_HOST:-10.0.0.30}"
+private_cidr="${HERMES_SWARM_PRIVATE_CIDR:-10.0.0.0/24}"
+if ip -4 addr show 2>/dev/null | grep -F -q "inet ${protected_host}/"; then
+  echo "Refusing to bootstrap the protected host at ${protected_host}."
   exit 2
 fi
 
@@ -105,7 +107,7 @@ systemctl restart fail2ban
 ufw default deny incoming
 ufw default allow outgoing
 ufw allow 22/tcp comment hermes-swarm-ssh
-ufw allow from 10.0.0.0/24 comment hermes-swarm-private
+ufw allow from "${private_cidr}" comment hermes-swarm-private
 ufw --force enable
 
 install -d -m 755 /etc/docker

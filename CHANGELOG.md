@@ -14,5 +14,6 @@ First Hermes Swarm control-plane drop.
 - Execute DeepSeek chat, streaming, and tool-call responses from the router. Economy and specialist use `deepseek-flash`. Strong uses `deepseek-v4-pro`. OpenRouter, Together AI, and fal.ai are declared and not called.
 - Added the development, staging, and production secret inventory. Cursor Cloud refuses staging and production. The vault fetch script was not run.
 - Added an opt-in Ubuntu 24.04 aarch64 bootstrap, a loopback Compose file that bind-mounts `/srv/hermes`, and the dedicated-VM runbook. No OCI resource was created.
+- `hermes-swarm session` launches the official Hermes Agent with the routed provider and model, in an isolated home, and can resume that session.
 
 Not in this version: a running Oracle deployment, Open WebUI, a PWA, or a proxy that sits in front of the Hermes API.

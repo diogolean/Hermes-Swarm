@@ -33,8 +33,8 @@ def invocation_plan(decision: Decision, prompt: str, *, profile: str) -> dict[st
     env_refs: dict[str, str] = {"HERMES_INFERENCE_MODEL": decision.model}
     notes = [
         "hermes-swarm run executes this provider and model through the Swarm adapter.",
+        "hermes-swarm session launches Hermes with this provider and model.",
         "This plan does not launch Hermes and does not copy an API key.",
-        "Use the argv when the turn should go through a Hermes profile, session, and tools.",
     ]
     if decision.provider == "custom":
         env_refs["OPENAI_BASE_URL"] = decision.base_url

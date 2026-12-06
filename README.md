@@ -9,7 +9,7 @@ The product name is Hermes Swarm. The GitHub repository is `hermes-swarm`. Herme
 | Area | State |
 | --- | --- |
 | Profile distributions for general, developer, research, automation, and media | Implemented |
-| Model router (`auto` and `manual`) with DeepSeek execution | Implemented. `hermes-swarm run` calls the API. `plan` does not launch Hermes |
+| Model router (`auto` and `manual`) with DeepSeek execution | Implemented. `hermes-swarm session` launches Hermes with the selected model. `run` calls the API directly |
 | DeepSeek `deepseek-flash` and `deepseek-v4-pro` | Verified against the live model list and one smoke completion |
 | Docker Compose for the official image, loopback ports, healthcheck | Written. The image was not started here |
 | Oracle deploy, vault fetch, Ubuntu bootstrap, and the dedicated-VM runbook | Written. They refuse to run without an explicit opt-in. No instance was created |

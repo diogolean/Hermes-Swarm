@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -17,6 +18,8 @@ from hermes_swarm.inference.registry import list_specs
 from hermes_swarm.router.decide import decide
 from hermes_swarm.router.escalate import escalate
 from hermes_swarm.router.execute import execute_task
+from hermes_swarm.hermes_session import SessionError, run_turn
+from hermes_swarm.inference.health import check_providers
 from hermes_swarm.router.plan import PlanError, invocation_plan
 from hermes_swarm.router.record import record_decision
 from hermes_swarm.router.validate import validate_response
@@ -50,6 +53,15 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--stream", action="store_true")
     run.add_argument("--max-tokens", type=int, default=0)
     run.add_argument("--expect-json", action="store_true")
+
+    session = sub.add_parser("session", help="route a task and run it as a Hermes Agent session")
+    _add_task_args(session)
+    session.add_argument("--resume", default="")
+    session.add_argument("--home", default="")
+    session.add_argument("--max-turns", type=int, default=2)
+    session.add_argument("--image", default="")
+    session.add_argument("--format", default="text", choices=["text", "stream-json"])
+    sub.add_parser("health", help="check verified providers without printing credentials")
     sub.add_parser("providers", help="list provider adapters and whether each one has been tested")
 
     validate = sub.add_parser("validate", help="validate a JSON response file")
@@ -95,9 +107,13 @@ def main(argv: list[str] | None = None) -> int:
             return _plan(args)
         if args.command == "run":
             return _run(args)
+        if args.command == "session":
+            return _session(args)
+        if args.command == "health":
+            return _health()
         if args.command == "providers":
             return _providers()
-    except (ConfigError, ProfileError, ProviderCatalogError, PlanError, SecretError, InferenceError, OSError, json.JSONDecodeError) as exc:
+    except (ConfigError, ProfileError, ProviderCatalogError, PlanError, SecretError, InferenceError, SessionError, OSError, json.JSONDecodeError) as exc:
         print("error: " + redact(str(exc), extra=configured_secret_values()), file=sys.stderr)
         return 2
     print(f"error: unknown command {args.command}", file=sys.stderr)
@@ -176,6 +192,36 @@ def _run(args: argparse.Namespace) -> int:
     )
     print(json.dumps(execution.as_dict(), indent=2))
     return 0 if execution.ok else 1
+
+
+def _session(args: argparse.Namespace) -> int:
+    if not args.profile:
+        raise SessionError("--profile is required")
+    settings, decision = _decision_from_args(args)
+    home = Path(args.home).expanduser() if args.home else None
+    image = Path(args.image).expanduser() if args.image else None
+    turn = run_turn(
+        decision,
+        args.task,
+        profile=args.profile,
+        home=home,
+        resume=args.resume,
+        image=image,
+        max_turns=args.max_turns,
+        output_format=args.format,
+    )
+    record_decision(settings.log_path, decision, task=args.task)
+    print(json.dumps(turn.as_dict(), indent=2))
+    return 0 if turn.ok else 1
+
+
+def _health() -> int:
+    report = check_providers(os.environ)
+    print(json.dumps(report, indent=2))
+    called = [item for item in report if item.get("called")]
+    if not called:
+        return 0
+    return 0 if all(item.get("ok") for item in called) else 1
 
 
 def _providers() -> int:
