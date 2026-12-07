@@ -145,7 +145,14 @@ def append_turn(db: Path, session_id: str, user_text: str, assistant_text: str) 
     if not db.is_file() or not session_id:
         return
     current = read_transcript(db, session_id)
-    if current and current[-1]["role"] == "assistant" and current[-1]["text"] == assistant_text.strip():
+    same_turn = (
+        len(current) >= 2
+        and current[-2]["role"] == "user"
+        and current[-2]["text"] == user_text.strip()
+        and current[-1]["role"] == "assistant"
+        and current[-1]["text"] == assistant_text.strip()
+    )
+    if same_turn:
         return
     now = time.time()
     try:

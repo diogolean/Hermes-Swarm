@@ -214,6 +214,24 @@ def _sse_text(raw: str) -> str:
     return text or completed.strip()
 
 
+def secret_from_env_file(name: str, path: Path) -> str:
+    """Read one assignment from an env file. The value is never logged."""
+    if not path.is_file():
+        return ""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, value = stripped.split("=", 1)
+        if key.strip() == name:
+            return value.strip().strip("'\"")
+    return ""
+
+
 def public_error(text: str, secret: str) -> str:
     if secret and secret in text:
         return "gateway request failed"
@@ -606,7 +624,11 @@ class BotHandler(BaseHTTPRequestHandler):
         reader = getattr(self, "secret_values", None)
         if reader is not None:
             return str(reader(name) or "").strip()
-        return os.environ.get(name, "").strip()
+        found = os.environ.get(name, "").strip()
+        if found:
+            return found
+        home = getattr(self, "hermes_home", None) or Path(os.environ.get("HERMES_SWARM_HOME", "/srv/hermes"))
+        return secret_from_env_file(name, Path(home) / ".env")
 
     def _tokens(self):
         path = getattr(self, "token_store", None)

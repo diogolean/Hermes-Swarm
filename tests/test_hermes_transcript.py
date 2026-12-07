@@ -39,6 +39,16 @@ def _db(path: Path) -> None:
     connection.close()
 
 
+def test_env_file_value_is_read_and_not_required_in_the_process(tmp_path: Path):
+    from hermes_swarm.bot_ui import secret_from_env_file
+
+    path = tmp_path / ".env"
+    path.write_text("TELEGRAM_PHONE=15550001111\n# TELEGRAM_API_HASH=\nTELEGRAM_API_ID=10001\n", encoding="utf-8")
+    assert secret_from_env_file("TELEGRAM_API_ID", path) == "10001"
+    assert secret_from_env_file("TELEGRAM_API_HASH", path) == ""
+    assert secret_from_env_file("TELEGRAM_PHONE", tmp_path / "missing.env") == ""
+
+
 def test_topic_map_fills_general_and_named_agents():
     from hermes_swarm.bot_agents import builtin_agents
     from hermes_swarm.bot_host import apply_topic_map
@@ -57,6 +67,19 @@ def test_panel_uses_the_telegram_topic_session(tmp_path: Path):
     assert profile == "default"
     assert session_id == "tg-general"
     assert read_transcript(tmp_path / "state.db", session_id) == [{"role": "user", "text": "from telegram"}]
+
+
+def test_a_repeated_reply_is_kept_when_the_user_text_is_new(tmp_path: Path):
+    from hermes_swarm.hermes_transcript import append_turn
+
+    db = tmp_path / "state.db"
+    _db(db)
+    append_turn(db, "tg-general", "first", "pong")
+    append_turn(db, "tg-general", "second", "pong")
+    stored = read_transcript(db, "tg-general")
+    assert [item["text"] for item in stored if item["role"] == "user"][-2:] == ["first", "second"]
+    append_turn(db, "tg-general", "second", "pong")
+    assert [item["text"] for item in read_transcript(db, "tg-general") if item["role"] == "user"].count("second") == 1
 
 
 def test_new_topic_row_uses_the_hermes_session_key(tmp_path: Path):
