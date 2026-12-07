@@ -545,6 +545,9 @@ class BotHandler(BaseHTTPRequestHandler):
             elif action == "login":
                 self._telegram_code(ident, body)
                 return True
+            elif action == "google":
+                self._google_paste(ident, body)
+                return True
             else:
                 return False
             self._json(200, {"connection": conn.public(catalog.present)})
@@ -604,7 +607,9 @@ class BotHandler(BaseHTTPRequestHandler):
             if client_secret in url:
                 raise ConnectionError("google oauth client is not configured")
             self._tokens().put("google:" + state, {"verifier": verifier, "connection": conn.id, "client_id": client_id})
-            self._json(200, {"authorize_url": url})
+            from hermes_swarm.google_connect import GOOGLE_REDIRECT
+
+            self._json(200, {"authorize_url": url, "desktop": True, "redirect_uri": GOOGLE_REDIRECT})
             return
         if conn.provider == "github":
             if not self._value("GITHUB_PAT"):
@@ -648,22 +653,26 @@ class BotHandler(BaseHTTPRequestHandler):
             return
         raise ConnectionError("this connection has no connect flow")
 
-    def _google_callback(self) -> None:
+    def _finish_google(self, code: str, state: str) -> bool:
         from hermes_swarm.google_connect import exchange_code
 
+        pending = self._tokens().get("google:" + state) or {}
+        client_id = str(pending.get("client_id") or "")
+        verifier = str(pending.get("verifier") or "")
+        secret = self._value("GOOGLE_OAUTH_CLIENT_SECRET")
+        connection = str(pending.get("connection") or "")
+        tokens = exchange_code(client_id, secret, code, verifier, getattr(self, "urlopen", urllib.request.urlopen))
+        if connection:
+            self._tokens().put("account:" + connection, tokens)
+        return True
+
+    def _google_callback(self) -> None:
         query = parse_qs(urlparse(self.path).query)
         state = (query.get("state") or [""])[0]
         code = (query.get("code") or [""])[0]
         page = "Não foi possível concluir o Google. Nada deste endereço foi mostrado."
         try:
-            pending = self._tokens().get("google:" + state) or {}
-            client_id = str(pending.get("client_id") or "")
-            verifier = str(pending.get("verifier") or "")
-            secret = self._value("GOOGLE_OAUTH_CLIENT_SECRET")
-            connection = str(pending.get("connection") or "")
-            tokens = exchange_code(client_id, secret, code, verifier, getattr(self, "urlopen", urllib.request.urlopen))
-            if connection:
-                self._tokens().put("account:" + connection, tokens)
+            self._finish_google(code, state)
             page = "Google ligado. Pode fechar esta página."
         except Exception:
             page = "Não foi possível concluir o Google. Nada deste endereço foi mostrado."
@@ -672,6 +681,22 @@ class BotHandler(BaseHTTPRequestHandler):
         if secret_text := self._value("GOOGLE_OAUTH_CLIENT_SECRET"):
             page = page.replace(secret_text, "")
         self._send(200, f"<p>{page}</p>".encode(), "text/html; charset=utf-8")
+
+    def _google_paste(self, ident: str, body: dict) -> None:
+        from hermes_swarm.connections import ConnectionError
+        from hermes_swarm.google_connect import loopback_grant
+
+        conn = self._catalog()._get(ident)
+        if conn.provider != "google":
+            raise ConnectionError("google oauth failed")
+        code, state = loopback_grant(str(body.get("redirect") or ""))
+        try:
+            self._finish_google(code, state)
+        except ConnectionError:
+            raise
+        except Exception as exc:
+            raise ConnectionError("google oauth failed") from exc
+        self._json(200, {"ok": True})
 
     def _telegram_code(self, ident: str, body: dict) -> None:
         from hermes_swarm.connections import ConnectionError

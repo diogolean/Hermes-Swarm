@@ -6,10 +6,13 @@ import json
 import threading
 import urllib.request
 from pathlib import Path
+
+import pytest
 from urllib.parse import unquote
 
 from hermes_swarm.bot_ui import AgentDirectory, make_server
-from hermes_swarm.google_connect import GOOGLE_REDIRECT, authorize_url
+from hermes_swarm.connections import Catalog
+from hermes_swarm.google_connect import GOOGLE_REDIRECT, authorize_url, loopback_grant
 from hermes_swarm.oauth_dcr import TokenStore, discover_oauth
 from hermes_swarm.telegram_login import finish_telegram_login
 
@@ -34,6 +37,8 @@ def test_google_authorize_url_keeps_the_client_secret_out():
     client_secret = "csecret"
     url = authorize_url("client-id", "gmail", "state-1", "challenge-1")
     assert GOOGLE_REDIRECT in unquote(url)
+    assert "127.0.0.1:53682" in unquote(url)
+    assert "tail4bd83a" not in url
     assert "gmail.readonly" in url
     assert "gmail.modify" in url
     assert "access_type=offline" in url
@@ -96,6 +101,62 @@ def test_google_callback_stores_tokens_and_hides_them(tmp_path: Path):
         saved = TokenStore(tmp_path / "tokens.bin").get("account:gmail") or {}
         assert saved.get("refresh_token") == refresh
         assert refresh.encode() not in (tmp_path / "tokens.bin").read_bytes()
+    finally:
+        server.shutdown()
+
+
+def test_desktop_paste_accepts_only_the_loopback_redirect(tmp_path: Path):
+    client_secret = "csecret"
+    code = "authcode"
+    with pytest.raises(Exception):
+        loopback_grant("https://evil.example/oauth/google/callback?code=authcode&state=state-1")
+    catalog = Catalog(tmp_path / "connections.json")
+    catalog.add_preset("gmail")
+    TokenStore(tmp_path / "tokens.bin").put(
+        "google:state-1",
+        {"verifier": "verifier-1", "connection": "gmail", "client_id": "client-id"},
+    )
+
+    def opener(request, timeout=20):
+        del timeout
+        assert "redirect_uri=http%3A%2F%2F127.0.0.1%3A53682" in request.data.decode()
+        payload = json.dumps({"access_token": "access-ok", "refresh_token": "refresh-ok"}).encode()
+        return _Response(200, payload)
+
+    server = make_server(
+        "127.0.0.1",
+        0,
+        AgentDirectory(tmp_path / "agents.json", tmp_path / "sessions.json"),
+        "ui-pass",
+        b"session-secret",
+        "http://127.0.0.1:9",
+        "",
+        catalog,
+        token_store=tmp_path / "tokens.bin",
+        secret_values=lambda name: client_secret if name == "GOOGLE_OAUTH_CLIENT_SECRET" else "",
+        urlopen=opener,
+    )
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    try:
+        login = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/login",
+            data=json.dumps({"username": "diogo", "password": "ui-pass"}).encode(),
+            method="POST",
+        )
+        with urllib.request.urlopen(login) as response:
+            cookie = (response.headers.get("Set-Cookie") or "").split(";", 1)[0]
+        pasted = f"http://127.0.0.1:53682/oauth/google/callback?code={code}&state=state-1"
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/connections/gmail/google",
+            data=json.dumps({"redirect": pasted}).encode(),
+            method="POST",
+            headers={"Cookie": cookie, "Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req) as response:
+            body = response.read().decode()
+        assert body == '{"ok": true}'
+        assert code not in body
     finally:
         server.shutdown()
 

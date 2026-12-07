@@ -25,6 +25,6 @@ First Hermes Swarm control-plane drop.
 - Named profiles inherit the DeepSeek provider and key from the host secret file. `hermes-swarm profile-health` fails if any installed profile cannot reach `deepseek-flash`.
 - The dashboard probes the gateway over the Compose network, so a gateway recreate no longer leaves Gateway Status stopped. Host port 8642 stays on loopback.
 - Swarm Bot has a Conexões catalog for presets, a remote MCP URL, a pinned stdio command, and a REST token name. Agents start with no connection. Send, delete, and publish wait for approval, and a five-minute timeout denies them. Secret values are refused.
-- Google, Telegram personal, and GitHub connect natively. Notion, Slack, and Linear use OAuth dynamic registration. Pipedream is only the free development fallback. The panel chat creates a Hermes session before it asks the model to reply.
+- Google, Telegram personal, and GitHub connect natively. Google is a Desktop OAuth client with the loopback redirect `http://127.0.0.1:53682/oauth/google/callback`. Notion, Slack, and Linear use OAuth dynamic registration. Pipedream is only the free development fallback. The panel chat creates a Hermes session before it asks the model to reply.
 
 Not in this version: a public URL, Open WebUI, or Tailscale Funnel.

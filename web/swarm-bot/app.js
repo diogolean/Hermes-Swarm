@@ -134,6 +134,13 @@ async function drawConnections() {
           method: "POST",
           body: JSON.stringify({ agent: state.current }),
         });
+        if (data.desktop && data.authorize_url) {
+          state.googleConnection = button.dataset.connect;
+          $("google-paste").hidden = false;
+          $("connection-error").textContent = "Cliente OAuth do tipo Computador. O Google abre 127.0.0.1 nesta máquina. Cole o endereço completo da barra. O código não fica guardado na página.";
+          window.open(data.authorize_url, "_blank", "noopener");
+          return;
+        }
         if (data.authorize_url || data.connect_url) {
           window.location.href = data.authorize_url || data.connect_url;
           return;
@@ -314,6 +321,19 @@ $("open-connections").addEventListener("click", async () => {
     $("connection-error").textContent = error.message;
   }
   $("sidebar").classList.remove("is-open");
+});
+$("google-paste").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const redirect = $("google-redirect").value.trim();
+  if (!redirect || !state.googleConnection) return;
+  try {
+    await api(`/api/connections/${state.googleConnection}/google`, { method: "POST", body: JSON.stringify({ redirect }) });
+    $("google-redirect").value = "";
+    $("connection-error").textContent = "Google ligado. O código não foi mostrado.";
+    await drawConnections();
+  } catch (error) {
+    $("connection-error").textContent = error.message;
+  }
 });
 $("telegram-login").addEventListener("submit", async (event) => {
   event.preventDefault();

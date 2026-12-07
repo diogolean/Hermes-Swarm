@@ -1,18 +1,22 @@
 """Native Google OAuth for Gmail, Calendar, and Drive.
 
-One web client covers all three. The client secret never enters the authorize URL.
+One Desktop client covers all three. Google's installed-app flow only redirects
+to a loopback address, so the URI is not registered on the consent screen.
+The client secret never enters the authorize URL.
 """
 
 from __future__ import annotations
 
 import json
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import Request
 
 from hermes_swarm.connections import ConnectionError
 
-GOOGLE_REDIRECT = "https://hermes-swarm.tail4bd83a.ts.net:8443/oauth/google/callback"
+# Desktop clients accept http://127.0.0.1 on any port. This port is fixed so the
+# pasted redirect matches the authorize request.
+GOOGLE_REDIRECT = "http://127.0.0.1:53682/oauth/google/callback"
 GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 SCOPES = {
@@ -54,6 +58,21 @@ def authorize_url(client_id: str, app: str, state: str, challenge: str) -> str:
         }
     )
     return GOOGLE_AUTH + "?" + query
+
+
+def loopback_grant(redirected: str) -> tuple[str, str]:
+    """Read code and state from a Desktop redirect. Other hosts are refused."""
+    parsed = urlparse(redirected.strip())
+    if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost"}:
+        raise ConnectionError("google oauth failed")
+    if parsed.path != "/oauth/google/callback":
+        raise ConnectionError("google oauth failed")
+    query = parse_qs(parsed.query)
+    code = (query.get("code") or [""])[0]
+    state = (query.get("state") or [""])[0]
+    if not code or not state or "\n" in code or "\r" in code:
+        raise ConnectionError("google oauth failed")
+    return code, state
 
 
 def exchange_code(client_id: str, client_secret: str, code: str, verifier: str, opener, *, timeout: float = 20) -> dict[str, str]:

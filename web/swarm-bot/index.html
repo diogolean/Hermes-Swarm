@@ -50,6 +50,10 @@
       <section id="connections" class="connections" hidden>
         <h2 class="gold">Conexões</h2>
         <p class="hint">Google, Telegram pessoal e GitHub são nativos. Notion, Slack e Linear conectam por OAuth automático. Pipedream só entra na conta grátis, em development. Enviar, apagar e publicar pedem a sua aprovação.</p>
+        <form id="google-paste" hidden>
+          <label>Endereço do Google <input id="google-redirect" autocomplete="off" placeholder="http://127.0.0.1:53682/oauth/google/callback?..."></label>
+          <button class="is-primary" type="submit">Concluir</button>
+        </form>
         <form id="telegram-login" hidden>
           <label>Código do Telegram <input id="telegram-code" inputmode="numeric" autocomplete="one-time-code"></label>
           <button class="is-primary" type="submit">Entrar</button>
