@@ -121,6 +121,24 @@ def read_env_file(path: Path) -> dict[str, str]:
     return values
 
 
+def apply_topic_map(agents: dict, topics: dict) -> bool:
+    """Fill empty topic ids from the forum map. General stays on thread 1."""
+    changed = False
+    normalized = {str(name).lower().replace(" ", "-"): str(thread) for name, thread in topics.items()}
+    for agent in agents.values():
+        if agent.topic_id:
+            continue
+        if agent.id == "general":
+            agent.topic_id = normalized.get("general", "1")
+            changed = True
+            continue
+        thread = normalized.get(agent.id) or normalized.get(agent.name.lower().replace(" ", "-"))
+        if thread and thread.isdigit():
+            agent.topic_id = thread
+            changed = True
+    return changed
+
+
 def live_directory(store: Path, sessions: Path) -> AgentDirectory:
     """Directory whose saves install profiles and Telegram topics on this host."""
     home = Path(os.environ.get("HERMES_SWARM_HOME", "/srv/hermes"))
@@ -143,7 +161,7 @@ def live_directory(store: Path, sessions: Path) -> AgentDirectory:
     def rewrite(routes: list[dict]) -> None:
         rewrite_config_routes(config_path, routes)
 
-    return AgentDirectory(
+    directory = AgentDirectory(
         store,
         sessions,
         chat_id=chat_id,
@@ -153,6 +171,14 @@ def live_directory(store: Path, sessions: Path) -> AgentDirectory:
         close_topic=close,
         rewrite_routes=rewrite,
     )
+    topics_path = home / "telegram-topics.json"
+    topics = {}
+    if topics_path.is_file():
+        loaded = json.loads(topics_path.read_text(encoding="utf-8"))
+        topics = loaded.get("topics") or {}
+    if apply_topic_map(directory.agents, topics):
+        directory.save()
+    return directory
 
 
 def topic_state(path: Path, agent: Agent) -> None:

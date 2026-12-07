@@ -1,0 +1,126 @@
+"""The panel and a Telegram topic share one Hermes session."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import urllib.request
+from pathlib import Path
+
+from hermes_swarm.bot_agents import Agent
+from hermes_swarm.bot_ui import AgentDirectory, make_server
+from hermes_swarm.google_connect import load_google_client, write_hermes_token
+from hermes_swarm.hermes_transcript import (
+    bind_thread,
+    find_thread_session,
+    read_transcript,
+    resolve_chat_target,
+    telegram_session_key,
+)
+
+
+def _db(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(path)
+    connection.execute(
+        "create table sessions (id text primary key, source text, thread_id text, session_key text, chat_id text, chat_type text, profile_name text, message_count integer, last_activity_at real)"
+    )
+    connection.execute(
+        "create table messages (id integer primary key autoincrement, session_id text, role text, content text, timestamp real, active integer)"
+    )
+    connection.execute(
+        "insert into sessions (id, source, thread_id, session_key, chat_id, chat_type, profile_name, message_count, last_activity_at) values ('tg-general', 'telegram', '1', 'agent:main:telegram:group:chat:1', 'chat', 'group', 'default', 1, 10)"
+    )
+    connection.execute(
+        "insert into messages (session_id, role, content, timestamp, active) values ('tg-general', 'user', 'from telegram', 1, 1)"
+    )
+    connection.commit()
+    connection.close()
+
+
+def test_topic_map_fills_general_and_named_agents():
+    from hermes_swarm.bot_agents import builtin_agents
+    from hermes_swarm.bot_host import apply_topic_map
+
+    agents = {agent.id: agent for agent in builtin_agents()}
+    assert apply_topic_map(agents, {"General": "1", "Developer": "5", "UI Reverse": "24"})
+    assert agents["general"].topic_id == "1"
+    assert agents["developer"].topic_id == "5"
+    assert not apply_topic_map(agents, {"General": "1"})
+
+
+def test_panel_uses_the_telegram_topic_session(tmp_path: Path):
+    _db(tmp_path / "state.db")
+    agent = Agent(id="general", name="General", description="", instructions="", topic_id="1")
+    profile, session_id = resolve_chat_target(tmp_path, agent)
+    assert profile == "default"
+    assert session_id == "tg-general"
+    assert read_transcript(tmp_path / "state.db", session_id) == [{"role": "user", "text": "from telegram"}]
+
+
+def test_new_topic_row_uses_the_hermes_session_key(tmp_path: Path):
+    db = tmp_path / "state.db"
+    _db(db)
+    bind_thread(db, "swarm-developer", "developer", "chat", "5")
+    assert find_thread_session(db, "5") == "swarm-developer"
+    assert telegram_session_key("developer", "chat", "5") == "agent:developer:telegram:group:chat:5"
+    connection = sqlite3.connect(db)
+    stored = connection.execute("select session_key from sessions where id = 'swarm-developer'").fetchone()[0]
+    connection.close()
+    assert stored == "agent:developer:telegram:group:chat:5"
+
+
+def test_transcript_endpoint_reads_state_db(tmp_path: Path):
+    home = tmp_path / "home"
+    _db(home / "state.db")
+    directory = AgentDirectory(tmp_path / "agents.json", tmp_path / "sessions.json")
+    directory.agents["general"].topic_id = "1"
+    server = make_server(
+        "127.0.0.1",
+        0,
+        directory,
+        "ui-pass",
+        b"session-secret",
+        "http://127.0.0.1:9",
+        "",
+        hermes_home=home,
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    login = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/login",
+        data=json.dumps({"username": "diogo", "password": "ui-pass"}).encode(),
+        method="POST",
+    )
+    with urllib.request.urlopen(login, timeout=5) as response:
+        cookie = (response.headers.get("Set-Cookie") or "").split(";", 1)[0]
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/transcript?agent=general",
+        headers={"Cookie": cookie},
+    )
+    with urllib.request.urlopen(request, timeout=5) as response:
+        body = json.loads(response.read().decode())
+    assert body["session"] == "tg-general"
+    assert body["messages"] == [{"role": "user", "text": "from telegram"}]
+    assert "sessionStorage" not in (Path(__file__).parents[1] / "web/swarm-bot/app.js").read_text(encoding="utf-8")
+    server.shutdown()
+
+
+def test_google_client_file_and_token_file_stay_unprinted(tmp_path: Path):
+    client = tmp_path / "google-client.json"
+    client.write_text(
+        json.dumps({"installed": {"client_id": "desktop-client", "client_secret": "desktop-secret"}}),
+        encoding="utf-8",
+    )
+    found_id, found_secret = load_google_client(client, lambda _name: "")
+    assert found_id == "desktop-client"
+    assert found_secret == "desktop-secret"
+    home = tmp_path / "hermes"
+    write_hermes_token(home, found_id, found_secret, "access-token", "refresh-token")
+    path = home / "google_token.json"
+    assert oct(path.stat().st_mode & 0o777) == "0o600"
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert stored["type"] == "authorized_user"
+    assert stored["refresh_token"] == "refresh-token"

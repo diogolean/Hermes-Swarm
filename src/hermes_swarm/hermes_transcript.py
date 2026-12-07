@@ -1,0 +1,184 @@
+"""Panel transcripts live in the Hermes profile state.db.
+
+The browser does not keep a copy. A Telegram topic and the panel agent that
+owns that topic read and write the same session row.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import time
+from pathlib import Path
+
+from hermes_swarm.bot_agents import Agent
+
+
+def api_profile(agent_id: str) -> str:
+    return "default" if agent_id in {"", "general", "default"} else agent_id
+
+
+def state_db(home: Path, agent_id: str) -> Path:
+    if api_profile(agent_id) == "default":
+        return home / "state.db"
+    return home / "profiles" / agent_id / "state.db"
+
+
+def telegram_session_key(agent_id: str, chat_id: str, thread_id: str) -> str:
+    """Same layout Hermes uses for a shared forum topic."""
+    namespace = "agent:main" if api_profile(agent_id) == "default" else f"agent:{agent_id}"
+    return f"{namespace}:telegram:group:{chat_id}:{thread_id}"
+
+
+def _columns(connection: sqlite3.Connection, table: str) -> set[str]:
+    return {str(row[1]) for row in connection.execute(f"pragma table_info({table})")}
+
+
+def find_thread_session(db: Path, thread_id: str) -> str:
+    if not thread_id.isdigit() or not db.is_file():
+        return ""
+    try:
+        connection = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            row = connection.execute(
+                "select id from sessions where source = 'telegram' and thread_id = ? order by last_activity_at desc limit 1",
+                (thread_id,),
+            ).fetchone()
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        return ""
+    return str(row[0]) if row else ""
+
+
+def resolve_chat_target(home: Path | None, agent: Agent) -> tuple[str, str]:
+    """Profile API name and the Hermes session id for this agent.
+
+    A Telegram topic that already has a row wins, so the panel does not open
+    a second conversation.
+    """
+    profile = api_profile(agent.id)
+    if home is None:
+        return profile, f"swarm-panel-{agent.id}"
+    if agent.topic_id:
+        places = [(profile, state_db(home, agent.id))]
+        if profile != "default":
+            places.append(("default", home / "state.db"))
+        for candidate, db in places:
+            found = find_thread_session(db, agent.topic_id)
+            if found:
+                return candidate, found
+    return profile, f"swarm-{agent.id}"
+
+
+def read_transcript(db: Path, session_id: str, limit: int = 80) -> list[dict[str, str]]:
+    if not session_id or not db.is_file():
+        return []
+    try:
+        connection = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            columns = _columns(connection, "messages")
+            if "content" not in columns or "role" not in columns:
+                return []
+            active = "and ifnull(active, 1) = 1" if "active" in columns else ""
+            rows = connection.execute(
+                f"select role, content from messages where session_id = ? and role in ('user', 'assistant') {active} order by id desc limit ?",
+                (session_id, limit),
+            ).fetchall()
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        return []
+    lines = []
+    for role, content in reversed(rows):
+        text = str(content or "").strip()
+        if role in {"user", "assistant"} and text:
+            lines.append({"role": role, "text": text})
+    return lines
+
+
+def bind_thread(db: Path, session_id: str, agent_id: str, chat_id: str, thread_id: str) -> None:
+    """Attach a Hermes session row to the forum topic, when that row is ours to claim."""
+    if not db.is_file() or not session_id or not thread_id.isdigit() or not chat_id:
+        return
+    existing = find_thread_session(db, thread_id)
+    if existing and existing != session_id:
+        return
+    key = telegram_session_key(agent_id, chat_id, thread_id)
+    profile_name = "default" if api_profile(agent_id) == "default" else agent_id
+    try:
+        connection = sqlite3.connect(db)
+        try:
+            columns = _columns(connection, "sessions")
+            fields = {
+                "source": "telegram",
+                "created_source": "telegram",
+                "thread_id": thread_id,
+                "chat_id": chat_id,
+                "chat_type": "group",
+                "session_key": key,
+                "profile_name": profile_name,
+            }
+            present = {name: value for name, value in fields.items() if name in columns}
+            found = connection.execute("select id from sessions where id = ?", (session_id,)).fetchone()
+            if found:
+                assignments = ", ".join(f"{name} = ?" for name in present)
+                connection.execute(
+                    f"update sessions set {assignments} where id = ?",
+                    (*present.values(), session_id),
+                )
+            elif "id" in columns:
+                names = ["id", *present.keys()]
+                placeholders = ", ".join("?" for _ in names)
+                connection.execute(
+                    f"insert into sessions ({', '.join(names)}) values ({placeholders})",
+                    (session_id, *present.values()),
+                )
+            connection.commit()
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        return
+
+
+def append_turn(db: Path, session_id: str, user_text: str, assistant_text: str) -> None:
+    """Write a turn when the gateway has not already stored the same one."""
+    if not db.is_file() or not session_id:
+        return
+    current = read_transcript(db, session_id)
+    if current and current[-1]["role"] == "assistant" and current[-1]["text"] == assistant_text.strip():
+        return
+    now = time.time()
+    try:
+        connection = sqlite3.connect(db)
+        try:
+            columns = _columns(connection, "messages")
+            if "session_id" not in columns or "role" not in columns or "content" not in columns:
+                return
+
+            def insert(role: str, text: str, stamp: float) -> None:
+                payload = {
+                    "session_id": session_id,
+                    "role": role,
+                    "content": text,
+                    "timestamp": stamp,
+                    "active": 1,
+                }
+                names = [name for name in payload if name in columns]
+                connection.execute(
+                    f"insert into messages ({', '.join(names)}) values ({', '.join('?' for _ in names)})",
+                    tuple(payload[name] for name in names),
+                )
+
+            insert("user", user_text, now)
+            insert("assistant", assistant_text, now + 0.001)
+            connection.commit()
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        return
+
+
+def db_for_profile(home: Path, profile: str) -> Path:
+    if profile in {"", "default"}:
+        return home / "state.db"
+    return home / "profiles" / profile / "state.db"

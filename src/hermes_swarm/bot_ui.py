@@ -11,7 +11,6 @@ import hmac
 import json
 import os
 import re
-import sqlite3
 import time
 import urllib.error
 import urllib.request
@@ -129,33 +128,16 @@ def history_request(api_base: str, api_key: str, profile: str, session_id: str) 
 
 
 def telegram_session_id(db: Path, thread_id: str) -> str:
-    if not thread_id.isdigit() or not db.is_file():
-        return ""
-    try:
-        connection = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-        try:
-            row = connection.execute(
-                "select id from sessions where source = 'telegram' and thread_id = ? order by last_activity_at desc limit 1",
-                (thread_id,),
-            ).fetchone()
-        finally:
-            connection.close()
-    except sqlite3.Error:
-        return ""
-    return str(row[0]) if row else ""
+    from hermes_swarm.hermes_transcript import find_thread_session
+
+    return find_thread_session(db, thread_id)
 
 
 def resolve_chat_target(home: Path | None, agent: Agent) -> tuple[str, str]:
-    """Use the Hermes session Telegram already writes, when one exists for this topic."""
-    if home is not None and agent.topic_id:
-        if agent.id == "general":
-            found = telegram_session_id(home / "state.db", agent.topic_id)
-            if found:
-                return "default", found
-        found = telegram_session_id(home / "profiles" / agent.id / "state.db", agent.topic_id)
-        if found:
-            return agent.id, found
-    return agent.id, f"swarm-panel-{agent.id}"
+    """Use the Hermes session Telegram already writes for this topic."""
+    from hermes_swarm.hermes_transcript import resolve_chat_target as shared_target
+
+    return shared_target(home, agent)
 
 
 def message_lines(payload: dict) -> list[dict[str, str]]:
@@ -385,6 +367,9 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/tasks":
             self._guard(lambda: self._json(200, {"tasks": [], "approvals": self._pending_approvals()}))
             return
+        if path == "/api/transcript":
+            self._guard(self._transcript)
+            return
         if path == "/api/connections":
             self._guard(lambda: self._json(200, self._catalog().public()))
             return
@@ -480,8 +465,6 @@ class BotHandler(BaseHTTPRequestHandler):
         agent = self.directory.agents[profile]
         home = getattr(self, "hermes_home", None)
         api_profile, session_id = resolve_chat_target(home, agent)
-        if body.get("hermes_session"):
-            session_id = str(body.get("hermes_session"))
         opener = getattr(self, "urlopen", urllib.request.urlopen)
         created = create_session_request(self.api_base, self.api_key, api_profile, session_id)
         try:
@@ -507,7 +490,32 @@ class BotHandler(BaseHTTPRequestHandler):
         if not reply:
             self._json(502, {"error": "gateway request failed", "model": model})
             return
-        self._json(200, {"model": model, "reply": reply})
+        self._persist_turn(home, api_profile, session_id, agent, message, reply)
+        self._json(200, {"model": model, "reply": reply, "session": session_id})
+
+    def _transcript(self) -> None:
+        from hermes_swarm.hermes_transcript import db_for_profile, read_transcript
+
+        query = parse_qs(urlparse(self.path).query)
+        profile = (query.get("agent") or [""])[0]
+        if profile not in self.directory.agents:
+            raise BotUIError("agent is required")
+        agent = self.directory.agents[profile]
+        home = getattr(self, "hermes_home", None)
+        api_profile, session_id = resolve_chat_target(home, agent)
+        messages: list[dict[str, str]] = []
+        if home is not None:
+            messages = read_transcript(db_for_profile(home, api_profile), session_id)
+        self._json(200, {"session": session_id, "profile": api_profile, "messages": messages})
+
+    def _persist_turn(self, home: Path | None, api_profile: str, session_id: str, agent: Agent, message: str, reply: str) -> None:
+        if home is None:
+            return
+        from hermes_swarm.hermes_transcript import append_turn, bind_thread, db_for_profile
+
+        db = db_for_profile(home, api_profile)
+        bind_thread(db, session_id, agent.id, self.directory.chat_id, agent.topic_id)
+        append_turn(db, session_id, message, reply)
 
     def _catalog(self) -> Catalog:
         if self.catalog is None:
@@ -590,8 +598,10 @@ class BotHandler(BaseHTTPRequestHandler):
         if conn.blocked:
             raise ConnectionError(conn.note or "this preset stays off")
         if conn.provider == "google":
-            client_id = self._value("GOOGLE_OAUTH_CLIENT_ID")
-            client_secret = self._value("GOOGLE_OAUTH_CLIENT_SECRET")
+            from hermes_swarm.google_connect import load_google_client
+
+            client_file = Path(os.environ.get("HERMES_SWARM_GOOGLE_CLIENT", "/srv/hermes/secrets/google-client.json"))
+            client_id, client_secret = load_google_client(client_file, self._value)
             if not client_id or not client_secret:
                 raise ConnectionError("missing GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET")
             verifier, challenge = pkce_pair()
@@ -610,8 +620,14 @@ class BotHandler(BaseHTTPRequestHandler):
             self._json(200, {"ready": True, "secret": "GITHUB_PAT"})
             return
         if conn.provider == "telegram":
-            if not self._value("TELEGRAM_API_ID") or not self._value("TELEGRAM_API_HASH"):
-                raise ConnectionError("missing TELEGRAM_API_ID, TELEGRAM_API_HASH")
+            from hermes_swarm.telegram_login import begin_telegram_login
+
+            begin_telegram_login(
+                self._value("TELEGRAM_API_ID"),
+                self._value("TELEGRAM_API_HASH"),
+                self._value("TELEGRAM_PHONE"),
+                self._tokens(),
+            )
             self._json(200, {"login": True})
             return
         if conn.provider == "dcr":
@@ -646,6 +662,11 @@ class BotHandler(BaseHTTPRequestHandler):
         tokens = exchange_code(client_id, secret, code, verifier, getattr(self, "urlopen", urllib.request.urlopen))
         if connection:
             self._tokens().put("account:" + connection, tokens)
+        home = getattr(self, "hermes_home", None)
+        if home is not None:
+            from hermes_swarm.google_connect import write_hermes_token
+
+            write_hermes_token(Path(home), client_id, secret, tokens["access_token"], tokens.get("refresh_token", ""))
         return True
 
     def _google_callback(self) -> None:
@@ -688,9 +709,17 @@ class BotHandler(BaseHTTPRequestHandler):
             raise ConnectionError("send the login code, not the session")
         path = getattr(self, "telegram_session_path", None)
         writer = getattr(self, "login_writer", None)
-        if path is None or writer is None:
+        if path is None:
             raise ConnectionError("telegram login failed")
-        self._json(200, finish_telegram_login(str(body.get("code") or ""), writer, Path(path)))
+        if writer is not None:
+            self._json(200, finish_telegram_login(str(body.get("code") or ""), writer, Path(path)))
+            return
+        from hermes_swarm.telegram_login import finish_pending_login
+
+        self._json(
+            200,
+            finish_pending_login(str(body.get("code") or ""), str(body.get("password") or ""), self._tokens(), Path(path)),
+        )
 
     def _login(self) -> None:
         body = self._read_json()

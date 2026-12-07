@@ -1,5 +1,5 @@
 const tools = ["web", "memory", "todo", "clarify", "file", "terminal", "vision"];
-const state = { agents: [], current: "general", model: "deepseek-flash", creating: false };
+const state = { agents: [], current: "general", model: "deepseek-flash", creating: false, transcript: [] };
 
 const $ = (id) => document.getElementById(id);
 
@@ -38,12 +38,13 @@ function sessionKey() {
 }
 
 function history() {
-  const raw = sessionStorage.getItem(`hsb:${state.current}`);
-  return raw ? JSON.parse(raw) : [];
+  return state.transcript;
 }
 
-function saveHistory(items) {
-  sessionStorage.setItem(`hsb:${state.current}`, JSON.stringify(items));
+async function loadTranscript() {
+  const data = await api(`/api/transcript?agent=${encodeURIComponent(state.current)}`);
+  state.transcript = data.messages || [];
+  state.hermesSession = data.session || "";
 }
 
 function drawAgents() {
@@ -61,7 +62,7 @@ function drawTranscript() {
   const items = history();
   $("transcript").innerHTML = items.map((item) => `
     <article class="bubble ${item.role}">${item.role === "assistant" ? renderMarkdown(item.text) : escapeHtml(item.text)}</article>
-  `).join("") || `<article class="bubble">This chat stays on ${escapeHtml(state.current)}. Flash is the default.</article>`;
+  `).join("") || `<article class="bubble">This chat is the Hermes session for ${escapeHtml(state.current)}. Flash is the default.</article>`;
   $("transcript").scrollTop = $("transcript").scrollHeight;
 }
 
@@ -197,6 +198,7 @@ async function selectAgent(id) {
   $("agent-desc").textContent = agent ? agent.description : "";
   drawAgents();
   fillEditor();
+  await loadTranscript();
   drawTranscript();
   const data = await api(`/api/model?session=${encodeURIComponent(sessionKey())}`);
   showModel(data.model);
@@ -241,9 +243,8 @@ $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
   const text = $("message").value.trim();
   if (!text) return;
-  const items = history();
-  items.push({ role: "user", text });
-  saveHistory(items);
+  const pending = history().concat([{ role: "user", text }]);
+  state.transcript = pending;
   $("message").value = "";
   drawTranscript();
   try {
@@ -251,12 +252,14 @@ $("composer").addEventListener("submit", async (event) => {
       method: "POST",
       body: JSON.stringify({ agent: state.current, message: text, session: sessionKey() }),
     });
-    items.push({ role: "assistant", text: data.reply || "" });
     showModel(data.model || state.model);
+    await loadTranscript();
+    const saved = history();
+    const stored = saved.some((item) => item.role === "assistant" && item.text === (data.reply || ""));
+    if (!stored) state.transcript = pending.concat([{ role: "assistant", text: data.reply || "" }]);
   } catch (error) {
-    items.push({ role: "assistant", text: error.message });
+    state.transcript = pending.concat([{ role: "assistant", text: error.message }]);
   }
-  saveHistory(items);
   drawTranscript();
 });
 
@@ -336,8 +339,12 @@ $("telegram-login").addEventListener("submit", async (event) => {
   const code = $("telegram-code").value.trim();
   if (!code) return;
   try {
-    await api("/api/connections/telegram-user/login", { method: "POST", body: JSON.stringify({ code }) });
+    await api("/api/connections/telegram-user/login", {
+      method: "POST",
+      body: JSON.stringify({ code, password: $("telegram-password").value }),
+    });
     $("telegram-code").value = "";
+    $("telegram-password").value = "";
     $("connection-error").textContent = "Login guardado. A sessão não foi mostrada.";
     await drawConnections();
   } catch (error) {

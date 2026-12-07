@@ -8,6 +8,7 @@ The client secret never enters the authorize URL.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import Request
@@ -73,6 +74,46 @@ def loopback_grant(redirected: str) -> tuple[str, str]:
     if not code or not state or "\n" in code or "\r" in code:
         raise ConnectionError("google oauth failed")
     return code, state
+
+
+def load_google_client(client_file: Path, values) -> tuple[str, str]:
+    """Desktop client from the downloaded JSON, or from the two secret names."""
+    if client_file.is_file():
+        try:
+            payload = json.loads(client_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ConnectionError("google oauth client is not configured") from exc
+        block = payload.get("installed") or payload.get("web") or payload
+        if isinstance(block, dict):
+            client_id = str(block.get("client_id") or "").strip()
+            client_secret = str(block.get("client_secret") or "").strip()
+            if client_id and client_secret:
+                return client_id, client_secret
+    client_id = str(values("GOOGLE_OAUTH_CLIENT_ID") or "").strip()
+    client_secret = str(values("GOOGLE_OAUTH_CLIENT_SECRET") or "").strip()
+    return client_id, client_secret
+
+
+def write_hermes_token(home: Path, client_id: str, client_secret: str, access_token: str, refresh_token: str) -> None:
+    """Store the Hermes authorized-user file. The caller does not print it."""
+    if not client_id or not client_secret or not access_token:
+        raise ConnectionError("google oauth failed")
+    path = home / "google_token.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "type": "authorized_user",
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "refresh_token": refresh_token,
+                "token": access_token,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o600)
 
 
 def exchange_code(client_id: str, client_secret: str, code: str, verifier: str, opener, *, timeout: float = 20) -> dict[str, str]:
