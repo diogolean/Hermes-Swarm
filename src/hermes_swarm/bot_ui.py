@@ -384,7 +384,70 @@ class AgentDirectory:
         self.refresh()
         visible = [agent for agent in self.agents.values() if not agent.archived]
         visible.sort(key=lambda agent: (agent.id != "general", agent.name.lower()))
-        return [agent.public() for agent in visible]
+        return [self.present(agent) for agent in visible]
+
+    def avatar_folder(self) -> Path | None:
+        if self.hermes_home is None:
+            return None
+        return self.hermes_home / "swarm-bot" / "avatars"
+
+    def custom_avatar_path(self, agent_id: str) -> Path | None:
+        folder = self.avatar_folder()
+        if folder is None or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,48}", agent_id):
+            return None
+        for suffix in (".png", ".webp", ".jpg"):
+            path = folder / f"{agent_id}{suffix}"
+            if path.is_file():
+                return path
+        return None
+
+    def present(self, agent: Agent) -> dict:
+        row = agent.public()
+        path = self.custom_avatar_path(agent.id)
+        if path is not None:
+            row["avatar"] = (
+                f"<img class='agent-icon' src='/avatars/{path.name}?v={int(path.stat().st_mtime)}' alt=''>"
+            )
+        return row
+
+    def save_avatar(self, agent_id: str, filename: str, payload: bytes) -> Path:
+        if agent_id not in self.agents:
+            raise AgentError("unknown agent")
+        if len(payload) > 2_000_000 or len(payload) < 32:
+            raise AgentError("ícone vazio ou grande demais")
+        suffix = Path(filename or "").suffix.lower()
+        if payload.startswith(b"\x89PNG"):
+            suffix = ".png"
+        elif payload.startswith(b"\xff\xd8"):
+            suffix = ".jpg"
+        elif payload.startswith(b"RIFF") and b"WEBP" in payload[:16]:
+            suffix = ".webp"
+        if suffix not in {".png", ".webp", ".jpg", ".jpeg"}:
+            raise AgentError("o ícone precisa ser png, webp ou jpeg")
+        if suffix == ".jpeg":
+            suffix = ".jpg"
+        folder = self.avatar_folder()
+        if folder is None:
+            raise AgentError("não há pasta para o ícone")
+        folder.mkdir(parents=True, exist_ok=True)
+        for old in (".png", ".webp", ".jpg"):
+            previous = folder / f"{agent_id}{old}"
+            if previous.is_file():
+                previous.unlink()
+        path = folder / f"{agent_id}{suffix}"
+        path.write_bytes(payload)
+        path.chmod(0o644)
+        _give_to_bot_owner(path)
+        return path
+
+    def clear_avatar(self, agent_id: str) -> None:
+        folder = self.avatar_folder()
+        if folder is None:
+            return
+        for suffix in (".png", ".webp", ".jpg"):
+            path = folder / f"{agent_id}{suffix}"
+            if path.is_file():
+                path.unlink()
 
     def refresh(self) -> None:
         """Replace the in-memory list with the profiles installed on this host."""
@@ -596,6 +659,32 @@ class BotHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _serve_avatar(self, filename: str) -> None:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,48}\.(png|webp|jpg)", filename):
+            self._send(404, b"not found", "text/plain")
+            return
+        folder = self.directory.avatar_folder()
+        path = (folder / filename) if folder is not None else None
+        if path is None or not path.is_file():
+            self._send(404, b"not found", "text/plain")
+            return
+        kind = {"png": "image/png", "webp": "image/webp", "jpg": "image/jpeg"}[path.suffix[1:]]
+        self._send(200, path.read_bytes(), kind)
+
+    def _save_agent_icon(self, agent_id: str) -> None:
+        from hermes_swarm.attachments import parse_chat_upload
+
+        length = int(self.headers.get("Content-Length", "0"))
+        if length <= 0 or length > 2_500_000:
+            raise AgentError("ícone vazio ou grande demais")
+        _fields, files = parse_chat_upload(self.headers.get("Content-Type", ""), self.rfile.read(length))
+        if not files:
+            raise AgentError("faltou o arquivo")
+        name, payload = files[0]
+        self.directory.save_avatar(agent_id, name, payload)
+        shown = self.directory.present(self.directory.agents[agent_id])
+        self._json(200, {"agent": shown, "avatar": shown["avatar"]})
+
     def _json(self, status: int, payload: dict, extra: dict[str, str] | None = None) -> None:
         self._send(status, json.dumps(payload).encode(), "application/json", extra)
 
@@ -658,6 +747,9 @@ class BotHandler(BaseHTTPRequestHandler):
         name = path.lstrip("/")
         if name in {"assets/avatar-star.webp", "assets/cadu-logo.webp"}:
             self._file(name, "image/webp", cache="no-store")
+            return
+        if name.startswith("avatars/") and name.count("/") == 1:
+            self._serve_avatar(name.split("/", 1)[1])
             return
         if name in {"app.css", "app.js", "sw.js", "icon-192.png", "icon-512.png"}:
             kind = "text/css" if name.endswith(".css") else "application/javascript" if name.endswith(".js") else "image/png"
@@ -735,9 +827,13 @@ class BotHandler(BaseHTTPRequestHandler):
                 self._json(200, {"deleted": parts[2]})
                 return
             if len(parts) == 4 and parts[:2] == ["api", "agents"] and parts[3] == "avatar":
+                self.directory.clear_avatar(parts[2])
                 agent = self.directory.update(parts[2], {"avatar_seed": f"{parts[2]}-{int(time.time())}"})
-                avatar = cadu_mark() if parts[2] == "general" else polygon_svg(agent.avatar_seed)
-                self._json(200, {"agent": agent.public(), "avatar": avatar})
+                shown = self.directory.present(agent)
+                self._json(200, {"agent": shown, "avatar": shown["avatar"]})
+                return
+            if len(parts) == 4 and parts[:2] == ["api", "agents"] and parts[3] == "avatar-file":
+                self._save_agent_icon(parts[2])
                 return
             self._json(404, {"error": "not found"})
         except (AgentError, BotUIError, AttachmentError, ConnectionError, RuntimeError, UiReverseError, CatalogError, json.JSONDecodeError) as exc:

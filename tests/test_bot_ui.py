@@ -150,6 +150,17 @@ def test_avatars_are_unique_and_palette_bound():
     assert ".model-v4.is-active" in css
 
 
+def test_uploaded_png_replaces_the_generated_star(tmp_path: Path):
+    directory = AgentDirectory(tmp_path / "agents.json", tmp_path / "sessions.json", hermes_home=tmp_path / "home")
+    png = b"\x89PNG\r\n\x1a\n" + b"x" * 40
+    directory.save_avatar("developer", "icon.png", png)
+    shown = directory.present(directory.agents["developer"])
+    assert "/avatars/developer.png?v=" in shown["avatar"]
+    assert "agent-icon" in shown["avatar"]
+    directory.clear_avatar("developer")
+    assert "avatar-star.webp" in directory.present(directory.agents["developer"])["avatar"]
+
+
 def test_profile_files_do_not_pin_the_pricey_model():
     agent = Agent(id="general", name="General", description="daily", instructions="Be brief.", avatar_seed="general")
     files = profile_files(agent)
@@ -214,6 +225,9 @@ def test_ui_login_model_toggle_and_loopback(tmp_path: Path):
     assert "Gerar BUILD.md" in page
     assert "Anexar arquivo" in page
     assert "visão Gemini" in page
+    assert "Toolsets" in page
+    assert "Memória" in page
+    assert "Cron" in page
     assert "solte fotos ou zip aqui" in page
     assert "Gemini 3.8 Flash" in page
     assert "swarm-build" in page

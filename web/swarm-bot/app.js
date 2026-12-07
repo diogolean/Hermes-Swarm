@@ -65,12 +65,13 @@ function drawAgents() {
     <li class="agent-row" data-id="${agent.id}">
       <button class="agent agent-card ${agent.id === "general" ? "is-orchestrator" : ""} ${agent.id === state.current ? "is-active" : ""} ${agent.archived ? "is-archived" : ""}" data-id="${agent.id}" type="button">
         <span class="avatar">${agent.avatar}</span>
-        <span><strong>${escapeHtml(agent.name)}</strong>${agent.id === state.current ? `<small>${escapeHtml(agent.description || "")}</small>` : ""}</span>
+        <span><strong>${escapeHtml(agent.name)}</strong></span>
       </button>
       <button class="agent-more" type="button" aria-label="Mais opções de ${escapeHtml(agent.name)}">⋯</button>
       <div class="agent-menu" hidden>
         <button type="button" data-menu="edit">Editar</button>
         <button type="button" data-menu="rename">Renomear</button>
+        <button type="button" data-menu="icon">Enviar ícone</button>
         ${agent.id === "general" ? "" : '<button type="button" data-menu="archive">Arquivar</button><button type="button" data-menu="delete">Deletar</button>'}
       </div>
     </li>`).join("");
@@ -94,6 +95,11 @@ function drawAgents() {
       document.querySelectorAll(".agent-menu").forEach((item) => { item.hidden = true; });
       document.querySelectorAll(".agent-row").forEach((item) => item.classList.remove("is-menu"));
       menu.hidden = false;
+      const rect = more.getBoundingClientRect();
+      const height = menu.offsetHeight;
+      const top = rect.bottom + height + 8 > window.innerHeight ? rect.top - height - 4 : rect.bottom + 4;
+      menu.style.top = `${Math.max(8, top)}px`;
+      menu.style.left = `${Math.max(8, rect.right - menu.offsetWidth)}px`;
       row.classList.add("is-menu");
     };
     more.addEventListener("click", (event) => {
@@ -116,6 +122,10 @@ function drawAgents() {
       if (!agent) return;
       if (action.dataset.menu === "edit") openEditor(agent.id);
       if (action.dataset.menu === "rename") startRename(row, agent);
+      if (action.dataset.menu === "icon") {
+        $("agent-icon").dataset.agent = agent.id;
+        $("agent-icon").click();
+      }
       if (action.dataset.menu === "archive") archiveAgent(agent.id);
       if (action.dataset.menu === "delete") openEditor(agent.id, true);
     });
@@ -733,6 +743,7 @@ $("provider-key").addEventListener("submit", async (event) => {
   }
 });
 $("new-agent").addEventListener("click", () => {
+  $("add-menu").hidden = true;
   state.creating = true;
   fillEditor();
   showTab("geral");
@@ -797,8 +808,22 @@ $("regen").addEventListener("click", async () => {
   drawAgents();
   fillEditor();
 });
+function renderConfig(data) {
+  const skills = (data.skills || []).map((item) => `<li>${escapeHtml(item.name)} <button type="button" data-skill="${escapeHtml(item.name)}" data-enabled="${item.enabled ? "0" : "1"}">${item.enabled ? "desativar" : "ativar"}</button></li>`).join("") || "<li>nenhuma skill neste perfil</li>";
+  const mcp = (data.mcp || []).map((item) => `<li>${escapeHtml(item.name)} ${escapeHtml(item.url)} <button type="button" data-mcp="${escapeHtml(item.name)}">remover</button></li>`).join("") || "<li>nenhum MCP no mcp.json</li>";
+  const enabled = ((data.toolsets && data.toolsets.enabled) || []).map((name) => `<li>${escapeHtml(name)} <button type="button" data-tool="${escapeHtml(name)}" data-enabled="0">desligar</button></li>`).join("");
+  const disabled = ((data.toolsets && data.toolsets.disabled) || []).map((name) => `<li>${escapeHtml(name)} <button type="button" data-tool="${escapeHtml(name)}" data-enabled="1">ligar</button></li>`).join("");
+  $("cfg-agent").textContent = data.agent || state.current;
+  $("cfg-skills").innerHTML = skills;
+  $("cfg-mcp").innerHTML = mcp;
+  $("cfg-tools").innerHTML = enabled + disabled || "<li>nenhum toolset neste perfil</li>";
+  $("cfg-memory").checked = Boolean(data.memory_enabled);
+  $("cfg-cron").textContent = data.cron === "ligado" ? "Cron ligado neste perfil." : "Cron desligado neste perfil.";
+  $("cfg-cron").dataset.enabled = data.cron === "ligado" ? "1" : "0";
+}
+
 async function openSettings() {
-  document.body.dataset.agent = "";
+  document.body.dataset.agent = state.current;
   $("transcript").hidden = true;
   $("composer").hidden = true;
   $("ui-reverse").hidden = true;
@@ -806,8 +831,25 @@ async function openSettings() {
   $("settings").hidden = false;
   $("editor-drawer").hidden = true;
   $("agent-name").textContent = "Configurações";
-  $("agent-desc").textContent = "Aprovações e ajustes globais";
+  $("agent-desc").textContent = "Skills, MCP, modelos, toolsets, memória, cron e aprovações";
   $("sidebar").classList.remove("is-open");
+  try {
+    const [native, models, tasks] = await Promise.all([
+      api(`/api/settings?agent=${encodeURIComponent(state.current)}`),
+      api("/api/models"),
+      api("/api/tasks"),
+    ]);
+    renderConfig(native);
+    const providers = models.providers || [];
+    $("cfg-models").innerHTML = providers.map((item) => `<li>${escapeHtml(item.label || item.id)}: ${escapeHtml(item.status || (item.connected ? "ligado" : "não conectado"))}</li>`).join("") || "<li>nenhum provedor</li>";
+    const pending = [...(tasks.approvals || []), ...(tasks.tasks || [])];
+    $("tasks").innerHTML = pending.length
+      ? pending.map((item) => `<li>${escapeHtml(item.title || item.name || "task")}</li>`).join("")
+      : "<li>No pending approvals</li>";
+    $("cfg-error").textContent = "";
+  } catch (error) {
+    $("cfg-error").textContent = error.message;
+  }
 }
 
 function drawSettings(data) {
@@ -833,6 +875,66 @@ async function loadAgentSettings() {
 }
 
 $("open-settings").addEventListener("click", () => openSettings());
+$("cfg-skills").addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-skill]");
+  if (!button) return;
+  try {
+    renderConfig(await api("/api/settings", { method: "POST", body: JSON.stringify({ agent: state.current, kind: "skill", name: button.dataset.skill, enabled: button.dataset.enabled === "1" }) }));
+  } catch (error) {
+    $("cfg-error").textContent = error.message;
+  }
+});
+$("cfg-mcp").addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-mcp]");
+  if (!button) return;
+  try {
+    renderConfig(await api("/api/settings", { method: "POST", body: JSON.stringify({ agent: state.current, kind: "mcp-remove", name: button.dataset.mcp }) }));
+  } catch (error) {
+    $("cfg-error").textContent = error.message;
+  }
+});
+$("cfg-tools").addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-tool]");
+  if (!button) return;
+  try {
+    renderConfig(await api("/api/settings", { method: "POST", body: JSON.stringify({ agent: state.current, kind: "toolset", name: button.dataset.tool, enabled: button.dataset.enabled === "1" }) }));
+  } catch (error) {
+    $("cfg-error").textContent = error.message;
+  }
+});
+$("cfg-skill").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    renderConfig(await api("/api/settings", { method: "POST", body: JSON.stringify({ agent: state.current, kind: "skill", name: $("cfg-skill-name").value.trim(), enabled: true }) }));
+    event.target.reset();
+  } catch (error) {
+    $("cfg-error").textContent = error.message;
+  }
+});
+$("cfg-mcp-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    renderConfig(await api("/api/settings", { method: "POST", body: JSON.stringify({ agent: state.current, kind: "mcp-add", name: $("cfg-mcp-name").value.trim(), url: $("cfg-mcp-url").value.trim() }) }));
+    event.target.reset();
+  } catch (error) {
+    $("cfg-error").textContent = error.message;
+  }
+});
+$("cfg-memory").addEventListener("change", async () => {
+  try {
+    renderConfig(await api("/api/settings", { method: "POST", body: JSON.stringify({ agent: state.current, kind: "memory", enabled: $("cfg-memory").checked }) }));
+  } catch (error) {
+    $("cfg-error").textContent = error.message;
+  }
+});
+$("cfg-cron-toggle").addEventListener("click", async () => {
+  const enabled = $("cfg-cron").dataset.enabled !== "1";
+  try {
+    renderConfig(await api("/api/settings", { method: "POST", body: JSON.stringify({ agent: state.current, kind: "toolset", name: "cronjob", enabled }) }));
+  } catch (error) {
+    $("cfg-error").textContent = error.message;
+  }
+});
 async function toggleTool(button) {
   const payload = { agent: state.current, kind: "toolset", name: button.dataset.tool, enabled: button.dataset.enabled === "1" };
   drawSettings(await api("/api/settings", { method: "POST", body: JSON.stringify(payload) }));
@@ -987,6 +1089,85 @@ $("connection-form").addEventListener("submit", async (event) => {
 });
 $("open-sidebar").addEventListener("click", () => $("sidebar").classList.add("is-open"));
 $("close-sidebar").addEventListener("click", () => $("sidebar").classList.remove("is-open"));
+
+const sidebarKey = "cadu-sidebar";
+const drawerKey = "cadu-drawer";
+function readBox(key) {
+  try { return JSON.parse(localStorage.getItem(key) || "{}"); } catch (error) { return {}; }
+}
+function applySidebar() {
+  const saved = readBox(sidebarKey);
+  const width = Math.min(420, Math.max(220, Number(saved.width) || 300));
+  document.documentElement.style.setProperty("--sidebar-width", `${width}px`);
+  $("app").classList.toggle("is-rail", Boolean(saved.rail));
+  const drawer = readBox(drawerKey);
+  if (drawer.width) $("editor-drawer").style.width = `${Math.min(640, Math.max(280, Number(drawer.width)))}px`;
+}
+applySidebar();
+$("sidebar-add").addEventListener("click", (event) => {
+  event.stopPropagation();
+  const menu = $("add-menu");
+  const rect = event.currentTarget.getBoundingClientRect();
+  menu.style.left = `${Math.max(8, rect.left)}px`;
+  menu.style.top = `${Math.max(8, rect.top - 52)}px`;
+  menu.hidden = !menu.hidden;
+});
+document.addEventListener("click", (event) => {
+  if (!$("add-menu").contains(event.target) && event.target !== $("sidebar-add")) $("add-menu").hidden = true;
+});
+$("sidebar-collapse").addEventListener("click", () => {
+  const saved = readBox(sidebarKey);
+  saved.rail = !$("app").classList.contains("is-rail");
+  localStorage.setItem(sidebarKey, JSON.stringify(saved));
+  applySidebar();
+});
+$("sidebar-resizer").addEventListener("pointerdown", (event) => {
+  event.preventDefault();
+  const move = (ev) => {
+    const width = Math.min(420, Math.max(220, ev.clientX));
+    document.documentElement.style.setProperty("--sidebar-width", `${width}px`);
+    $("app").classList.remove("is-rail");
+    localStorage.setItem(sidebarKey, JSON.stringify({ width, rail: false }));
+  };
+  const stop = () => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", stop);
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", stop);
+});
+$("drawer-resizer").addEventListener("pointerdown", (event) => {
+  event.preventDefault();
+  const move = (ev) => {
+    const width = Math.min(640, Math.max(280, window.innerWidth - ev.clientX));
+    $("editor-drawer").style.width = `${width}px`;
+    localStorage.setItem(drawerKey, JSON.stringify({ width }));
+  };
+  const stop = () => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", stop);
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", stop);
+});
+$("agent-icon").addEventListener("change", async () => {
+  const file = $("agent-icon").files && $("agent-icon").files[0];
+  const agent = $("agent-icon").dataset.agent;
+  $("agent-icon").value = "";
+  if (!file || !agent) return;
+  const body = new FormData();
+  body.append("file", file);
+  try {
+    const response = await fetch(`/api/agents/${encodeURIComponent(agent)}/avatar-file`, { method: "POST", body, credentials: "same-origin" });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "não deu para guardar o ícone");
+    const known = state.agents.find((item) => item.id === agent);
+    if (known) known.avatar = data.avatar;
+    drawAgents();
+  } catch (error) {
+    $("agent-desc").textContent = error.message;
+  }
+});
 
 if ("serviceWorker" in navigator) {
   const build = (document.querySelector('meta[name="swarm-build"]') || {}).content || "0";

@@ -282,13 +282,13 @@ def orchestrator_roster(agents: Mapping[str, Agent]) -> str:
 def polygon_svg(seed: str) -> str:
     """One variation of the shared star asset. The variation is a pure function of the seed."""
     digest = hashlib.sha256(seed.encode("utf-8")).digest()
-    spin = (digest[0] % 70) - 35
-    hue = (digest[1] % 56) - 18
+    spin = (digest[0] % 24) - 12
+    hue = (digest[1] % 17) - 8
     flip = -1 if digest[2] % 2 else 1
-    scale = 0.92 + (digest[3] % 16) / 100
-    glow = 0.28 + (digest[4] % 40) / 100
-    facet = 8 + (digest[5] % 28)
-    crop = 46 + (digest[6] % 18)
+    scale = 0.96 + (digest[3] % 8) / 100
+    glow = 0.2
+    facet = 0
+    crop = 100
     return (
         f"<span class='star' style='--spin:{spin}deg;--hue:{hue}deg;--flip:{flip};--scale:{scale:.2f};--glow:{glow:.2f};--facet:{facet}deg;--crop:{crop}%'>"
         "<img src='/assets/avatar-star.webp' alt=''>"

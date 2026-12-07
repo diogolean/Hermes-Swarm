@@ -26,15 +26,28 @@
   </div>
   <div id="app" class="app" hidden>
     <aside id="sidebar" class="sidebar">
-      <div class="brand">
-        <span class="mark"><img class="mark-logo" src="/assets/cadu-logo.webp" alt="">Cadu AI</span>
-        <button id="close-sidebar" class="icon-button" type="button" aria-label="Close agents">×</button>
+      <div class="sidebar-mobile-bar">
+        <button id="close-sidebar" class="icon-button" type="button" aria-label="Fechar agentes">×</button>
       </div>
-      <button id="new-agent" class="new-agent" type="button">New agent</button>
-      <button id="open-connections" class="new-agent" type="button">Conexões</button>
       <ul id="agents"></ul>
-      <button id="open-settings" class="new-agent settings-link" type="button">Configurações</button>
+      <div class="sidebar-foot">
+        <button id="sidebar-add" class="foot-btn" type="button" aria-label="Mais ações">+</button>
+        <button id="open-connections" class="foot-btn" type="button" aria-label="Conexões">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12h8M10 8H7a4 4 0 0 0 0 8h3M14 8h3a4 4 0 0 1 0 8h-3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        </button>
+        <button id="open-settings" class="foot-btn" type="button" aria-label="Configurações">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        </button>
+        <button id="sidebar-collapse" class="foot-btn" type="button" aria-label="Recolher a sidebar">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6 4 12l5 6M14 6h6M14 12h6M14 18h6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <div id="add-menu" class="add-menu" hidden>
+          <button id="new-agent" type="button">Novo agente</button>
+        </div>
+      </div>
+      <div id="sidebar-resizer" class="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Redimensionar a sidebar"></div>
     </aside>
+    <input id="agent-icon" type="file" accept="image/png,image/webp,image/jpeg" hidden>
     <main class="chat">
       <header class="chat-bar">
         <button id="open-sidebar" class="icon-button" type="button" aria-label="Agents">☰</button>
@@ -150,11 +163,47 @@
       </form>
       <section id="settings" class="connections" hidden>
         <h2>Configurações</h2>
-        <p class="hint">Ajustes globais. Skills, memória, MCP e ferramentas de cada agente ficam em Editar agente.</p>
+        <p class="hint">Arquivos nativos do perfil <strong id="cfg-agent">deste agente</strong>. Não há uma segunda lista.</p>
+        <section class="connection">
+          <h3>Skills</h3>
+          <ul id="cfg-skills"></ul>
+          <form id="cfg-skill" class="connection-form">
+            <label>Instalar skill <input id="cfg-skill-name" required></label>
+            <button type="submit">Instalar</button>
+          </form>
+        </section>
+        <section class="connection">
+          <h3>MCP</h3>
+          <ul id="cfg-mcp"></ul>
+          <form id="cfg-mcp-form" class="connection-form">
+            <label>Nome <input id="cfg-mcp-name" required></label>
+            <label>URL <input id="cfg-mcp-url" type="url" placeholder="https://" required></label>
+            <button type="submit">Adicionar MCP</button>
+          </form>
+        </section>
+        <section class="connection">
+          <h3>Modelos e provedores</h3>
+          <ul id="cfg-models"></ul>
+          <p class="hint">A chave fica em Conexões. Aqui só aparece se o provedor está ligado.</p>
+        </section>
+        <section class="connection">
+          <h3>Toolsets</h3>
+          <ul id="cfg-tools"></ul>
+        </section>
+        <section class="connection">
+          <h3>Memória</h3>
+          <label><input id="cfg-memory" type="checkbox"> Memória ligada neste perfil</label>
+        </section>
+        <section class="connection">
+          <h3>Cron</h3>
+          <p id="cfg-cron" class="status"></p>
+          <button id="cfg-cron-toggle" type="button">Alternar cron</button>
+        </section>
         <section class="tasks">
           <h3>Aprovações</h3>
           <ul id="tasks"><li>No pending approvals</li></ul>
         </section>
+        <p id="cfg-error" class="error"></p>
       </section>
       <form id="composer" class="composer">
         <div class="input-shell">
@@ -170,6 +219,7 @@
       </form>
     </main>
     <aside id="editor-drawer" class="drawer" hidden>
+      <div id="drawer-resizer" class="drawer-resizer" role="separator" aria-orientation="vertical" aria-label="Redimensionar o editor"></div>
       <div class="brand">
         <span>Editar agente</span>
         <button id="close-editor" class="icon-button" type="button" aria-label="Fechar edição">×</button>
