@@ -79,13 +79,7 @@ function drawAgents() {
         <span class="agent-copy"><strong>${escapeHtml(agent.name)}</strong>${preview ? `<span class="preview">${escapeHtml(preview)}</span>` : ""}</span>
         ${unread ? '<span class="unread-dot" aria-label="não lida"></span>' : ""}
       </button>
-      <button class="agent-more" type="button" aria-label="Mais opções de ${escapeHtml(agent.name)}">⋯</button>
-      <div class="agent-menu" hidden>
-        <button type="button" data-menu="edit">Editar</button>
-        <button type="button" data-menu="rename">Renomear</button>
-        <button type="button" data-menu="icon">Enviar ícone</button>
-        ${agent.id === "general" ? "" : '<button type="button" data-menu="archive">Arquivar</button><button type="button" data-menu="delete">Deletar</button>'}
-      </div>
+      <button class="agent-more" type="button" aria-label="Painel de ${escapeHtml(agent.name)}">⋯</button>
     </li>`;
   }).join("");
   for (const button of document.querySelectorAll(".agent")) {
@@ -100,87 +94,12 @@ function drawAgents() {
     });
   }
   for (const row of document.querySelectorAll(".agent-row")) {
-    const menu = row.querySelector(".agent-menu");
     const more = row.querySelector(".agent-more");
-    let hold = 0;
-    const openMenu = () => {
-      row.dataset.held = "1";
-      document.querySelectorAll(".agent-menu").forEach((item) => { item.hidden = true; });
-      document.querySelectorAll(".agent-row").forEach((item) => item.classList.remove("is-menu"));
-      menu.hidden = false;
-      const rect = more.getBoundingClientRect();
-      const height = menu.offsetHeight;
-      const top = rect.bottom + height + 8 > window.innerHeight ? rect.top - height - 4 : rect.bottom + 4;
-      menu.style.top = `${Math.max(8, top)}px`;
-      menu.style.left = `${Math.max(8, rect.right - menu.offsetWidth)}px`;
-      row.classList.add("is-menu");
-    };
     more.addEventListener("click", (event) => {
       event.stopPropagation();
-      if (menu.hidden) openMenu();
-      else { menu.hidden = true; row.classList.remove("is-menu"); }
-    });
-    row.addEventListener("pointerdown", (event) => {
-      if (event.target.closest(".agent-more, .agent-menu")) return;
-      hold = window.setTimeout(openMenu, 480);
-    });
-    row.addEventListener("pointerup", () => window.clearTimeout(hold));
-    row.addEventListener("pointerleave", () => window.clearTimeout(hold));
-    menu.addEventListener("click", (event) => {
-      const action = event.target.closest("button");
-      if (!action) return;
-      event.stopPropagation();
-      menu.hidden = true;
-      const agent = state.agents.find((item) => item.id === row.dataset.id);
-      if (!agent) return;
-      if (action.dataset.menu === "edit") openEditor(agent.id);
-      if (action.dataset.menu === "rename") startRename(row, agent);
-      if (action.dataset.menu === "icon") {
-        $("agent-icon").dataset.agent = agent.id;
-        $("agent-icon").click();
-      }
-      if (action.dataset.menu === "archive") archiveAgent(agent.id);
-      if (action.dataset.menu === "delete") openEditor(agent.id, true);
+      openInfo("settings", row.dataset.id);
     });
   }
-}
-
-function startRename(row, agent) {
-  const strong = row.querySelector("strong");
-  const input = document.createElement("input");
-  input.className = "inline-name";
-  input.value = agent.name;
-  strong.replaceWith(input);
-  input.focus();
-  input.select();
-  let done = false;
-  const finish = async (save) => {
-    if (done) return;
-    done = true;
-    const name = input.value.trim();
-    if (!save || !name || name === agent.name) {
-      drawAgents();
-      return;
-    }
-    try {
-      const data = await api(`/api/agents/${agent.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ name, description: agent.description, instructions: agent.instructions }),
-      });
-      const index = state.agents.findIndex((item) => item.id === agent.id);
-      if (index >= 0) state.agents[index] = data.agent;
-      if (state.current === agent.id) $("agent-name").textContent = data.agent.name;
-      $("form-error").textContent = "";
-    } catch (error) {
-      $("form-error").textContent = error.message;
-    }
-    drawAgents();
-  };
-  input.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") { event.preventDefault(); finish(true); }
-    if (event.key === "Escape") finish(false);
-  });
-  input.addEventListener("blur", () => finish(true));
 }
 
 function bubbleHtml(item) {
@@ -447,6 +366,7 @@ async function selectAgent(id) {
   document.body.dataset.agent = id;
   if (reverse) reverse.hidden = id !== "ui-reverse";
   $("sidebar").classList.remove("is-open");
+  if (!$("info-panel").hidden) await loadInfo();
 }
 
 async function setModel(model, provider) {
@@ -735,11 +655,6 @@ for (const target of [$("composer"), $("transcript")]) {
     addPending([...(event.dataTransfer ? event.dataTransfer.files : [])]);
   });
 }
-document.addEventListener("click", (event) => {
-  if (event.target.closest(".agent-row")) return;
-  document.querySelectorAll(".agent-menu").forEach((item) => { item.hidden = true; });
-  document.querySelectorAll(".agent-row").forEach((item) => item.classList.remove("is-menu"));
-});
 document.addEventListener("dragover", (event) => event.preventDefault());
 document.addEventListener("drop", (event) => event.preventDefault());
 
@@ -1231,9 +1146,353 @@ $("agent-icon").addEventListener("change", async () => {
     const known = state.agents.find((item) => item.id === agent);
     if (known) known.avatar = data.avatar;
     drawAgents();
+    if (!$("info-panel").hidden) renderInfo();
   } catch (error) {
     $("agent-desc").textContent = error.message;
   }
+});
+
+const infoKey = "cadu-info";
+const infoState = { tab: "activity", filter: "all", query: "", shown: 1, data: null };
+
+function saveInfo() {
+  const saved = readBox(infoKey);
+  saved.open = !$("info-panel").hidden;
+  saved.tab = infoState.tab;
+  saved.width = Number(String(getComputedStyle(document.documentElement).getPropertyValue("--info-width")).replace("px", "")) || saved.width || 340;
+  localStorage.setItem(infoKey, JSON.stringify(saved));
+}
+
+function applyInfo() {
+  const saved = readBox(infoKey);
+  const width = Math.min(520, Math.max(280, Number(saved.width) || 340));
+  document.documentElement.style.setProperty("--info-width", `${width}px`);
+  infoState.tab = saved.tab || "activity";
+  const open = Boolean(saved.open);
+  $("app").classList.toggle("has-info", open);
+  $("info-panel").hidden = !open;
+  $("info-toggle").setAttribute("aria-pressed", open ? "true" : "false");
+}
+applyInfo();
+
+function matchesQuery(text) {
+  const query = infoState.query.trim().toLowerCase();
+  return !query || String(text || "").toLowerCase().includes(query);
+}
+
+function renderInfo() {
+  const data = infoState.data;
+  const agent = currentAgent();
+  if (!data || !agent) return;
+  $("info-avatar").innerHTML = agent.avatar || "";
+  $("info-name").textContent = data.name || agent.name;
+  for (const tab of $("info-tabs").querySelectorAll("button")) {
+    tab.classList.toggle("is-active", tab.dataset.info === infoState.tab);
+  }
+  const body = $("info-body");
+  if (infoState.tab === "activity") body.innerHTML = activityHtml(data);
+  else if (infoState.tab === "library") body.innerHTML = libraryHtml(data);
+  else if (infoState.tab === "automations") body.innerHTML = jobsHtml(data);
+  else if (infoState.tab === "memory") body.innerHTML = memoryHtml(data);
+  else if (infoState.tab === "connections") body.innerHTML = connectionsHtml(data);
+  else body.innerHTML = settingsHtml(agent);
+}
+
+function activityHtml(data) {
+  const rows = (data.activity || []).filter((item) => matchesQuery(`${item.role} ${item.text}`)).slice().reverse();
+  if (!rows.length) return `<p class="hint">Sem mensagens ainda.</p>`;
+  return `<div class="lib-card">${rows.map((item) => `<div class="activity-row"><strong>${escapeHtml(item.role)}</strong><span>${escapeHtml(item.text)}</span></div>`).join("")}</div>`;
+}
+
+function libraryHtml(data) {
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  const items = (data.library || []).filter((item) => {
+    if (infoState.filter === "media" && item.kind !== "media") return false;
+    if (infoState.filter === "file" && item.kind === "media") return false;
+    return matchesQuery(item.name);
+  });
+  const groups = [
+    ["Today", items.filter((item) => item.mtime * 1000 >= start.getTime())],
+    ["Older", items.filter((item) => item.mtime * 1000 < start.getTime())],
+  ];
+  const filters = ["all", "media", "file"].map((name) => {
+    const label = name === "all" ? "All" : name === "media" ? "Media" : "Files";
+    return `<button type="button" data-lib="${name}" class="${infoState.filter === name ? "is-active" : ""}">${label}</button>`;
+  }).join("");
+  const cards = groups.filter(([, rows]) => rows.length).map(([label, rows]) => {
+    const visible = rows.slice(0, infoState.shown);
+    const more = rows.length > visible.length ? `<button type="button" class="show-more" data-more="1">Show more</button>` : "";
+    return `<p class="lib-label">${label}</p><div class="lib-card">${visible.map((item) => `<div class="lib-row"><i class="lib-thumb ${item.kind}"></i><span>${escapeHtml(item.name)}</span></div>`).join("")}${more}</div>`;
+  }).join("");
+  return `<div class="lib-filters">${filters}</div>${cards || `<p class="hint">Nenhum arquivo neste perfil.</p>`}`;
+}
+
+function jobsHtml(data) {
+  const jobs = (data.jobs || []).filter((job) => matchesQuery(`${job.name} ${job.prompt} ${job.schedule}`));
+  const cards = jobs.map((job) => `
+    <form class="job-card" data-job="${escapeHtml(job.id)}">
+      <label>Nome<input name="name" value="${escapeHtml(job.name)}"></label>
+      <label>Agenda<input name="schedule" value="${escapeHtml(job.schedule)}" placeholder="0 9 * * *"></label>
+      <label>Prompt<textarea name="prompt" rows="3">${escapeHtml(job.prompt)}</textarea></label>
+      <p class="hint">${job.enabled ? "ligada" : "pausada"}${job.last_status ? ` · ${escapeHtml(job.last_status)}` : ""}</p>
+      <div class="job-actions">
+        <button type="submit">Salvar</button>
+        <button type="button" data-cron="pause">Pausar</button>
+        <button type="button" data-cron="resume">Retomar</button>
+        <button type="button" data-cron="run">Rodar agora</button>
+        <button type="button" data-cron="delete">Apagar</button>
+      </div>
+      <label data-confirm hidden>Digite o nome para apagar<input name="confirm" autocomplete="off"></label>
+    </form>`).join("");
+  return `${cards || `<p class="hint">Nenhuma rotina neste perfil.</p>`}
+    <form id="job-create" class="info-card">
+      <label>Nova rotina<input name="name" placeholder="Nome"></label>
+      <label>Cron<input name="schedule" placeholder="0 9 * * *"></label>
+      <label>Prompt<textarea name="prompt" rows="3"></textarea></label>
+      <button type="submit">Criar</button>
+    </form>`;
+}
+
+function memoryHtml(data) {
+  return `<form id="memory-form" class="info-card">
+    <label>Missão e contexto<textarea name="instructions" rows="8">${escapeHtml(data.instructions || "")}</textarea></label>
+    <label>Memória<textarea name="memory" rows="8">${escapeHtml(data.memory || "")}</textarea></label>
+    <label class="check"><input name="enabled" type="checkbox" ${data.memory_enabled ? "checked" : ""}> Memória ligada neste perfil</label>
+    <button type="submit">Salvar</button>
+  </form>`;
+}
+
+function connectionsHtml(data) {
+  const mcp = (data.mcp || []).filter((item) => matchesQuery(item.name)).map((item) => `
+    <label class="lib-row"><input type="checkbox" data-mcp="${escapeHtml(item.name)}" checked> <span>${escapeHtml(item.name)}</span></label>`).join("");
+  const enabled = new Set((data.toolsets && data.toolsets.enabled) || []);
+  const disabled = (data.toolsets && data.toolsets.disabled) || [];
+  const names = [...enabled, ...disabled].filter((name) => matchesQuery(name));
+  const tools = names.map((name) => `
+    <label class="lib-row"><input type="checkbox" data-tool="${escapeHtml(name)}" ${enabled.has(name) ? "checked" : ""}> <span>${escapeHtml(name)}</span></label>`).join("");
+  return `<section class="info-card"><h3>MCP</h3>${mcp || `<p class="hint">Nenhum MCP neste perfil.</p>`}</section>
+    <section class="info-card"><h3>Toolsets</h3>${tools || `<p class="hint">Nenhum toolset listado.</p>`}</section>`;
+}
+
+function settingsHtml(agent) {
+  const options = Object.entries(KNOWN_MODELS).map(([id, label]) => `<option value="${id}" ${id === state.model ? "selected" : ""}>${escapeHtml(label)}</option>`).join("");
+  const danger = agent.id === "general" ? "" : `
+    <div class="info-danger">
+      <button type="button" id="info-archive">Arquivar</button>
+      <label>Digite ${escapeHtml(agent.name)} para deletar<input id="info-delete-name" autocomplete="off"></label>
+      <button type="button" id="info-delete">Deletar</button>
+    </div>`;
+  return `<form id="info-settings" class="info-card">
+    <label>Nome<input name="name" value="${escapeHtml(agent.name)}"></label>
+    <label>Modelo desta conversa<select name="model">${options}</select></label>
+    <button type="button" id="info-icon">Enviar ícone</button>
+    <button type="submit">Salvar</button>
+  </form>${danger}`;
+}
+
+async function loadInfo() {
+  const agent = currentAgent();
+  if (!agent) return;
+  try {
+    infoState.data = await api(`/api/agent-panel?agent=${encodeURIComponent(agent.id)}`);
+    $("info-error").textContent = "";
+    renderInfo();
+  } catch (error) {
+    $("info-error").textContent = error.message;
+  }
+}
+
+async function openInfo(tab, agentId) {
+  if (agentId && agentId !== state.current) await selectAgent(agentId);
+  if (tab) infoState.tab = tab;
+  $("info-panel").hidden = false;
+  $("app").classList.add("has-info");
+  $("info-toggle").setAttribute("aria-pressed", "true");
+  saveInfo();
+  await loadInfo();
+}
+
+function closeInfo() {
+  $("info-panel").hidden = true;
+  $("app").classList.remove("has-info");
+  $("info-toggle").setAttribute("aria-pressed", "false");
+  saveInfo();
+}
+
+async function panelAction(payload) {
+  await api("/api/agent-panel", { method: "POST", body: JSON.stringify({ agent: state.current, ...payload }) });
+  await loadInfo();
+}
+
+$("open-info").addEventListener("click", () => {
+  if ($("info-panel").hidden) openInfo(infoState.tab);
+  else closeInfo();
+});
+$("info-toggle").addEventListener("click", () => {
+  if ($("info-panel").hidden) openInfo(infoState.tab);
+  else closeInfo();
+});
+$("info-close").addEventListener("click", closeInfo);
+$("info-search").addEventListener("click", () => {
+  const wrap = $("info-query-wrap");
+  wrap.hidden = !wrap.hidden;
+  $("info-search").setAttribute("aria-pressed", wrap.hidden ? "false" : "true");
+  if (!wrap.hidden) $("info-query").focus();
+  else {
+    infoState.query = "";
+    $("info-query").value = "";
+    renderInfo();
+  }
+});
+$("info-query").addEventListener("input", () => {
+  infoState.query = $("info-query").value;
+  renderInfo();
+});
+$("info-tabs").addEventListener("click", (event) => {
+  const tab = event.target.closest("button");
+  if (!tab) return;
+  infoState.tab = tab.dataset.info;
+  infoState.shown = 1;
+  saveInfo();
+  renderInfo();
+});
+$("info-body").addEventListener("click", async (event) => {
+  try {
+  const filter = event.target.closest("button[data-lib]");
+  if (filter) {
+    infoState.filter = filter.dataset.lib;
+    infoState.shown = 4;
+    renderInfo();
+    return;
+  }
+  if (event.target.closest("[data-more]")) {
+    infoState.shown += 4;
+    renderInfo();
+    return;
+  }
+  const cron = event.target.closest("button[data-cron]");
+  if (cron) {
+    const form = cron.closest("form");
+    const id = form.dataset.job;
+    if (cron.dataset.cron === "delete") {
+      const box = form.querySelector("[data-confirm]");
+      if (box.hidden) { box.hidden = false; return; }
+      await panelAction({ kind: "cron-delete", id, confirm: form.confirm.value });
+      return;
+    }
+    if (cron.dataset.cron === "pause" || cron.dataset.cron === "resume" || cron.dataset.cron === "run") {
+      await panelAction({ kind: `cron-${cron.dataset.cron}`, id });
+    }
+    return;
+  }
+  if (event.target.id === "info-icon") {
+    $("agent-icon").dataset.agent = state.current;
+    $("agent-icon").click();
+  }
+  if (event.target.id === "info-archive") {
+    await archiveAgent(state.current);
+    closeInfo();
+  }
+  if (event.target.id === "info-delete") {
+    const agent = currentAgent();
+    const typed = $("info-delete-name").value.trim();
+    if (!agent || typed !== agent.name) {
+      $("info-error").textContent = "digite o nome do agente para deletar";
+      return;
+    }
+    await api(`/api/agents/${agent.id}/delete`, { method: "POST", body: JSON.stringify({ confirm: typed }) });
+    state.agents = state.agents.filter((item) => item.id !== agent.id);
+    closeInfo();
+    if (state.agents[0]) await selectAgent(state.agents[0].id);
+  }
+  } catch (error) {
+    $("info-error").textContent = error.message;
+  }
+});
+$("info-body").addEventListener("change", async (event) => {
+  try {
+  const mcp = event.target.dataset.mcp;
+  if (mcp && !event.target.checked) {
+    await api("/api/settings", { method: "POST", body: JSON.stringify({ agent: state.current, kind: "mcp-remove", name: mcp }) });
+    await loadInfo();
+  }
+  const tool = event.target.dataset.tool;
+  if (tool) {
+    await api("/api/settings", { method: "POST", body: JSON.stringify({ agent: state.current, kind: "toolset", name: tool, enabled: event.target.checked }) });
+    await loadInfo();
+  }
+  } catch (error) {
+    $("info-error").textContent = error.message;
+  }
+});
+$("info-body").addEventListener("submit", async (event) => {
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement)) return;
+  event.preventDefault();
+  $("info-error").textContent = "";
+  try {
+    if (form.dataset.job) {
+      await panelAction({
+        kind: "cron-save",
+        id: form.dataset.job,
+        name: form.name.value,
+        schedule: form.schedule.value,
+        prompt: form.prompt.value,
+      });
+      return;
+    }
+    if (form.id === "job-create") {
+      await panelAction({ kind: "cron-create", name: form.name.value, schedule: form.schedule.value, prompt: form.prompt.value });
+      return;
+    }
+    if (form.id === "memory-form") {
+      const agent = currentAgent();
+      const data = await api(`/api/agents/${agent.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ name: agent.name, description: agent.description, instructions: form.instructions.value }),
+      });
+      const index = state.agents.findIndex((item) => item.id === agent.id);
+      if (index >= 0) state.agents[index] = data.agent;
+      await api("/api/settings", { method: "POST", body: JSON.stringify({ agent: agent.id, kind: "memory", enabled: form.enabled.checked }) });
+      await panelAction({ kind: "memory", text: form.memory.value });
+      return;
+    }
+    if (form.id === "info-settings") {
+      const agent = currentAgent();
+      const data = await api(`/api/agents/${agent.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ name: form.name.value.trim(), description: agent.description, instructions: agent.instructions }),
+      });
+      const index = state.agents.findIndex((item) => item.id === agent.id);
+      if (index >= 0) state.agents[index] = data.agent;
+      $("agent-name").textContent = data.agent.name;
+      drawAgents();
+      const model = form.model.value;
+      if (model && model !== state.model) await setModel(model, providerOf(model));
+      await loadInfo();
+    }
+  } catch (error) {
+    $("info-error").textContent = error.message;
+  }
+});
+$("info-resizer").addEventListener("pointerdown", (event) => {
+  event.preventDefault();
+  const move = (ev) => {
+    const width = Math.min(520, Math.max(280, window.innerWidth - ev.clientX));
+    document.documentElement.style.setProperty("--info-width", `${width}px`);
+    const saved = readBox(infoKey);
+    saved.width = width;
+    saved.open = true;
+    saved.tab = infoState.tab;
+    localStorage.setItem(infoKey, JSON.stringify(saved));
+  };
+  const stop = () => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", stop);
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", stop);
 });
 
 if ("serviceWorker" in navigator) {

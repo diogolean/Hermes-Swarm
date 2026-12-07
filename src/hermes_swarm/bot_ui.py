@@ -723,6 +723,9 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/settings":
             self._guard(self._settings_view)
             return
+        if path == "/api/agent-panel":
+            self._guard(self._agent_panel)
+            return
         if path == "/api/transcript":
             self._guard(self._transcript)
             return
@@ -802,6 +805,9 @@ class BotHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/settings":
                 self._save_settings()
+                return
+            if path == "/api/agent-panel":
+                self._agent_panel_action()
                 return
             if path == "/api/command":
                 body = self._read_json()
@@ -958,6 +964,44 @@ class BotHandler(BaseHTTPRequestHandler):
 
         threading.Thread(target=job, daemon=True).start()
         self._json(202, self._study_view())
+
+    def _agent_panel(self) -> None:
+        from hermes_swarm.agent_panel import AgentPanelError, panel_view
+
+        query = parse_qs(urlparse(self.path).query)
+        agent_id = (query.get("agent") or [""])[0]
+        agent = self.directory.agents.get(agent_id)
+        if agent is None:
+            raise BotUIError("agent not found")
+        home = getattr(self, "hermes_home", None)
+        if home is None:
+            raise BotUIError("profile home is not configured")
+        try:
+            self._json(200, panel_view(home, agent))
+        except AgentPanelError as exc:
+            raise BotUIError(str(exc)) from None
+
+    def _agent_panel_action(self) -> None:
+        from hermes_swarm.agent_panel import AgentPanelError, create_job, save_memory_note, update_job
+
+        body = self._read_json()
+        agent_id = str(body.get("agent") or "")
+        if self.directory.agents.get(agent_id) is None:
+            raise BotUIError("agent not found")
+        home = self._study_home()
+        kind = str(body.get("kind") or "")
+        try:
+            if kind == "cron-create":
+                result = create_job(home, agent_id, str(body.get("name") or ""), str(body.get("schedule") or ""), str(body.get("prompt") or ""))
+            elif kind in {"cron-save", "cron-pause", "cron-resume", "cron-run", "cron-delete"}:
+                result = update_job(home, agent_id, str(body.get("id") or ""), kind.split("-", 1)[1], body)
+            elif kind == "memory":
+                result = {"memory": save_memory_note(home, agent_id, str(body.get("text") or ""))}
+            else:
+                raise AgentPanelError("ação inválida")
+        except AgentPanelError as exc:
+            raise BotUIError(str(exc)) from None
+        self._json(200, result)
 
     def _settings_view(self) -> None:
         from hermes_swarm.native_settings import NativeSettingsError, view

@@ -60,7 +60,9 @@
     <main class="chat">
       <header class="chat-bar">
         <button id="open-sidebar" class="icon-button" type="button" aria-label="Agents">☰</button>
-        <h2 id="agent-name">General</h2>
+        <button id="open-info" class="name-hit" type="button" aria-label="Abrir o painel do agente">
+          <h2 id="agent-name">General</h2>
+        </button>
         <p id="agent-desc" hidden></p>
         <div class="model-switch">
           <button id="model-pill" class="model-pill" type="button" aria-haspopup="true" aria-expanded="false" title="/flash = DeepSeek V4 Flash, /v4 = DeepSeek V4 Pro, /modelo &lt;id&gt;">DeepSeek V4 Flash</button>
@@ -71,6 +73,9 @@
             <ul id="model-results" class="model-results" hidden></ul>
           </div>
         </div>
+        <button id="info-toggle" class="round-btn" type="button" aria-label="Painel do agente" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M13 4v16" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+        </button>
       </header>
       <p id="model-line" class="model-line" hidden>Active model: deepseek-flash</p>
       <div id="transcript" class="transcript"></div>
@@ -229,6 +234,30 @@
         <input id="attach" type="file" multiple hidden>
       </form>
     </main>
+    <aside id="info-panel" class="info-panel" hidden>
+      <div id="info-resizer" class="info-resizer" role="separator" aria-orientation="vertical" aria-label="Redimensionar o painel"></div>
+      <div class="info-top">
+        <button id="info-search" class="round-btn" type="button" aria-label="Buscar neste painel" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m16 16 4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        </button>
+        <button id="info-close" class="round-btn" type="button" aria-label="Fechar">×</button>
+      </div>
+      <div id="info-query-wrap" hidden>
+        <input id="info-query" type="search" placeholder="Buscar" autocomplete="off">
+      </div>
+      <div id="info-avatar" class="info-avatar"></div>
+      <h2 id="info-name"></h2>
+      <div id="info-tabs" class="info-tabs" role="tablist">
+        <button type="button" data-info="activity">Activity</button>
+        <button type="button" data-info="library">Library</button>
+        <button type="button" data-info="automations">Automations</button>
+        <button type="button" data-info="memory">Memory</button>
+        <button type="button" data-info="connections">Connections</button>
+        <button type="button" data-info="settings">Settings</button>
+      </div>
+      <div id="info-body" class="info-body"></div>
+      <p id="info-error" class="error"></p>
+    </aside>
     <aside id="editor-drawer" class="drawer" hidden>
       <div id="drawer-resizer" class="drawer-resizer" role="separator" aria-orientation="vertical" aria-label="Redimensionar o editor"></div>
       <div class="brand">
