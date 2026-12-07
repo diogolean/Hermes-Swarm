@@ -101,9 +101,20 @@ def test_direct_chat_uses_gemini_and_fal_is_not_chat():
     def opener(request, timeout=20):
         assert "generativelanguage.googleapis.com" in request.full_url
         assert "key=" not in request.full_url
+        body = json.loads(request.data)
+        assert body["contents"][-1]["parts"][1] == {
+            "inlineData": {"mimeType": "image/png", "data": "iVBORw=="}
+        }
         return _Body({"candidates": [{"content": {"parts": [{"text": "ok"}]}}]})
 
-    reply = complete_direct("gemini", "gemini-2.5-flash", [{"role": "user", "content": "oi"}], "gemini-test-key", opener=opener)
+    reply = complete_direct(
+        "gemini",
+        "gemini-2.5-flash",
+        [{"role": "user", "content": "oi"}],
+        "gemini-test-key",
+        opener=opener,
+        images=[("tela.png", "image/png", b"\x89PNG")],
+    )
     assert reply == "ok"
     try:
         complete_direct("fal", "fal-ai/flux/dev", [{"role": "user", "content": "oi"}], "fal-test-key", opener=opener)

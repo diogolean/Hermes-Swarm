@@ -227,11 +227,10 @@ def prepare_context(
     prepared: list[tuple[str, bytes, str, str]] | None = None,
     on_progress=None,
 ) -> tuple[str, list[tuple[str, str, bytes]], dict]:
-    """Text the model reads, image bytes for a vision model, and the Gemini ledger.
+    """Text the model reads, optional vision-model image bytes, and the Gemini ledger.
 
-    Gemini runs for every image, video, and long PDF. Image bytes are always
-    returned so the Hermes gateway can attach them as image_url. ``sees`` stays
-    in the signature for older callers and no longer drops those bytes.
+    Gemini runs for every image, video, and long PDF. Raw image bytes are
+    returned only when the selected final model accepts image input.
     """
     if prepared is None:
         expanded = _expand(files)
@@ -251,7 +250,8 @@ def prepare_context(
             if image_reads >= MAX_IMAGES:
                 continue
             image_reads += 1
-            images.append((Path(name).name, mime_for(name), data))
+            if sees:
+                images.append((Path(name).name, mime_for(name), data))
             image_jobs.append((name, data, where))
             continue
         if kind == "video":

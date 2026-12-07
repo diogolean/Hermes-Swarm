@@ -57,7 +57,7 @@ def test_text_model_receives_a_gemini_description_and_a_vision_model_receives_by
     text, images, vision = prepare_context("oi", [("tela.png", b"\x89PNG")], sees=False, describe=describe)
     assert "tela azul" in text
     assert "gemini-3.5-flash-lite" in text
-    assert images and images[0][0] == "tela.png"
+    assert images == []
     assert seen == ["tela.png"]
     assert vision["seal"] == "lido por Gemini gemini-3.5-flash-lite"
     text, images, vision = prepare_context("oi", [("tela.png", b"\x89PNG")], sees=True, describe=describe)
@@ -121,7 +121,7 @@ def test_a_failed_gemini_read_is_not_described_as_success():
     assert "Gemini HTTP 404" in text
     assert vision["read"] == 0
     assert vision["seal"] == ""
-    assert images and images[0][0] == "tela.png"
+    assert images == []
 
 
 def test_describe_image_hides_the_key():
@@ -216,8 +216,9 @@ def test_panel_chat_puts_the_image_description_in_the_gateway_turn(tmp_path: Pat
     assert wire["provider"] == "deepseek"
     assert wire["model"] == "deepseek-flash"
     last = wire["messages"][-1]["content"]
-    assert isinstance(last, list)
-    assert any(part.get("type") == "image_url" for part in last)
+    assert isinstance(last, str)
+    assert "tela azul" in last
+    assert "image_url" not in sent
     assert "panel-gateway-key" not in sent
     server.shutdown()
     gateway.shutdown()
