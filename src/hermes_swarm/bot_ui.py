@@ -95,6 +95,37 @@ def profile_api_root(api_base: str, profile: str) -> str:
     return f"{base}/p/{profile}"
 
 
+def completion_request(
+    api_base: str,
+    api_key: str,
+    profile: str,
+    model: str,
+    messages: list[dict[str, str]],
+) -> urllib.request.Request:
+    if model not in MODELS:
+        raise BotUIError("unknown model")
+    url = f"{profile_api_root(api_base, profile)}/v1/chat/completions"
+    return urllib.request.Request(
+        url,
+        data=json.dumps({"model": model, "messages": messages}).encode(),
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        method="POST",
+    )
+
+
+def completion_text(raw: str) -> str:
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return ""
+    choices = payload.get("choices") if isinstance(payload, dict) else None
+    if not choices or not isinstance(choices[0], dict):
+        return ""
+    message = choices[0].get("message") or {}
+    content = message.get("content") if isinstance(message, dict) else ""
+    return content.strip() if isinstance(content, str) else ""
+
+
 def chat_request(api_base: str, api_key: str, profile: str, session_id: str, message: str, model: str) -> urllib.request.Request:
     if model not in MODELS:
         raise BotUIError("unknown model")
@@ -465,19 +496,15 @@ class BotHandler(BaseHTTPRequestHandler):
         agent = self.directory.agents[profile]
         home = getattr(self, "hermes_home", None)
         api_profile, session_id = resolve_chat_target(home, agent)
+        prior: list[dict[str, str]] = []
+        if home is not None:
+            from hermes_swarm.hermes_transcript import db_for_profile, read_transcript
+
+            prior = read_transcript(db_for_profile(home, api_profile), session_id)
+        messages = [{"role": item["role"], "content": item["text"]} for item in prior[-40:]]
+        messages.append({"role": "user", "content": message})
         opener = getattr(self, "urlopen", urllib.request.urlopen)
-        created = create_session_request(self.api_base, self.api_key, api_profile, session_id)
-        try:
-            with opener(created, timeout=20) as response:
-                response.read()
-        except urllib.error.HTTPError as exc:
-            if exc.code not in {200, 201, 409}:
-                self._json(502, {"error": "gateway request failed", "model": model})
-                return
-        except Exception:
-            self._json(502, {"error": "gateway request failed", "model": model})
-            return
-        request = chat_request(self.api_base, self.api_key, api_profile, session_id, message, model)
+        request = completion_request(self.api_base, self.api_key, api_profile, model, messages)
         try:
             with opener(request, timeout=90) as response:
                 raw = response.read().decode("utf-8", "replace")
@@ -486,7 +513,7 @@ class BotHandler(BaseHTTPRequestHandler):
             return
         if self.api_key and self.api_key in raw:
             raw = raw.replace(self.api_key, "")
-        reply = _sse_text(raw)
+        reply = completion_text(raw)
         if not reply:
             self._json(502, {"error": "gateway request failed", "model": model})
             return

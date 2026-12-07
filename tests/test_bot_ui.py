@@ -228,10 +228,10 @@ def test_panel_chat_returns_the_model_reply(tmp_path: Path):
         def do_POST(self) -> None:
             length = int(self.headers.get("Content-Length") or "0")
             self.rfile.read(length)
-            if self.path.endswith("/chat/stream"):
-                payload = b'event: assistant.delta\ndata: {"delta": "pong from the model"}\n\n'
+            if self.path.endswith("/v1/chat/completions"):
+                payload = b'{"choices":[{"message":{"role":"assistant","content":"pong from the model"}}]}'
                 self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Type", "application/json")
             else:
                 payload = b'{"object":"hermes.session"}'
                 self.send_response(201)
