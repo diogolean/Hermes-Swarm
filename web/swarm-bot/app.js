@@ -63,7 +63,7 @@ function seenMap() {
 function orderedAgents() {
   const query = ($("agent-filter") && $("agent-filter").value || "").trim().toLowerCase();
   return [...state.agents]
-    .sort((a, b) => (a.id === "general" ? -1 : b.id === "general" ? 1 : a.name.localeCompare(b.name)))
+    .sort((a, b) => (a.id === "general" ? -1 : b.id === "general" ? 1 : 0))
     .filter((agent) => !query || `${agent.name} ${agent.preview || ""}`.toLowerCase().includes(query));
 }
 
@@ -196,7 +196,7 @@ function drawTranscript() {
   const items = history();
   $("transcript").innerHTML = items.map((item) => `
     <article class="bubble ${item.role}">${bubbleHtml(item)}</article>
-  `).join("") || `<article class="bubble">Esta conversa é a sessão deste agente. O padrão é DeepSeek V4 Flash (deepseek-flash).</article>`;
+  `).join("") || `<p class="empty-chat">Sem mensagens ainda.</p>`;
   $("transcript").scrollTop = $("transcript").scrollHeight;
 }
 
@@ -351,11 +351,17 @@ function providerOf(model) {
 
 function showModel(model) {
   state.model = model;
-  $("model-line").textContent = `Modelo: ${labelOf(model)} (${model}). /flash = DeepSeek V4 Flash, /v4 = DeepSeek V4 Pro, /modelo <id>.`;
+  const label = labelOf(model);
+  const pill = $("model-pill");
+  if (pill) {
+    pill.textContent = label;
+    pill.title = `${label} (${model}). /flash = DeepSeek V4 Flash, /v4 = DeepSeek V4 Pro, /modelo <id>.`;
+  }
   const box = $("favorites");
   if (!box) return;
   for (const button of box.querySelectorAll("button")) {
     button.classList.toggle("is-active", button.dataset.model === model);
+    button.classList.toggle("model-v4", button.dataset.model === "deepseek-v4-pro");
   }
 }
 
@@ -380,6 +386,8 @@ function drawModelResults(query) {
     button.addEventListener("click", () => {
       $("model-query").value = "";
       list.hidden = true;
+      $("model-menu").hidden = true;
+      $("model-pill").setAttribute("aria-expanded", "false");
       setModel(item.id, item.provider || "");
     });
     entry.appendChild(button);
@@ -400,7 +408,11 @@ async function loadCatalog() {
       button.className = "model-choice";
       button.dataset.model = item.id;
       button.textContent = item.label;
-      button.addEventListener("click", () => setModel(item.id, providerOf(item.id)));
+      button.addEventListener("click", () => {
+        $("model-menu").hidden = true;
+        $("model-pill").setAttribute("aria-expanded", "false");
+        setModel(item.id, providerOf(item.id));
+      });
       box.appendChild(button);
     }
     const lines = (data.providers || []).map((item) => `${item.label}: ${item.status}`);
@@ -408,7 +420,7 @@ async function loadCatalog() {
     if (status && !status.dataset.saved) status.textContent = lines.join(" · ");
     showModel(state.model);
   } catch (error) {
-    $("model-line").textContent = error.message;
+    $("model-pill").title = error.message;
   }
 }
 
@@ -542,7 +554,7 @@ function growMessage() {
   box.style.height = "auto";
   const max = 22 * 10;
   const next = Math.min(box.scrollHeight, max);
-  box.style.height = `${Math.max(next, 40)}px`;
+  box.style.height = `${Math.max(next, 36)}px`;
   box.style.overflowY = box.scrollHeight > max ? "auto" : "hidden";
 }
 
@@ -739,7 +751,7 @@ $("pin-favorite").addEventListener("click", async () => {
     await api("/api/models/favorites", { method: "POST", body: JSON.stringify({ favorites: chosen }) });
     await loadCatalog();
   } catch (error) {
-    $("model-line").textContent = error.message;
+    $("model-pill").title = error.message;
   }
 });
 $("provider-key").addEventListener("submit", async (event) => {
@@ -1155,9 +1167,20 @@ $("agent-search").addEventListener("click", () => {
   }
 });
 $("agent-filter").addEventListener("input", () => drawAgents());
+$("model-pill").addEventListener("click", (event) => {
+  event.stopPropagation();
+  const menu = $("model-menu");
+  menu.hidden = !menu.hidden;
+  $("model-pill").setAttribute("aria-expanded", menu.hidden ? "false" : "true");
+  if (!menu.hidden) $("model-query").focus();
+});
 document.addEventListener("click", (event) => {
   const inside = $("add-menu").contains(event.target) || event.target === $("sidebar-add") || event.target === $("sidebar-add-top") || event.target.closest("#sidebar-add, #sidebar-add-top");
   if (!inside) $("add-menu").hidden = true;
+  if (!$("model-menu").contains(event.target) && event.target !== $("model-pill")) {
+    $("model-menu").hidden = true;
+    $("model-pill").setAttribute("aria-expanded", "false");
+  }
 });
 $("sidebar-collapse").addEventListener("click", () => {
   const saved = readBox(sidebarKey);

@@ -156,9 +156,12 @@ def discover_agents(home: Path) -> dict[str, Agent]:
     )
     if not profiles.is_dir():
         return agents
-    for path in sorted(profiles.iterdir()):
-        if not path.is_dir() or path.name.startswith(".") or path.name == "general":
-            continue
+    entries = [
+        path for path in profiles.iterdir()
+        if path.is_dir() and not path.name.startswith(".") and path.name != "general"
+    ]
+    entries.sort(key=lambda path: (path.stat().st_mtime, path.name))
+    for path in entries:
         if not (path / "config.yaml").is_file() and not (path / "SOUL.md").is_file():
             continue
         heading, description, instructions = _profile_text(path)
