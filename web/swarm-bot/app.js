@@ -272,9 +272,12 @@ async function loadCatalog() {
 }
 
 async function selectAgent(id) {
-  showChat();
   state.current = id;
   state.creating = false;
+  document.body.dataset.agent = id;
+  const reverse = $("ui-reverse");
+  if (reverse) reverse.hidden = id !== "ui-reverse";
+  showChat();
   const agent = currentAgent();
   $("agent-name").textContent = agent ? agent.name : id;
   $("agent-desc").textContent = agent ? agent.description : "";
@@ -284,7 +287,7 @@ async function selectAgent(id) {
   drawTranscript();
   const data = await api(`/api/model?session=${encodeURIComponent(sessionKey())}`);
   showModel(data.model);
-  const reverse = $("ui-reverse");
+  document.body.dataset.agent = id;
   if (reverse) reverse.hidden = id !== "ui-reverse";
   $("sidebar").classList.remove("is-open");
 }
@@ -327,19 +330,72 @@ $("login-form").addEventListener("submit", async (event) => {
   }
 });
 
+const pendingFiles = [];
+
+function fileKey(file) {
+  return `${file.name}:${file.size}:${file.lastModified}`;
+}
+
+function acceptFile(file) {
+  const name = (file.name || "").toLowerCase();
+  if ((file.type || "").startsWith("image/")) return true;
+  return /\.(png|jpe?g|webp|gif|zip|pdf|txt|md|csv|json|docx?)$/.test(name);
+}
+
+function drawPending() {
+  $("attach-list").innerHTML = pendingFiles
+    .map((file, index) => `<li>${escapeHtml(file.name)} <button type="button" data-remove="${index}" aria-label="Remover ${escapeHtml(file.name)}">×</button></li>`)
+    .join("");
+}
+
+function addPending(list) {
+  const known = new Set(pendingFiles.map(fileKey));
+  for (const file of list) {
+    if (!file || !acceptFile(file)) continue;
+    const key = fileKey(file);
+    if (known.has(key)) continue;
+    known.add(key);
+    pendingFiles.push(file);
+  }
+  drawPending();
+}
+
+function takePending() {
+  const files = pendingFiles.splice(0, pendingFiles.length);
+  drawPending();
+  return files;
+}
+
+async function postChat(text, files) {
+  if (!files.length) {
+    return api("/api/chat", {
+      method: "POST",
+      body: JSON.stringify({ agent: state.current, message: text, session: sessionKey() }),
+    });
+  }
+  const body = new FormData();
+  body.append("agent", state.current);
+  body.append("session", sessionKey());
+  body.append("message", text);
+  for (const file of files) body.append("file", file, file.name);
+  const response = await fetch("/api/chat", { method: "POST", body, credentials: "same-origin" });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || "request failed");
+  return data;
+}
+
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
   const text = $("message").value.trim();
-  if (!text) return;
-  const pending = history().concat([{ role: "user", text }]);
+  const files = takePending();
+  if (!text && !files.length) return;
+  const shown = [text, files.length ? `Anexo: ${files.map((file) => file.name).join(", ")}` : ""].filter(Boolean).join("\n");
+  const pending = history().concat([{ role: "user", text: shown }]);
   state.transcript = pending;
   $("message").value = "";
   drawTranscript();
   try {
-    const data = await api("/api/chat", {
-      method: "POST",
-      body: JSON.stringify({ agent: state.current, message: text, session: sessionKey() }),
-    });
+    const data = await postChat(text, files);
     showModel(data.model || state.model);
     await loadTranscript();
     const saved = history();
@@ -351,12 +407,10 @@ $("composer").addEventListener("submit", async (event) => {
   drawTranscript();
 });
 
-$("ui-reverse").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const input = $("ui-reverse-files");
-  if (!input.files.length) return;
+async function startStudy(files) {
+  if (!files.length) return;
   const body = new FormData();
-  for (const file of input.files) body.append("file", file, file.name);
+  for (const file of files) body.append("file", file, file.name);
   const writer = studyWriter();
   $("ui-reverse-status").textContent = `A ler as telas. O texto é ${labelOf(writer)}. A visão é Gemini 3.5 Flash-Lite.`;
   $("ui-reverse-download").hidden = true;
@@ -382,7 +436,41 @@ $("ui-reverse").addEventListener("submit", async (event) => {
     }
   }
   $("ui-reverse-status").textContent = "Ainda gerando. Abra o agente de novo daqui a pouco e baixe o BUILD.md.";
+}
+
+$("ui-reverse").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  await startStudy([...$("ui-reverse-files").files]);
 });
+
+$("attach-button").addEventListener("click", () => $("attach").click());
+$("attach").addEventListener("change", () => {
+  addPending([...$("attach").files]);
+  $("attach").value = "";
+});
+$("attach-list").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-remove]");
+  if (!button) return;
+  pendingFiles.splice(Number(button.dataset.remove), 1);
+  drawPending();
+});
+$("message").addEventListener("paste", (event) => {
+  const files = [...(event.clipboardData ? event.clipboardData.files : [])];
+  if (!files.length) return;
+  addPending(files);
+});
+for (const target of [$("composer"), $("transcript")]) {
+  target.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    $("transcript").classList.add("is-dropping");
+  });
+  target.addEventListener("dragleave", () => $("transcript").classList.remove("is-dropping"));
+  target.addEventListener("drop", (event) => {
+    event.preventDefault();
+    $("transcript").classList.remove("is-dropping");
+    addPending([...(event.dataTransfer ? event.dataTransfer.files : [])]);
+  });
+}
 
 $("model-query").addEventListener("input", () => drawModelResults($("model-query").value));
 $("pin-favorite").addEventListener("click", async () => {
@@ -454,6 +542,7 @@ $("regen").addEventListener("click", async () => {
   fillEditor();
 });
 $("open-connections").addEventListener("click", async () => {
+  document.body.dataset.agent = "";
   $("transcript").hidden = true;
   $("composer").hidden = true;
   $("ui-reverse").hidden = true;
@@ -555,4 +644,17 @@ $("close-sidebar").addEventListener("click", () => $("sidebar").classList.remove
 $("open-panel").addEventListener("click", () => $("panel").classList.add("is-open"));
 $("close-panel").addEventListener("click", () => $("panel").classList.remove("is-open"));
 
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+if ("serviceWorker" in navigator) {
+  const build = (document.querySelector('meta[name="swarm-build"]') || {}).content || "0";
+  let hadController = !!(navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadController) {
+      hadController = true;
+      return;
+    }
+    if (sessionStorage.getItem("swarm-build") === build) return;
+    sessionStorage.setItem("swarm-build", build);
+    window.location.reload();
+  });
+  navigator.serviceWorker.register("/sw.js").then((registration) => registration.update()).catch(() => {});
+}

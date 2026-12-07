@@ -172,7 +172,23 @@ def test_ui_login_model_toggle_and_loopback(tmp_path: Path):
     assert "Hermes Swarm Bot" in page
     assert "Conexões" in page
     assert "DeepSeek V4 Flash" in page
+    assert "Gerar BUILD.md" in page
+    assert "Anexar arquivo" in page
+    assert "visão Gemini" in page
+    assert "swarm-build" in page
+    assert "app.js?v=" in page
     assert "use-flash" not in page
+    status, worker, _cookie = call("/sw.js")
+    assert status == 200
+    assert "skipWaiting" in worker
+    assert "clients.claim" in worker
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as response:
+        assert "no-cache" in (response.headers.get("Cache-Control") or "")
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/sw.js", timeout=5) as response:
+        assert "no-cache" in (response.headers.get("Cache-Control") or "")
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/version", timeout=5) as response:
+        assert "build" in response.read().decode()
+        assert "no-cache" in (response.headers.get("Cache-Control") or "")
     with pytest.raises(BotUIError):
         make_server("0.0.0.0", 0, directory, "ui-pass", b"session-secret", "http://127.0.0.1:9", "")
     assert check_login("diogo", "ui-pass", "ui-pass")

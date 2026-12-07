@@ -27,7 +27,10 @@ _CACHE_PARTS = (
 
 def cache_roots(home: Path) -> list[Path]:
     """Directories where Hermes stores inbound photos and documents."""
-    bases = [home, home / "profiles" / "ui-reverse"]
+    bases = [home]
+    profiles = home / "profiles"
+    if profiles.is_dir():
+        bases.extend(path for path in sorted(profiles.iterdir()) if path.is_dir())
     found: list[Path] = []
     for base in bases:
         for parts in _CACHE_PARTS:
@@ -37,14 +40,15 @@ def cache_roots(home: Path) -> list[Path]:
     return found
 
 
-def fresh_media(folders: list[Path], since: float) -> list[Path]:
+def fresh_media(folders: list[Path], since: float, suffixes: set[str] | None = None) -> list[Path]:
     """Files written at or after `since`. Names only, no directory escape."""
+    allowed = suffixes or _MEDIA_SUFFIXES
     found: list[Path] = []
     for folder in folders:
         if not folder.is_dir():
             continue
         for path in folder.iterdir():
-            if not path.is_file() or path.suffix.lower() not in _MEDIA_SUFFIXES:
+            if not path.is_file() or path.suffix.lower() not in allowed:
                 continue
             if path.stat().st_mtime + 0.001 < since:
                 continue
@@ -58,7 +62,10 @@ def thread_messages(home: Path, thread_id: str, after_id: int) -> list[tuple[str
     import sqlite3
 
     rows: list[tuple[str, int, float, str]] = []
-    databases = [home / "state.db", home / "profiles" / "ui-reverse" / "state.db"]
+    databases = [home / "state.db"]
+    profiles = home / "profiles"
+    if profiles.is_dir():
+        databases.extend(path / "state.db" for path in sorted(profiles.iterdir()) if path.is_dir())
     for db in databases:
         if not db.is_file():
             continue
@@ -159,6 +166,7 @@ def pending_bundle(
     thread_id: str = "24",
     now: float | None = None,
     wait_seconds: float = 20,
+    suffixes: set[str] | None = None,
 ) -> tuple[list[Path], int] | None:
     """Pair new topic messages with cache files. None means wait for the download."""
     moment = time.time() if now is None else now
@@ -169,7 +177,7 @@ def pending_bundle(
     newest = max(item[2] for item in messages) or moment
     newest_id = max(item[1] for item in messages)
     seen = set(state.get("files") or [])
-    files = [path for path in fresh_media(cache_roots(home), newest - 15) if str(path) not in seen]
+    files = [path for path in fresh_media(cache_roots(home), newest - 15, suffixes) if str(path) not in seen]
     if files:
         return files, newest_id
     if moment - newest < wait_seconds:

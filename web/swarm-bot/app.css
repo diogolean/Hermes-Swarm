@@ -100,8 +100,15 @@ button[type="submit"], .new-agent {
 .bubble.user { margin-left: auto; background: #12383b; border-color: #1d5559; }
 .bubble pre, .bubble code { font-family: ui-monospace, monospace; }
 .bubble pre { overflow: auto; background: #07090b; padding: 10px; border-radius: 10px; border: 1px solid var(--line); }
-.composer { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line); align-items: center; }
-.ui-reverse { flex-wrap: wrap; }
+.composer { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line); align-items: center; flex-wrap: wrap; }
+.composer textarea { flex: 1; }
+.attach-row { display: flex; gap: 8px; width: 100%; align-items: center; }
+.attach-list { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 0; padding: 0; }
+.attach-list li { border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; font-size: 0.8rem; }
+.attach-note { width: 100%; margin: 0; }
+.transcript.is-dropping { outline: 2px dashed var(--gold-a); outline-offset: -6px; }
+#ui-reverse { display: none !important; }
+body[data-agent="ui-reverse"] #ui-reverse { display: flex !important; flex-wrap: wrap; }
 .ui-reverse .status { color: var(--gold-a); font-size: 0.85rem; }
 .composer textarea { resize: none; min-height: 48px; }
 .error { color: var(--danger); min-height: 1.2em; }

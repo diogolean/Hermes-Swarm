@@ -6,6 +6,7 @@ uses each provider's models endpoint. No job is submitted to a paid API.
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 from pathlib import Path
@@ -320,18 +321,34 @@ def catalog_view(home: Path, *, opener=None) -> dict:
     return {"providers": providers, "models": models, "favorites": favorite_rows, "owners": owners}
 
 
-def complete_direct(provider: str, model: str, messages: list[dict[str, str]], key: str, *, opener) -> str:
-    """One chat completion on a connected provider. fal.ai is not a chat provider."""
+def complete_direct(
+    provider: str,
+    model: str,
+    messages: list[dict[str, str]],
+    key: str,
+    *,
+    opener,
+    images: list[tuple[str, str, bytes]] | None = None,
+) -> str:
+    """One chat completion on a connected provider. fal.ai is not a chat provider.
+
+    `images` are attached to the last user message when that model can see.
+    """
     spec = PROVIDERS.get(provider)
     if spec is None or spec["kind"] != "chat":
         raise CatalogError("fal.ai é para imagem, vídeo e áudio")
     if not key:
         raise CatalogError("não conectado")
+    attached = images or []
     if provider == "gemini":
         contents = []
-        for item in messages:
+        for index, item in enumerate(messages):
             role = "model" if item.get("role") == "assistant" else "user"
-            contents.append({"role": role, "parts": [{"text": item.get("content") or ""}]})
+            parts: list[dict] = [{"text": item.get("content") or ""}]
+            if attached and index == len(messages) - 1 and role == "user":
+                for _name, mime, data in attached:
+                    parts.append({"inlineData": {"mimeType": mime, "data": base64.b64encode(data).decode("ascii")}})
+            contents.append({"role": role, "parts": parts})
         url = str(spec["chat_url"]).replace("{model}", model)
         request = Request(
             url,
@@ -340,9 +357,18 @@ def complete_direct(provider: str, model: str, messages: list[dict[str, str]], k
             method="POST",
         )
     else:
+        payload_messages: list[dict] = []
+        for index, item in enumerate(messages):
+            content: str | list = item.get("content") or ""
+            if attached and index == len(messages) - 1 and item.get("role") != "assistant":
+                content = [{"type": "text", "text": item.get("content") or ""}]
+                for _name, mime, data in attached:
+                    encoded = base64.b64encode(data).decode("ascii")
+                    content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}})
+            payload_messages.append({"role": item.get("role") or "user", "content": content})
         request = Request(
             str(spec["chat_url"]),
-            data=json.dumps({"model": model, "messages": messages}).encode(),
+            data=json.dumps({"model": model, "messages": payload_messages}).encode(),
             headers={**_headers("bearer", key), "Content-Type": "application/json"},
             method="POST",
         )

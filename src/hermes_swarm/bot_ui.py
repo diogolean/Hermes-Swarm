@@ -45,9 +45,11 @@ from hermes_swarm.bot_agents import (
 from hermes_swarm.connections import Catalog, ConnectionError
 from hermes_swarm.paths import repo_root
 from hermes_swarm.model_catalog import CatalogError
+from hermes_swarm.attachments import AttachmentError
 from hermes_swarm.ui_reverse import VISION_MODEL, UiReverseError
 
 WEB_ROOT = repo_root() / "web" / "swarm-bot"
+_SHELL_CACHE = "no-cache, no-store, must-revalidate"
 USERNAME = "diogo"
 
 
@@ -487,11 +489,18 @@ class BotHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args) -> None:
         return
 
-    def _send(self, status: int, body: bytes, content_type: str, extra: dict[str, str] | None = None) -> None:
+    def _send(
+        self,
+        status: int,
+        body: bytes,
+        content_type: str,
+        extra: dict[str, str] | None = None,
+        cache: str = "no-store",
+    ) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
         for key, value in (extra or {}).items():
             self.send_header(key, value)
@@ -545,16 +554,20 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/ui-reverse/BUILD.md":
             self._ui_reverse_download()
             return
+        if path == "/version":
+            self._send(200, json.dumps({"build": self._asset_build()}).encode(), "application/json", cache=_SHELL_CACHE)
+            return
         if path == "/manifest.webmanifest":
             self._file("manifest.webmanifest", "application/manifest+json")
             return
         if path in {"/", "/index.html"}:
-            self._file("index.html", "text/html; charset=utf-8")
+            self._send(200, self._index_body(), "text/html; charset=utf-8", cache=_SHELL_CACHE)
             return
         name = path.lstrip("/")
         if name in {"app.css", "app.js", "sw.js", "icon-192.png", "icon-512.png"}:
             kind = "text/css" if name.endswith(".css") else "application/javascript" if name.endswith(".js") else "image/png"
-            self._file(name, kind)
+            cache = _SHELL_CACHE if name == "sw.js" else "no-store"
+            self._file(name, kind, cache=cache)
             return
         self._send(404, b"not found", "text/plain")
 
@@ -620,7 +633,7 @@ class BotHandler(BaseHTTPRequestHandler):
                 self._json(200, {"agent": agent.public(), "avatar": polygon_svg(agent.avatar_seed)})
                 return
             self._json(404, {"error": "not found"})
-        except (AgentError, BotUIError, ConnectionError, RuntimeError, UiReverseError, CatalogError, json.JSONDecodeError) as exc:
+        except (AgentError, BotUIError, AttachmentError, ConnectionError, RuntimeError, UiReverseError, CatalogError, json.JSONDecodeError) as exc:
             self._json(400, {"error": public_error(str(exc), self.api_key)})
 
     def do_PATCH(self) -> None:
@@ -786,89 +799,83 @@ class BotHandler(BaseHTTPRequestHandler):
             raise BotUIError(text.strip() or "provider key is missing") from None
         self._json(200, {"ok": True, "status": "chave guardada"})
 
-    def _direct_chat(self, profile: str, message: str, model: str, provider: str) -> None:
-        from hermes_swarm.model_catalog import complete_direct, read_provider_key
+    def _read_chat_body(self) -> tuple[str, str, str, list[tuple[str, bytes]]]:
+        from hermes_swarm.attachments import parse_chat_upload
 
-        home = self._study_home()
-        agent = self.directory.agents[profile]
-        api_profile, session_id = resolve_chat_target(home, agent)
-        prior: list[dict[str, str]] = []
-        from hermes_swarm.hermes_transcript import db_for_profile, read_transcript
+        content_type = self.headers.get("Content-Type") or ""
+        if "multipart/form-data" in content_type:
+            length = int(self.headers.get("Content-Length") or "0")
+            if length <= 0 or length > 20_000_000:
+                raise BotUIError("upload is empty or too large")
+            fields, files = parse_chat_upload(content_type, self.rfile.read(length))
+            return (
+                str(fields.get("agent") or ""),
+                str(fields.get("message") or "").strip(),
+                str(fields.get("session") or ""),
+                files,
+            )
+        body = self._read_json()
+        return (
+            str(body.get("agent") or ""),
+            str(body.get("message") or "").strip(),
+            str(body.get("session") or ""),
+            [],
+        )
 
-        prior = read_transcript(db_for_profile(home, api_profile), session_id)
-        messages = [{"role": item["role"], "content": item["text"]} for item in prior[-40:]]
-        messages.append({"role": "user", "content": message})
-        opener = getattr(self, "urlopen", urllib.request.urlopen)
-        reply = complete_direct(provider, model, messages, read_provider_key(home, provider), opener=opener)
-        self._persist_turn(home, api_profile, session_id, agent, message, reply)
-        self._json(200, {"model": model, "reply": reply, "session": session_id})
+    def _with_files(self, message: str, files: list[tuple[str, bytes]], provider: str, model: str) -> tuple[str, list]:
+        from hermes_swarm.attachments import describe_image, model_sees_images, prepare_context
+
+        sees = bool(files) and model_sees_images(provider, model) and provider not in {"", "deepseek"}
+
+        def describe(name: str, data: bytes) -> str:
+            custom = getattr(self, "describe_image", None)
+            if custom is not None:
+                return custom(name, data)
+            from hermes_swarm.cli import _file_secret
+
+            return describe_image(name, data, _file_secret("GEMINI_API_KEY"), getattr(self, "urlopen", urllib.request.urlopen))
+
+        return prepare_context(message, files, sees=sees, describe=describe)
 
     def _chat(self) -> None:
-        body = self._read_json()
-        profile = str(body.get("agent") or "")
-        message = str(body.get("message") or "").strip()
-        session_key = str(body.get("session") or profile or "panel")
-        if profile not in self.directory.agents or not message:
+        profile, message, session_key, files = self._read_chat_body()
+        session_key = session_key or profile or "panel"
+        if profile not in self.directory.agents or (not message and not files):
             raise BotUIError("agent and message are required")
         model = self.directory.active_model(session_key)
-        if os.environ.get("HERMES_SWARM_BOT_DEMO") == "1":
+        if os.environ.get("HERMES_SWARM_BOT_DEMO") == "1" and not files:
             self._json(200, {"model": model, "reply": f"pong\n\n```python\nprint({profile!r})\n```"})
             return
         provider = self._chat_provider(model)
-        if provider == "fal":
-            raise BotUIError("fal.ai é para imagem, vídeo e áudio")
-        if provider not in {"", "deepseek"}:
-            self._direct_chat(profile, message, model, provider)
-            return
-        if not self.api_key:
-            self._json(503, {"error": "gateway api is not configured", "model": model})
-            return
-        agent = self.directory.agents[profile]
+        images: list = []
+        if files:
+            message, images = self._with_files(message, files, provider, model)
         home = getattr(self, "hermes_home", None)
-        api_profile, session_id = resolve_chat_target(home, agent)
-        prior: list[dict[str, str]] = []
-        if home is not None:
-            from hermes_swarm.hermes_transcript import db_for_profile, read_transcript
-
-            prior = read_transcript(db_for_profile(home, api_profile), session_id)
-        messages = [{"role": item["role"], "content": item["text"]} for item in prior[-40:]]
-        messages.append({"role": "user", "content": message})
-        request = completion_request(self.api_base, self.api_key, api_profile, model, messages)
-        reply, failure = self._complete(request)
-        if not reply:
-            self._json(502, {"error": f"gateway request failed ({failure})", "model": model})
-            return
-        self._persist_turn(home, api_profile, session_id, agent, message, reply)
-        self._json(200, {"model": model, "reply": reply, "session": session_id})
+        try:
+            result = answer_agent(
+                self.directory,
+                home,
+                self.directory.agents[profile],
+                message,
+                api_base=self.api_base,
+                api_key=self.api_key,
+                opener=getattr(self, "urlopen", urllib.request.urlopen),
+                images=images,
+                session_key=session_key,
+            )
+        except BotUIError as exc:
+            if str(exc) == "gateway api is not configured":
+                self._json(503, {"error": "gateway api is not configured", "model": model})
+                return
+            if str(exc).startswith("gateway request failed"):
+                self._json(502, {"error": str(exc), "model": model})
+                return
+            raise
+        self._json(200, result)
 
     def _complete(self, request: urllib.request.Request) -> tuple[str, str]:
         """Call the gateway twice when the first attempt does not return text."""
-        opener = getattr(self, "urlopen", urllib.request.urlopen)
-        failure = "error"
-        for attempt in (1, 2):
-            try:
-                with opener(request, timeout=90) as response:
-                    raw = response.read().decode("utf-8", "replace")
-            except urllib.error.HTTPError as exc:
-                failure = f"http {exc.code}"
-                print(f"panel chat {failure}", file=sys.stderr)
-                if attempt == 1 and exc.code in {429, 502, 503, 504}:
-                    continue
-                return "", failure
-            except Exception as exc:
-                failure = type(exc).__name__
-                print(f"panel chat {failure}", file=sys.stderr)
-                if attempt == 1:
-                    continue
-                return "", failure
-            if self.api_key and self.api_key in raw:
-                raw = raw.replace(self.api_key, "")
-            reply = completion_text(raw)
-            if reply:
-                return reply, ""
-            failure = "empty reply"
-            print("panel chat empty reply", file=sys.stderr)
-        return "", failure
+        return gateway_reply(request, getattr(self, "urlopen", urllib.request.urlopen), self.api_key)
 
     def _transcript(self) -> None:
         from hermes_swarm.hermes_transcript import db_for_profile, read_transcript
@@ -1196,7 +1203,23 @@ class BotHandler(BaseHTTPRequestHandler):
         except BotUIError as exc:
             self._json(401, {"error": str(exc)})
 
-    def _file(self, name: str, content_type: str) -> None:
+    def _asset_build(self) -> str:
+        """Short hash of the shell files. It changes when the page changes."""
+        digest = hashlib.sha256()
+        for name in ("index.html", "app.css", "app.js", "sw.js"):
+            file_path = self.web_root / name
+            digest.update(file_path.read_bytes() if file_path.is_file() else b"")
+        return digest.hexdigest()[:12]
+
+    def _index_body(self) -> bytes:
+        build = self._asset_build()
+        text = (self.web_root / "index.html").read_text(encoding="utf-8")
+        text = text.replace('href="/app.css"', f'href="/app.css?v={build}"', 1)
+        text = text.replace('src="/app.js"', f'src="/app.js?v={build}"', 1)
+        text = text.replace("<title>", f'<meta name="swarm-build" content="{build}">\n  <title>', 1)
+        return text.encode("utf-8")
+
+    def _file(self, name: str, content_type: str, cache: str = "no-store") -> None:
         path = (self.web_root / name).resolve()
         if self.web_root.resolve() not in path.parents and path != self.web_root.resolve():
             self._send(404, b"not found", "text/plain")
@@ -1204,7 +1227,7 @@ class BotHandler(BaseHTTPRequestHandler):
         if not path.is_file():
             self._send(404, b"not found", "text/plain")
             return
-        self._send(200, path.read_bytes(), content_type)
+        self._send(200, path.read_bytes(), content_type, cache=cache)
 
 
 def make_server(
@@ -1245,6 +1268,82 @@ def make_server(
     if urlopen is not None:
         Bound.urlopen = staticmethod(urlopen)
     return ThreadingHTTPServer((host, port), Bound)
+
+
+def gateway_reply(request: urllib.request.Request, opener, api_key: str) -> tuple[str, str]:
+    """Call the gateway twice when the first attempt does not return text."""
+    failure = "error"
+    for attempt in (1, 2):
+        try:
+            with opener(request, timeout=90) as response:
+                raw = response.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:
+            failure = f"http {exc.code}"
+            print(f"panel chat {failure}", file=sys.stderr)
+            if attempt == 1 and exc.code in {429, 502, 503, 504}:
+                continue
+            return "", failure
+        except Exception as exc:
+            failure = type(exc).__name__
+            print(f"panel chat {failure}", file=sys.stderr)
+            if attempt == 1:
+                continue
+            return "", failure
+        if api_key and api_key in raw:
+            raw = raw.replace(api_key, "")
+        reply = completion_text(raw)
+        if reply:
+            return reply, ""
+        failure = "empty reply"
+        print("panel chat empty reply", file=sys.stderr)
+    return "", failure
+
+
+def answer_agent(
+    directory: AgentDirectory,
+    home: Path | None,
+    agent: Agent,
+    message: str,
+    *,
+    api_base: str,
+    api_key: str,
+    opener,
+    images: list | None = None,
+    session_key: str = "",
+) -> dict[str, str]:
+    """One turn for this agent. The same session Telegram already uses."""
+    from hermes_swarm.hermes_transcript import append_turn, bind_thread, db_for_profile, read_transcript, resolve_chat_target
+    from hermes_swarm.model_catalog import complete_direct, load_owners, provider_for, read_provider_key
+
+    model = directory.active_model(session_key or f"panel:{agent.id}")
+    if os.environ.get("HERMES_SWARM_BOT_DEMO") == "1":
+        return {"model": model, "reply": f"pong\n\n```python\nprint({agent.id!r})\n```", "session": session_key or agent.id}
+    owners = load_owners(home / "swarm-bot" / "model-owners.json") if home is not None else {}
+    provider = provider_for(model, owners)
+    if provider == "fal":
+        raise BotUIError("fal.ai é para imagem, vídeo e áudio")
+    api_profile, session_id = resolve_chat_target(home, agent)
+    prior: list[dict[str, str]] = []
+    if home is not None:
+        prior = read_transcript(db_for_profile(home, api_profile), session_id)
+    messages = [{"role": item["role"], "content": item["text"]} for item in prior[-40:]]
+    messages.append({"role": "user", "content": message})
+    if provider not in {"", "deepseek"}:
+        if home is None:
+            raise BotUIError("study output is not configured")
+        reply = complete_direct(provider, model, messages, read_provider_key(home, provider), opener=opener, images=images or None)
+    else:
+        if not api_key:
+            raise BotUIError("gateway api is not configured")
+        request = completion_request(api_base, api_key, api_profile, model, messages)
+        reply, failure = gateway_reply(request, opener, api_key)
+        if not reply:
+            raise BotUIError(f"gateway request failed ({failure})")
+    if home is not None:
+        db = db_for_profile(home, api_profile)
+        bind_thread(db, session_id, agent.id, directory.chat_id, agent.topic_id)
+        append_turn(db, session_id, message, reply)
+    return {"model": model, "reply": reply, "session": session_id}
 
 
 def consume_telegram_commands(directory: AgentDirectory, home: Path) -> int:
@@ -1367,14 +1466,102 @@ def _telegram_target(home: Path) -> tuple[str, str]:
     return token, chat_id
 
 
+def consume_topic_attachments(directory: AgentDirectory, home: Path, *, describe, deliver) -> int:
+    """Give a file on any forum topic to that topic's agent.
+
+    UI Reverse screenshots and zips stay on the BUILD.md study. The first call
+    only remembers messages that are already stored.
+    """
+    from hermes_swarm.attachments import CHAT_SUFFIXES, model_sees_images, prepare_context
+    from hermes_swarm.model_catalog import load_owners, provider_for
+    from hermes_swarm.ui_reverse import IMAGE_SUFFIXES
+    from hermes_swarm.ui_reverse_inbox import load_upload_state, pending_bundle, save_upload_state, thread_messages
+
+    state_path = home / "swarm-bot" / "seen-topic-files.json"
+    state = load_upload_state(state_path)
+    agents = [agent for agent in directory.agents.values() if agent.topic_id and not agent.archived]
+    if not state_path.is_file():
+        for agent in agents:
+            rows = thread_messages(home, agent.topic_id, 0)
+            state.setdefault("message_ids", {})[agent.topic_id] = max((item[1] for item in rows), default=0)
+        save_upload_state(state_path, state)
+        return 0
+    study_suffixes = IMAGE_SUFFIXES | {".zip"}
+    delivered = 0
+    for agent in agents:
+        bundle = pending_bundle(home, state, thread_id=agent.topic_id, suffixes=CHAT_SUFFIXES)
+        if bundle is None:
+            continue
+        files, newest = bundle
+        chosen = [path for path in files if not (agent.id == "ui-reverse" and path.suffix.lower() in study_suffixes)]
+        state.setdefault("message_ids", {})[agent.topic_id] = newest
+        if not chosen:
+            save_upload_state(state_path, state)
+            continue
+
+        def safe_describe(name: str, data: bytes) -> str:
+            try:
+                return str(describe(name, data))
+            except Exception as exc:
+                detail = str(exc)[:80]
+                return f"não descrita ({detail or type(exc).__name__})"
+
+        model = directory.active_model(f"panel:{agent.id}")
+        provider = provider_for(model, load_owners(home / "swarm-bot" / "model-owners.json"))
+        sees = model_sees_images(provider, model) and provider not in {"", "deepseek"}
+        text, images = prepare_context("", [(path.name, path.read_bytes()) for path in chosen], sees=sees, describe=safe_describe)
+        deliver(agent, text, images)
+        state.setdefault("files", []).extend(str(path) for path in chosen)
+        save_upload_state(state_path, state)
+        delivered += 1
+    return delivered
+
+
 def _watch_commands(directory: AgentDirectory, home: Path) -> None:
     while True:
         try:
             consume_telegram_commands(directory, home)
             consume_ui_reverse_uploads(directory, home)
+            consume_topic_attachments(directory, home, describe=_describe_for_topic(home), deliver=_deliver_topic_file(directory, home))
         except Exception as exc:
             print(f"panel command watch {type(exc).__name__}", file=sys.stderr)
         time.sleep(8)
+
+
+def _describe_for_topic(home: Path):
+    def describe(name: str, data: bytes) -> str:
+        from hermes_swarm.attachments import describe_image
+        from hermes_swarm.cli import _file_secret
+
+        return describe_image(name, data, _file_secret("GEMINI_API_KEY"), urllib.request.urlopen)
+
+    return describe
+
+
+def _deliver_topic_file(directory: AgentDirectory, home: Path):
+    def deliver(agent: Agent, text: str, images: list | None = None) -> None:
+        from hermes_swarm.attachments import send_topic_text
+        from hermes_swarm.profile_provider import resolve_gateway_api_key
+
+        key_file = Path(os.environ.get("HERMES_SWARM_API_KEY_FILE", str(home / "secrets" / "api-server-key")))
+        result = answer_agent(
+            directory,
+            home,
+            agent,
+            text,
+            api_base=os.environ.get("HERMES_SWARM_API_BASE", "http://127.0.0.1:8642"),
+            api_key=resolve_gateway_api_key(home, key_file),
+            opener=urllib.request.urlopen,
+            images=images,
+            session_key=f"panel:{agent.id}",
+        )
+        token, chat_id = _telegram_target(home)
+        try:
+            send_topic_text(token, chat_id, agent.topic_id, result.get("reply") or "", opener=urllib.request.urlopen)
+        except AttachmentError as exc:
+            print(f"topic file telegram {str(exc)[:80]}", file=sys.stderr)
+
+    return deliver
 
 
 def main() -> None:

@@ -113,12 +113,19 @@
           <input id="ui-reverse-files" type="file" accept=".zip,image/png,image/jpeg,image/webp" multiple>
         </label>
         <button type="submit">Gerar BUILD.md</button>
+        <p class="status">Este anexo é do estudo. A ferramenta file do agente não liga nem desliga este formulário.</p>
         <a id="ui-reverse-download" hidden download="BUILD.md">Baixar BUILD.md</a>
         <p id="ui-reverse-status" class="status"></p>
       </form>
       <form id="composer" class="composer">
-        <textarea id="message" rows="1" placeholder="Message this agent" required></textarea>
+        <div class="attach-row">
+          <button id="attach-button" class="icon-button" type="button" aria-label="Anexar arquivo">📎</button>
+          <ul id="attach-list" class="attach-list"></ul>
+        </div>
+        <input id="attach" type="file" accept=".zip,.pdf,.txt,.md,.csv,.json,.doc,.docx,image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+        <textarea id="message" rows="1" placeholder="Message this agent"></textarea>
         <button type="submit">Send</button>
+        <p class="status attach-note">O anexo entra no contexto deste agente. Se o modelo não enxerga, a imagem passa pela visão Gemini.</p>
       </form>
     </main>
     <aside id="panel" class="panel">
