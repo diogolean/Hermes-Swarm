@@ -27,7 +27,7 @@ def test_model_vision_follows_the_provider():
     assert not model_sees_images("openai", "gpt-3.5-turbo")
 
 
-def test_parse_chat_upload_accepts_documents_and_rejects_programs():
+def test_parse_chat_upload_accepts_documents_and_other_files():
     boundary = "----files"
     body = (
         f"--{boundary}\r\n"
@@ -42,9 +42,9 @@ def test_parse_chat_upload_accepts_documents_and_rejects_programs():
     fields, files = parse_chat_upload(f"multipart/form-data; boundary={boundary}", body)
     assert fields["message"] == "olhe"
     assert files[0][0] == "nota.pdf"
-    bad = body.replace(b"nota.pdf", b"run.exe")
-    with pytest.raises(AttachmentError):
-        parse_chat_upload(f"multipart/form-data; boundary={boundary}", bad)
+    other = body.replace(b"nota.pdf", b"run.exe")
+    _fields, files = parse_chat_upload(f"multipart/form-data; boundary={boundary}", other)
+    assert files[0][0] == "run.exe"
 
 
 def test_text_model_receives_a_gemini_description_and_a_vision_model_receives_bytes():
@@ -54,20 +54,74 @@ def test_text_model_receives_a_gemini_description_and_a_vision_model_receives_by
         seen.append(name)
         return "tela azul"
 
-    text, images = prepare_context("oi", [("tela.png", b"\x89PNG")], sees=False, describe=describe)
+    text, images, vision = prepare_context("oi", [("tela.png", b"\x89PNG")], sees=False, describe=describe)
     assert "tela azul" in text
-    assert images == []
+    assert "gemini-3.5-flash-lite" in text
+    assert images and images[0][0] == "tela.png"
     assert seen == ["tela.png"]
-    text, images = prepare_context("oi", [("tela.png", b"\x89PNG")], sees=True, describe=describe)
+    assert vision["seal"] == "lido por Gemini gemini-3.5-flash-lite"
+    text, images, vision = prepare_context("oi", [("tela.png", b"\x89PNG")], sees=True, describe=describe)
     assert images[0][1] == "image/png"
-    assert seen == ["tela.png"]
+    assert seen == ["tela.png", "tela.png"]
+    assert vision["read"] == 1
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w") as zipped:
         zipped.writestr("word/document.xml", "<w:t>Olá do doc</w:t>")
         zipped.writestr("leia.txt", "linha do zip")
-    note, _images = prepare_context("", [("nota.docx", archive.getvalue()), ("pacote.zip", archive.getvalue())], sees=False, describe=describe)
+    note, _images, _vision = prepare_context("", [("nota.docx", archive.getvalue()), ("pacote.zip", archive.getvalue())], sees=False, describe=describe)
     assert "Olá do doc" in note
     assert "linha do zip" in note
+
+
+def test_zip_images_are_saved_and_described_before_the_text_model(tmp_path: Path):
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr("msedge_01.png", b"\x89PNG-red")
+        zipped.writestr("chrome_02.png", b"\x89PNG-blue")
+        zipped.writestr("../escape.png", b"\x89PNG")
+    calls: list[tuple[str, str]] = []
+
+    def describe(name: str, data: bytes, model: str = "gemini-3.5-flash-lite") -> str:
+        calls.append((Path(name).name, model))
+        return "quadrado vermelho" if b"red" in data else "circulo azul"
+
+    with pytest.raises(AttachmentError, match="escapes"):
+        prepare_context("", [("shots.zip", archive.getvalue())], sees=False, describe=describe)
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr("msedge_01.png", b"\x89PNG-red")
+        zipped.writestr("chrome_02.png", b"\x89PNG-blue")
+    text, images, vision = prepare_context(
+        "",
+        [("shots.zip", archive.getvalue())],
+        sees=True,
+        describe=describe,
+        home=tmp_path,
+        session="panel:general",
+    )
+    assert calls == [
+        ("msedge_01.png", "gemini-3.5-flash-lite"),
+        ("chrome_02.png", "gemini-3.5-flash-lite"),
+    ]
+    assert "quadrado vermelho" in text
+    assert "circulo azul" in text
+    assert "/opt/data/attachments/" in text
+    assert len(list((tmp_path / "attachments").rglob("*.png"))) == 2
+    assert vision["read"] == 2
+    assert images
+
+
+def test_a_failed_gemini_read_is_not_described_as_success():
+    def describe(name: str, data: bytes, model: str = "") -> str:
+        raise AttachmentError("Gemini HTTP 404 model missing")
+
+    text, images, vision = prepare_context("", [("tela.png", b"\x89PNG")], sees=False, describe=describe)
+    assert "A visão Gemini falhou" in text
+    assert "não foi lido" in text
+    assert "Gemini HTTP 404" in text
+    assert vision["read"] == 0
+    assert vision["seal"] == ""
+    assert images and images[0][0] == "tela.png"
 
 
 def test_describe_image_hides_the_key():
@@ -101,7 +155,11 @@ def test_panel_chat_puts_the_image_description_in_the_gateway_turn(tmp_path: Pat
         def do_POST(self) -> None:
             length = int(self.headers.get("Content-Length") or "0")
             captured["body"] = self.rfile.read(length)
-            payload = b'{"choices":[{"message":{"role":"assistant","content":"vi a tela"}}]}'
+            payload = json.dumps({
+                "model": "deepseek-chat",
+                "runtime": {"provider": "deepseek", "model": "deepseek-chat", "route_source": "global"},
+                "choices": [{"message": {"role": "assistant", "content": "vi a tela"}}],
+            }).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
@@ -149,9 +207,17 @@ def test_panel_chat_puts_the_image_description_in_the_gateway_turn(tmp_path: Pat
     )
     with urllib.request.urlopen(request, timeout=5) as response:
         payload = json.loads(response.read().decode())
-    assert payload["reply"] == "vi a tela"
+    assert payload["reply"].startswith("vi a tela")
+    assert "lido por Gemini gemini-3.5-flash-lite" in payload["reply"]
+    assert "Modelo desta chamada: deepseek deepseek-chat." in payload["reply"]
     sent = captured["body"].decode()
     assert "tela azul" in sent
+    wire = json.loads(sent)
+    assert wire["provider"] == "deepseek"
+    assert wire["model"] == "deepseek-flash"
+    last = wire["messages"][-1]["content"]
+    assert isinstance(last, list)
+    assert any(part.get("type") == "image_url" for part in last)
     assert "panel-gateway-key" not in sent
     server.shutdown()
     gateway.shutdown()

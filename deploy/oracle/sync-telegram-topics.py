@@ -96,8 +96,8 @@ def main() -> int:
     accum = dict(current)
 
     def create(name: str) -> str:
-        # General is Telegram's built-in tab. createForumTopic("General") would add a second one.
-        if name == "General":
+        # Thread 1 is Cadu, Telegram's built-in tab. createForumTopic would add a second one.
+        if name in {"General", "Cadu"}:
             thread_id = "1"
         else:
             created = telegram_method(token, "createForumTopic", {"chat_id": int(chat_id), "name": name})
@@ -145,7 +145,7 @@ def main() -> int:
             threads.add(str(message.get("message_thread_id") or "1"))
     ordered = " ".join(
         f"{name}={topics[name]}"
-        for name in ("General", "Developer", "Research", "Automation", "Media", "UI Reverse")
+        for name in ("Cadu", "Developer", "Research", "Automation", "Media", "UI Reverse")
         if name in topics
     )
     print(

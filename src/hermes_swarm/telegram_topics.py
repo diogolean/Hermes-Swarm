@@ -14,7 +14,7 @@ from typing import Any, Mapping
 
 AGENTS = ("general", "developer", "research", "automation", "media", "ui-reverse")
 TOPIC_TITLES = {
-    "general": "General",
+    "general": "Cadu",
     "developer": "Developer",
     "research": "Research",
     "automation": "Automation",
@@ -132,9 +132,9 @@ def _topic_title(name: str) -> str:
 def sync_topic_ids(existing: Mapping[str, str], *, is_forum: bool) -> tuple[dict[str, str], tuple[str, ...]]:
     """Seed General as the built-in topic and list the agent topics still missing.
 
-    Telegram creates the General tab itself (message_thread_id 1). Calling
-    createForumTopic for that name would add a second General tab, so the
-    missing list is only Developer, Research, Automation, and Media.
+    Telegram creates thread 1 itself. That tab is shown as Cadu. Calling
+    createForumTopic for it would add a second tab, so the missing list is
+    only Developer, Research, Automation, and Media.
     """
     current: dict[str, str] = {}
     for name, thread_id in existing.items():
@@ -143,7 +143,7 @@ def sync_topic_ids(existing: Mapping[str, str], *, is_forum: bool) -> tuple[dict
         current[_topic_title(str(name))] = str(thread_id)
     if not is_forum:
         return current, ()
-    current.setdefault("General", GENERAL_THREAD_ID)
+    current.setdefault(TOPIC_TITLES["general"], GENERAL_THREAD_ID)
     return current, topics_to_create(set(current))
 
 
@@ -168,7 +168,7 @@ def discover_forum_chat_id(updates: Mapping[str, Any]) -> str | None:
 
 
 def topics_to_create(existing_names: set[str]) -> tuple[str, ...]:
-    """General is the built-in forum topic. Create the other agent topics once."""
+    """Thread 1 is Cadu. Create the other agent topics once."""
     return tuple(TOPIC_TITLES[name] for name in AGENTS if name != "general" and TOPIC_TITLES[name] not in existing_names)
 
 

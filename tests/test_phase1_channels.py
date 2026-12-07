@@ -82,7 +82,9 @@ def test_telegram_allowlist_and_routes():
 
 def test_topic_sync_is_idempotent_and_hides_transport_errors():
     current, missing = sync_topic_ids({}, is_forum=True)
-    assert current["General"] == "1"
+    assert current["Cadu"] == "1"
+    assert "General" not in current
+    assert "Cadu" not in missing
     assert "General" not in missing
     created: list[str] = []
 

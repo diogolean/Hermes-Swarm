@@ -1,8 +1,9 @@
 """Files sent to any agent, from the panel or from a Telegram topic.
 
-Images stay bytes when the selected text model can see them. Otherwise Gemini
-describes the image and that text is what the text model reads. UI Reverse
-screenshots still go through the BUILD.md study, not this path.
+Bytes are saved under the Hermes home, which the gateway container sees as
+/opt/data. Gemini reads images, video, and long PDFs before the text model
+runs. That read does not depend on the model selected in the panel. UI Reverse
+screenshots dropped on the study form still go through the BUILD.md study.
 """
 
 from __future__ import annotations
@@ -10,27 +11,43 @@ from __future__ import annotations
 import base64
 import io
 import json
+import os
 import re
+import sys
+import time
+import urllib.error
 import zipfile
 from email import message_from_bytes
 from email.policy import default
 from pathlib import Path
 from urllib.request import Request
 
-from hermes_swarm.ui_reverse import IMAGE_SUFFIXES, VISION_URL
+from hermes_swarm.ui_reverse import IMAGE_SUFFIXES, vision_url
 
 CHAT_LIMIT = 20_000_000
-NOTE_LIMIT = 12_000
-IMAGE_CHAT = IMAGE_SUFFIXES | {".gif"}
+NOTE_LIMIT = 48_000
+IMAGE_CHAT = IMAGE_SUFFIXES | {".gif", ".bmp"}
 TEXT_SUFFIXES = {".txt", ".md", ".csv", ".json"}
-CHAT_SUFFIXES = IMAGE_CHAT | TEXT_SUFFIXES | {".zip", ".pdf", ".doc", ".docx"}
+VIDEO_SUFFIXES = {".mp4", ".webm", ".mov", ".mkv"}
+AUDIO_SUFFIXES = {".mp3", ".wav", ".m4a", ".ogg", ".flac"}
+CHAT_SUFFIXES = IMAGE_CHAT | TEXT_SUFFIXES | VIDEO_SUFFIXES | AUDIO_SUFFIXES | {".zip", ".pdf", ".doc", ".docx"}
+IMAGE_MODEL = "gemini-3.5-flash-lite"
+RICH_MODEL = "gemini-3.8-flash"
+MAX_IMAGES = 40
+MAX_VIDEO_BYTES = 8_000_000
+LONG_PDF_BYTES = 80_000
 _MIME = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
     ".webp": "image/webp",
     ".gif": "image/gif",
+    ".bmp": "image/bmp",
     ".pdf": "application/pdf",
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+    ".mkv": "video/x-matroska",
     ".zip": "application/zip",
     ".txt": "text/plain",
     ".md": "text/markdown",
@@ -43,6 +60,40 @@ _MIME = {
 
 class AttachmentError(ValueError):
     """The file cannot be given to the agent."""
+
+
+def image_content_parts(images: list[tuple[str, str, bytes]], *, limit: int = 12) -> list[dict]:
+    """OpenAI image_url parts. Hermes attaches these natively or runs vision_analyze."""
+    parts: list[dict] = []
+    for name, mime, data in images[:limit]:
+        payload, used = _compact_image(data, mime)
+        encoded = base64.b64encode(payload).decode("ascii")
+        parts.append({"type": "image_url", "image_url": {"url": f"data:{used};base64,{encoded}", "detail": "high"}})
+        if len(encoded) > 1_800_000:
+            parts.pop()
+            parts.append({"type": "text", "text": f"{Path(name).name} ficou só no disco: grande demais para o corpo da chamada."})
+    return parts
+
+
+def _compact_image(data: bytes, mime: str) -> tuple[bytes, str]:
+    """Shrink a screenshot when Pillow is installed. The original stays on disk."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return data, mime if mime.startswith("image/") else "image/png"
+    try:
+        image = Image.open(io.BytesIO(data))
+        image.thumbnail((1024, 1024))
+        if image.mode not in {"RGB", "L"}:
+            image = image.convert("RGB")
+        out = io.BytesIO()
+        image.save(out, format="JPEG", quality=70)
+        shrunk = out.getvalue()
+    except Exception:
+        return data, mime if mime.startswith("image/") else "image/png"
+    if len(shrunk) < len(data):
+        return shrunk, "image/jpeg"
+    return data, mime if mime.startswith("image/") else "image/png"
 
 
 def model_sees_images(provider: str, model: str) -> bool:
@@ -82,52 +133,87 @@ def parse_chat_upload(content_type: str, body: bytes) -> tuple[dict[str, str], l
                 fields[str(name)] = payload.decode("utf-8", "replace")
             continue
         safe = Path(filename).name
-        suffix = Path(safe).suffix.lower()
-        if suffix not in CHAT_SUFFIXES or not payload:
-            raise AttachmentError("tipo de arquivo não aceito")
+        if not safe or safe in {".", ".."} or not payload:
+            raise AttachmentError("arquivo vazio")
         files.append((safe, payload))
     if not files and not fields.get("message", "").strip():
         raise AttachmentError("message is empty")
     return fields, files
 
 
-def prepare_context(message: str, files: list[tuple[str, bytes]], *, sees: bool, describe) -> tuple[str, list[tuple[str, str, bytes]]]:
-    """Text the model reads, and image bytes when that model can see them."""
+def prepare_context(
+    message: str,
+    files: list[tuple[str, bytes]],
+    *,
+    sees: bool,
+    describe,
+    home: Path | None = None,
+    session: str = "panel",
+    owner: tuple[int, int] | None = None,
+) -> tuple[str, list[tuple[str, str, bytes]], dict]:
+    """Text the model reads, image bytes for a vision model, and the Gemini ledger.
+
+    Gemini runs for every image, video, and long PDF. Image bytes are always
+    returned so the Hermes gateway can attach them as image_url. ``sees`` stays
+    in the signature for older callers and no longer drops those bytes.
+    """
+    expanded = _expand(files)
+    stored = _store(home, session, expanded, owner) if home is not None else [(name, data, "", "") for name, data in expanded]
     notes: list[str] = []
     images: list[tuple[str, str, bytes]] = []
-    for name, data in files:
-        suffix = Path(name).suffix.lower()
-        if suffix in IMAGE_CHAT:
-            if sees:
-                images.append((name, mime_for(name), data))
-                notes.append(f"Imagem anexada: {name}")
-            else:
-                notes.append(f"Imagem {name}: {describe(name, data)}")
+    vision: dict = {"read": 0, "images": 0, "models": [], "errors": [], "seal": "", "error": ""}
+    image_reads = 0
+    for name, data, host_path, container_path in stored:
+        kind = _kind(name)
+        where = container_path or host_path
+        if kind == "image":
+            vision["images"] += 1
+            if image_reads >= MAX_IMAGES:
+                continue
+            image_reads += 1
+            images.append((Path(name).name, mime_for(name), data))
+            notes.append(_vision_note(name, data, where, IMAGE_MODEL, describe, vision))
             continue
-        if suffix == ".zip":
-            notes.append(_zip_note(name, data))
-        elif suffix == ".docx":
-            notes.append(f"Documento {name}:\n{_clip(_docx_text(data))}")
-        elif suffix == ".pdf":
-            text = _pdf_text(data)
-            notes.append(f"PDF {name}:\n{_clip(text)}" if text else f"PDF {name} anexado (sem texto selecionável).")
-        elif suffix == ".doc":
-            notes.append(f"Documento {name} anexado. O formato .doc antigo não teve o texto extraído.")
-        elif suffix in TEXT_SUFFIXES:
-            notes.append(f"Arquivo {name}:\n{_clip(data.decode('utf-8', 'replace'))}")
+        if kind == "video":
+            notes.append(_video_note(name, data, where, describe, vision))
+            continue
+        if kind == "pdf":
+            notes.append(_pdf_note(name, data, where, describe, vision))
+            continue
+        if kind == "docx":
+            notes.append(_located(name, where, _clip(_docx_text(data)) or "sem texto extraído"))
+        elif kind == "doc":
+            notes.append(_located(name, where, "formato .doc antigo, sem texto extraído"))
+        elif kind == "text":
+            notes.append(_located(name, where, _clip(data.decode("utf-8", "replace"))))
+        elif kind == "audio":
+            notes.append(_located(name, where, "áudio gravado. A visão não transcreve áudio."))
         else:
-            raise AttachmentError("tipo de arquivo não aceito")
+            notes.append(_located(name, where, "arquivo gravado. Este tipo não é lido pelo Gemini."))
+    if vision["images"] > MAX_IMAGES:
+        notes.append(f"{vision['images'] - MAX_IMAGES} imagens ficaram no disco e não foram lidas neste turno.")
+    vision["seal"] = _seal(vision)
+    vision["error"] = " ".join(vision["errors"])[:500]
     text = (message or "").strip() or "Olhe os anexos."
-    extra = "\n\n".join(notes).strip()
+    extra = "\n\n".join(note for note in notes if note).strip()
     if extra:
-        text = f"{text}\n\n{extra}"
-    return text[: NOTE_LIMIT + len(message) + 200], images
+        text = (
+            f"{text}\n\nOs arquivos foram gravados no disco do agente. "
+            "A leitura abaixo é do Gemini e não depende do modelo escolhido no topo. "
+            "Não diga que os bytes não chegaram.\n\n"
+            f"{extra}"
+        )
+    return text[:NOTE_LIMIT], images, vision
 
 
-def describe_image(name: str, data: bytes, api_key: str, opener) -> str:
-    """One Gemini vision paragraph. The key stays in the header, never the URL."""
-    if not api_key or api_key in VISION_URL:
+def describe_image(name: str, data: bytes, api_key: str, opener, model: str = IMAGE_MODEL) -> str:
+    """One Gemini reading. The key stays in the header, never the URL or the log."""
+    chosen = model if model in {IMAGE_MODEL, RICH_MODEL} else IMAGE_MODEL
+    url = vision_url(chosen)
+    if not api_key or api_key in url:
         raise AttachmentError("visão Gemini não conectada")
+    mime = mime_for(name)
+    print(f"vision call model={chosen} mime={mime} bytes={len(data)} file={Path(name).name}", file=sys.stderr)
     payload = {
         "contents": [
             {
@@ -135,26 +221,40 @@ def describe_image(name: str, data: bytes, api_key: str, opener) -> str:
                 "parts": [
                     {
                         "text": (
-                            f"Descreva a imagem {name} em português, em um parágrafo, "
-                            "para um modelo de texto que não enxerga. Não copie senha, token ou chave."
+                            f"Descreva {name} em português, em um parágrafo, "
+                            "para um modelo de texto que não enxerga. Diga o que aparece. "
+                            "Não copie senha, token ou chave."
                         )
                     },
-                    {"inlineData": {"mimeType": mime_for(name), "data": base64.b64encode(data).decode("ascii")}},
+                    {"inlineData": {"mimeType": mime, "data": base64.b64encode(data).decode("ascii")}},
                 ],
             }
         ]
     }
     request = Request(
-        VISION_URL,
+        url,
         data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
         method="POST",
     )
     try:
-        with opener(request, timeout=60) as response:
+        with opener(request, timeout=90) as response:
             raw = response.read()
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            body = exc.read().decode("utf-8", "replace")
+            parsed = json.loads(body)
+            if isinstance(parsed, dict) and isinstance(parsed.get("error"), dict):
+                detail = str(parsed["error"].get("message") or "")
+        except Exception:
+            detail = ""
+        text = f"Gemini HTTP {exc.code} {detail}".replace(api_key, "")
+        print(f"vision error model={chosen} mime={mime} bytes={len(data)} file={Path(name).name} {text[:160]}", file=sys.stderr)
+        raise AttachmentError(text[:200] or "visão falhou") from None
     except Exception as exc:
         text = str(exc).replace(api_key, "")
+        print(f"vision error model={chosen} mime={mime} bytes={len(data)} file={Path(name).name} {text[:160]}", file=sys.stderr)
         raise AttachmentError(text[:160] or "visão falhou") from None
     if api_key.encode() in raw:
         raw = raw.replace(api_key.encode(), b"")
@@ -169,7 +269,8 @@ def describe_image(name: str, data: bytes, api_key: str, opener) -> str:
         raise AttachmentError("visão falhou")
     if api_key in text:
         text = text.replace(api_key, "")
-    return text.strip()[:1500]
+    print(f"vision ok model={chosen} mime={mime} bytes={len(data)} file={Path(name).name}", file=sys.stderr)
+    return text.strip()[:700]
 
 
 def send_topic_text(token: str, chat_id: str, thread_id: str, text: str, *, opener) -> None:
@@ -197,6 +298,149 @@ def send_topic_text(token: str, chat_id: str, thread_id: str, text: str, *, open
         raise AttachmentError("telegram send failed") from exc
     if not isinstance(parsed, dict) or parsed.get("ok") is not True:
         raise AttachmentError("telegram send rejected")
+
+
+def _expand(files: list[tuple[str, bytes]]) -> list[tuple[str, bytes]]:
+    expanded: list[tuple[str, bytes]] = []
+    for name, data in files:
+        if Path(name).suffix.lower() == ".zip":
+            expanded.extend(_zip_members(name, data))
+        else:
+            expanded.append((name, data))
+    return expanded
+
+
+def _zip_members(name: str, data: bytes) -> list[tuple[str, bytes]]:
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        return [(name, data)]
+    members: list[tuple[str, bytes]] = []
+    stem = Path(name).stem or "zip"
+    with archive:
+        for info in archive.infolist():
+            if info.is_dir() or info.file_size > 15_000_000:
+                continue
+            member = Path(info.filename)
+            if member.is_absolute() or ".." in member.parts:
+                raise AttachmentError("zip member escapes the archive")
+            label = member.name or info.filename
+            members.append((f"{stem}/{label}", archive.read(info)))
+    return members or [(name, data)]
+
+
+def _store(home: Path, session: str, files: list[tuple[str, bytes]], owner: tuple[int, int] | None):
+    stamp = time.strftime("%Y%m%d%H%M%S")
+    folder = home / "attachments" / _safe_part(session) / stamp
+    folder.mkdir(parents=True, exist_ok=True)
+    stored = []
+    for name, data in files:
+        relative = Path(*[_safe_part(part) for part in Path(name).parts if part not in {"", ".", ".."}])
+        if not relative.name:
+            relative = Path("arquivo")
+        path = folder / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        stored.append((name, data, str(path), container_path(home, path)))
+    for directory in (home / "attachments", folder.parent, folder):
+        _share(directory, owner)
+    for _name, _data, host_path, _container in stored:
+        _share(Path(host_path), owner)
+        if Path(host_path).parent != folder:
+            _share(Path(host_path).parent, owner)
+    return stored
+
+
+def container_path(home: Path, path: Path) -> str:
+    """Path inside the gateway container. /srv/hermes is mounted at /opt/data."""
+    root = os.environ.get("HERMES_CONTAINER_HOME", "/opt/data")
+    try:
+        relative = path.resolve().relative_to(home.resolve())
+    except ValueError:
+        return str(path)
+    return str(Path(root) / relative)
+
+
+def _share(path: Path, owner: tuple[int, int] | None) -> None:
+    try:
+        os.chmod(path, 0o755 if path.is_dir() else 0o644)
+        if owner is not None:
+            os.chown(path, owner[0], owner[1])
+    except OSError:
+        return
+
+
+def _kind(name: str) -> str:
+    suffix = Path(name).suffix.lower()
+    if suffix in IMAGE_CHAT:
+        return "image"
+    if suffix in VIDEO_SUFFIXES:
+        return "video"
+    if suffix == ".pdf":
+        return "pdf"
+    if suffix == ".docx":
+        return "docx"
+    if suffix == ".doc":
+        return "doc"
+    if suffix in AUDIO_SUFFIXES:
+        return "audio"
+    if suffix in TEXT_SUFFIXES:
+        return "text"
+    return "other"
+
+
+def _call_describe(describe, name: str, data: bytes, model: str) -> str:
+    try:
+        return str(describe(name, data, model))
+    except TypeError:
+        return str(describe(name, data))
+
+
+def _vision_note(name: str, data: bytes, where: str, model: str, describe, vision: dict) -> str:
+    try:
+        reading = _call_describe(describe, name, data, model).strip()
+    except Exception as exc:
+        detail = str(exc).strip()[:200] or type(exc).__name__
+        vision["errors"].append(f"{Path(name).name}: {detail}")
+        return _located(name, where, f"A visão Gemini falhou ({model}): {detail}. O conteúdo não foi lido.")
+    if not reading:
+        vision["errors"].append(f"{Path(name).name}: visão vazia")
+        return _located(name, where, f"A visão Gemini falhou ({model}): resposta vazia. O conteúdo não foi lido.")
+    vision["read"] += 1
+    if model not in vision["models"]:
+        vision["models"].append(model)
+    return _located(name, where, f"Leitura Gemini {model}: {reading}")
+
+
+def _video_note(name: str, data: bytes, where: str, describe, vision: dict) -> str:
+    if len(data) > MAX_VIDEO_BYTES:
+        vision["errors"].append(f"{Path(name).name}: vídeo acima de 8 MB")
+        return _located(name, where, "A visão Gemini não leu este vídeo: passou de 8 MB.")
+    return _vision_note(name, data, where, RICH_MODEL, describe, vision)
+
+
+def _pdf_note(name: str, data: bytes, where: str, describe, vision: dict) -> str:
+    extracted = _pdf_text(data)
+    long = len(data) >= LONG_PDF_BYTES or len(extracted) > 2500 or not extracted
+    if long:
+        return _vision_note(name, data, where, RICH_MODEL, describe, vision)
+    return _located(name, where, "Texto extraído do PDF, sem chamada de visão:\n" + _clip(extracted))
+
+
+def _located(name: str, where: str, body: str) -> str:
+    path = f"\nCaminho no container: {where}" if where else ""
+    return f"Arquivo {name}{path}\n{body}".strip()
+
+
+def _seal(vision: dict) -> str:
+    if vision["read"] and vision["models"]:
+        return "lido por Gemini " + ", ".join(vision["models"])
+    return ""
+
+
+def _safe_part(value: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", value).strip(".-")
+    return cleaned[:80] or "arquivo"
 
 
 def _clip(text: str) -> str:

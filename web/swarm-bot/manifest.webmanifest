@@ -1,12 +1,14 @@
 {
-  "name": "Hermes Swarm Bot",
-  "short_name": "Swarm Bot",
+  "name": "Cadu AI",
+  "short_name": "Cadu",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#07090b",
   "theme_color": "#07090b",
   "icons": [
     {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
-    {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"}
+    {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable"},
+    {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+    {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
   ]
 }

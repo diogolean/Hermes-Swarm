@@ -188,8 +188,9 @@ def test_panel_reply_is_written_onto_the_telegram_session(tmp_path: Path):
     with urllib.request.urlopen(chat, timeout=5) as response:
         body = json.loads(response.read().decode())
     assert body["session"] == "tg-general"
-    assert body["reply"] == "pong"
-    assert read_transcript(home / "state.db", "tg-general")[-1] == {"role": "assistant", "text": "pong"}
+    assert body["reply"].startswith("pong")
+    assert "a API não devolveu o modelo no metadado" in body["reply"]
+    assert read_transcript(home / "state.db", "tg-general")[-1]["text"].startswith("pong")
     server.shutdown()
     gateway.shutdown()
 

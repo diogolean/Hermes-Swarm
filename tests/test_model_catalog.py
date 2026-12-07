@@ -10,6 +10,7 @@ from hermes_swarm.model_catalog import (
     catalog_view,
     complete_direct,
     label_for,
+    provider_for,
     save_favorites,
     save_provider_key,
 )
@@ -149,3 +150,9 @@ def test_provider_key_endpoint_does_not_echo_the_value(tmp_path: Path):
     with urllib.request.urlopen(favorites, timeout=5) as response:
         assert response.status == 200
     server.shutdown()
+
+
+def test_a_gemini_id_is_not_sent_to_deepseek():
+    assert provider_for("gemini-3.5-flash-lite", {"gemini-3.5-flash-lite": "deepseek"}) == "gemini"
+    assert provider_for("models/gemini-3.8-flash") == "gemini"
+    assert provider_for("deepseek-flash", {"deepseek-flash": "deepseek"}) == "deepseek"

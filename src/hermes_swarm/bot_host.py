@@ -116,6 +116,40 @@ def ensure_forum_topic(agent: Agent, *, token: str, chat_id: str, opener=None) -
     return thread_id
 
 
+def rename_forum_topic(agent: Agent, previous_name: str, *, token: str, chat_id: str, topics_path: Path, opener=None) -> None:
+    """Rename the forum topic and the local map key. General's thread can be renamed too."""
+    if previous_name == agent.name:
+        return
+    if agent.topic_id and token and chat_id:
+        kwargs = {"opener": opener} if opener is not None else {}
+        telegram_method(
+            token,
+            "editForumTopic",
+            {"chat_id": chat_id, "message_thread_id": int(agent.topic_id), "name": agent.name[:128]},
+            **kwargs,
+        )
+    if not topics_path.parent.is_dir():
+        return
+    state: dict = {}
+    if topics_path.is_file():
+        try:
+            loaded = json.loads(topics_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                state = loaded
+        except (OSError, json.JSONDecodeError):
+            state = {}
+    topics = state.get("topics")
+    if not isinstance(topics, dict):
+        topics = {}
+    if previous_name and previous_name != agent.name:
+        topics.pop(previous_name, None)
+    if agent.topic_id:
+        topics[agent.name] = agent.topic_id
+    state["topics"] = topics
+    topics_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    topics_path.chmod(0o600)
+
+
 def close_forum_topic(agent: Agent, *, token: str, chat_id: str, opener=None) -> None:
     """Remove the forum topic so the agent disappears from Telegram. General stays."""
     if not agent.topic_id or agent.topic_id == "1":
@@ -254,6 +288,9 @@ def live_directory(store: Path, sessions: Path) -> AgentDirectory:
     def remember(agent: Agent) -> None:
         remember_topic(topics_path, agent)
 
+    def rename(agent: Agent, previous_name: str) -> None:
+        rename_forum_topic(agent, previous_name, token=token, chat_id=chat_id, topics_path=topics_path)
+
     def retire(agent: Agent) -> None:
         retire_hermes_profile(agent)
 
@@ -269,6 +306,7 @@ def live_directory(store: Path, sessions: Path) -> AgentDirectory:
         hermes_home=home,
         retire_profile=retire,
         remember_topic=remember,
+        rename_topic=rename,
     )
     try:
         directory.refresh()

@@ -121,15 +121,20 @@ def label_for(model: str, provider: str = "") -> str:
 
 
 def provider_for(model: str, owners: dict[str, str] | None = None) -> str:
-    if owners and owners.get(model):
-        return str(owners[model])
-    if model.startswith("deepseek"):
-        return "deepseek"
-    if model.startswith("gemini"):
-        return "gemini"
-    if model.startswith("fal-ai/") or model.startswith("fal/"):
-        return "fal"
-    return ""
+    lowered = (model or "").lower()
+    inferred = ""
+    if "gemini" in lowered or lowered.startswith("models/gemini"):
+        inferred = "gemini"
+    elif lowered.startswith("deepseek") or "deepseek" in lowered:
+        inferred = "deepseek"
+    elif lowered.startswith("fal-ai/") or lowered.startswith("fal/"):
+        inferred = "fal"
+    elif lowered.startswith(("gpt-", "o1", "o3", "o4", "chatgpt")):
+        inferred = "openai"
+    owned = str(owners.get(model) or "") if owners else ""
+    if inferred and owned and inferred != owned:
+        return inferred
+    return owned or inferred
 
 
 def key_path(home: Path, provider: str) -> Path:
@@ -330,6 +335,7 @@ def complete_direct(
     *,
     opener,
     images: list[tuple[str, str, bytes]] | None = None,
+    runtime: dict | None = None,
 ) -> str:
     """One chat completion on a connected provider. fal.ai is not a chat provider.
 
@@ -393,6 +399,10 @@ def complete_direct(
         text = parts[0].get("text") if parts and isinstance(parts[0], dict) else ""
         if not isinstance(text, str) or not text.strip():
             raise CatalogError("provider reply had no text")
+        if runtime is not None:
+            runtime["provider"] = provider
+            runtime["model"] = str(payload.get("modelVersion") or payload.get("model") or model)
+            runtime["source"] = "response"
         return text.strip()
     choices = payload.get("choices") if isinstance(payload, dict) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
@@ -401,4 +411,8 @@ def complete_direct(
     content = message.get("content") if isinstance(message, dict) else ""
     if not isinstance(content, str) or not content.strip():
         raise CatalogError("provider reply had no text")
+    if runtime is not None:
+        runtime["provider"] = provider
+        runtime["model"] = str(payload.get("model") or model)
+        runtime["source"] = "response"
     return content.strip()

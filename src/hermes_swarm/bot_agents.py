@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import os
 import re
 from dataclasses import asdict, dataclass, field
@@ -46,7 +45,7 @@ class Agent:
 
     def public(self) -> dict[str, Any]:
         data = asdict(self)
-        data["avatar"] = polygon_svg(self.avatar_seed or self.id)
+        data["avatar"] = cadu_mark() if self.id == "general" else polygon_svg(self.avatar_seed or self.id)
         data["active_model"] = self.model if self.model in MODELS else FLASH_MODEL
         return data
 
@@ -62,7 +61,7 @@ def slugify(name: str) -> str:
 
 def builtin_agents() -> list[Agent]:
     seeds = {
-        "general": "Everyday questions and coordination.",
+        "general": "Orquestrador. Coordena os outros agentes e sugere quem faz cada trabalho.",
         "developer": "Software changes, debugging, and review.",
         "research": "Sourced research with citations.",
         "automation": "Scheduled jobs and webhooks.",
@@ -71,9 +70,13 @@ def builtin_agents() -> list[Agent]:
     return [
         Agent(
             id=name,
-            name=name.title(),
+            name="Cadu" if name == "general" else name.title(),
             description=blurb,
-            instructions=f"You are the Hermes Swarm {name} agent. {blurb}",
+            instructions=(
+                "Você é o Cadu, da Cadu AI, o orquestrador. Coordena os outros agentes e pode sugerir qual deles faz o trabalho. Ainda não delega sozinho. " + blurb
+                if name == "general"
+                else f"You are the Hermes Swarm {name} agent. {blurb}"
+            ),
             avatar_seed=name,
             builtin=True,
         )
@@ -81,9 +84,20 @@ def builtin_agents() -> list[Agent]:
     ]
 
 
+def _avatar_seed(path: Path, fallback: str) -> str:
+    dist = path / "distribution.yaml"
+    if not dist.is_file():
+        return fallback
+    for line in dist.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("avatar_seed:"):
+            value = line.split(":", 1)[1].strip().strip("'\"")
+            return value or fallback
+    return fallback
+
+
 def profile_title(profile_id: str, heading: str = "") -> str:
     """Human title for a Hermes profile. The id stays the registry key."""
-    special = {"ui-reverse": "UI Reverse", "general": "General"}
+    special = {"ui-reverse": "UI Reverse", "general": "Cadu"}
     if profile_id in special:
         return special[profile_id]
     clean = heading.strip()
@@ -133,10 +147,10 @@ def discover_agents(home: Path) -> dict[str, Agent]:
     heading, description, instructions = _profile_text(source)
     agents["general"] = Agent(
         id="general",
-        name="General",
+        name="Cadu",
         description=description or "Everyday questions and coordination.",
         instructions=instructions,
-        avatar_seed="general",
+        avatar_seed=_avatar_seed(source, "general"),
         builtin=True,
         archived=(general_dir / "ARCHIVED").is_file(),
     )
@@ -153,7 +167,7 @@ def discover_agents(home: Path) -> dict[str, Agent]:
             name=profile_title(path.name, heading),
             description=description,
             instructions=instructions,
-            avatar_seed=path.name,
+            avatar_seed=_avatar_seed(path, path.name),
             builtin=path.name in BUILTIN_IDS,
             archived=(path / "ARCHIVED").is_file(),
         )
@@ -247,23 +261,38 @@ def validate_agent(agent: Agent, existing: Mapping[str, Agent]) -> None:
         agent.avatar_seed = agent.id
 
 
+def cadu_mark() -> str:
+    """The orchestrator avatar is the Cadu crown, not a star variation."""
+    return "<span class='mark-logo'><img src='/assets/cadu-logo.webp' alt=''></span>"
+
+
+def orchestrator_roster(agents: Mapping[str, Agent]) -> str:
+    """Names and descriptions from the one agent list. Cadu does not invent agents."""
+    lines = [
+        "Você é o Cadu, orquestrador da Cadu AI. Agentes deste host, lidos agora da lista única. "
+        "Pode sugerir qual deles faz o trabalho. Ainda não delega sozinho. Não invente agentes."
+    ]
+    for agent in agents.values():
+        if agent.archived or agent.id == "general":
+            continue
+        lines.append(f"- {agent.name}: {agent.description or 'sem descrição'}")
+    return "\n".join(lines)
+
+
 def polygon_svg(seed: str) -> str:
-    """A unique polygon mark. Colors stay inside the Swarm Bot palette."""
+    """One variation of the shared star asset. The variation is a pure function of the seed."""
     digest = hashlib.sha256(seed.encode("utf-8")).digest()
-    sides = 5 + (digest[0] % 3)
-    points: list[str] = []
-    for index in range(sides):
-        radius = 18 + (digest[1 + index] % 14)
-        # Evenly spaced vertices with a stable radius jitter.
-        angle = -math.pi / 2 + index * (2 * math.pi / sides)
-        x = 32 + radius * math.cos(angle)
-        y = 32 + radius * math.sin(angle)
-        points.append(f"{x:.1f},{y:.1f}")
-    stroke = "#E0B44C" if digest[8] % 2 == 0 else "#1ECAD3"
+    spin = (digest[0] % 70) - 35
+    hue = (digest[1] % 56) - 18
+    flip = -1 if digest[2] % 2 else 1
+    scale = 0.92 + (digest[3] % 16) / 100
+    glow = 0.28 + (digest[4] % 40) / 100
+    facet = 8 + (digest[5] % 28)
+    crop = 46 + (digest[6] % 18)
     return (
-        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>"
-        f"<polygon points='{' '.join(points)}' fill='#101417' stroke='{stroke}' stroke-width='2'/>"
-        "</svg>"
+        f"<span class='star' style='--spin:{spin}deg;--hue:{hue}deg;--flip:{flip};--scale:{scale:.2f};--glow:{glow:.2f};--facet:{facet}deg;--crop:{crop}%'>"
+        "<img src='/assets/avatar-star.webp' alt=''>"
+        "</span>"
     )
 
 
@@ -346,6 +375,7 @@ def profile_files(agent: Agent) -> dict[str, str]:
             f"name: {agent.id}",
             "version: 0.1.0",
             f"description: {json.dumps(agent.description.strip() or agent.name)}",
+            f"avatar_seed: {json.dumps(agent.avatar_seed or agent.id)}",
             'hermes_requires: ">=0.23.0"',
             "author: Hermes Swarm",
             "license: MIT",

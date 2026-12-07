@@ -56,41 +56,161 @@ async function loadTranscript() {
   state.hermesSession = data.session || "";
 }
 
+function orderedAgents() {
+  return [...state.agents].sort((a, b) => (a.id === "general" ? -1 : b.id === "general" ? 1 : a.name.localeCompare(b.name)));
+}
+
 function drawAgents() {
-  $("agents").innerHTML = state.agents.map((agent) => `
-    <li><button class="agent ${agent.id === state.current ? "is-active" : ""} ${agent.archived ? "is-archived" : ""}" data-id="${agent.id}" type="button">
-      <span class="avatar">${agent.avatar}</span>
-      <span><strong>${escapeHtml(agent.name)}</strong><br><small>${escapeHtml(agent.description || "")}</small></span>
-    </button></li>`).join("");
+  $("agents").innerHTML = orderedAgents().map((agent) => `
+    <li class="agent-row" data-id="${agent.id}">
+      <button class="agent agent-card ${agent.id === "general" ? "is-orchestrator" : ""} ${agent.id === state.current ? "is-active" : ""} ${agent.archived ? "is-archived" : ""}" data-id="${agent.id}" type="button">
+        <span class="avatar">${agent.avatar}</span>
+        <span><strong>${escapeHtml(agent.name)}</strong>${agent.id === state.current ? `<small>${escapeHtml(agent.description || "")}</small>` : ""}</span>
+      </button>
+      <button class="agent-more" type="button" aria-label="Mais opções de ${escapeHtml(agent.name)}">⋯</button>
+      <div class="agent-menu" hidden>
+        <button type="button" data-menu="edit">Editar</button>
+        <button type="button" data-menu="rename">Renomear</button>
+        ${agent.id === "general" ? "" : '<button type="button" data-menu="archive">Arquivar</button><button type="button" data-menu="delete">Deletar</button>'}
+      </div>
+    </li>`).join("");
   for (const button of document.querySelectorAll(".agent")) {
-    button.addEventListener("click", () => selectAgent(button.dataset.id));
+    button.addEventListener("click", (event) => {
+      const row = button.closest(".agent-row");
+      if (row && row.dataset.held === "1") {
+        row.dataset.held = "";
+        event.preventDefault();
+        return;
+      }
+      selectAgent(button.dataset.id);
+    });
   }
+  for (const row of document.querySelectorAll(".agent-row")) {
+    const menu = row.querySelector(".agent-menu");
+    const more = row.querySelector(".agent-more");
+    let hold = 0;
+    const openMenu = () => {
+      row.dataset.held = "1";
+      document.querySelectorAll(".agent-menu").forEach((item) => { item.hidden = true; });
+      document.querySelectorAll(".agent-row").forEach((item) => item.classList.remove("is-menu"));
+      menu.hidden = false;
+      row.classList.add("is-menu");
+    };
+    more.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (menu.hidden) openMenu();
+      else { menu.hidden = true; row.classList.remove("is-menu"); }
+    });
+    row.addEventListener("pointerdown", (event) => {
+      if (event.target.closest(".agent-more, .agent-menu")) return;
+      hold = window.setTimeout(openMenu, 480);
+    });
+    row.addEventListener("pointerup", () => window.clearTimeout(hold));
+    row.addEventListener("pointerleave", () => window.clearTimeout(hold));
+    menu.addEventListener("click", (event) => {
+      const action = event.target.closest("button");
+      if (!action) return;
+      event.stopPropagation();
+      menu.hidden = true;
+      const agent = state.agents.find((item) => item.id === row.dataset.id);
+      if (!agent) return;
+      if (action.dataset.menu === "edit") openEditor(agent.id);
+      if (action.dataset.menu === "rename") startRename(row, agent);
+      if (action.dataset.menu === "archive") archiveAgent(agent.id);
+      if (action.dataset.menu === "delete") openEditor(agent.id, true);
+    });
+  }
+}
+
+function startRename(row, agent) {
+  const strong = row.querySelector("strong");
+  const input = document.createElement("input");
+  input.className = "inline-name";
+  input.value = agent.name;
+  strong.replaceWith(input);
+  input.focus();
+  input.select();
+  let done = false;
+  const finish = async (save) => {
+    if (done) return;
+    done = true;
+    const name = input.value.trim();
+    if (!save || !name || name === agent.name) {
+      drawAgents();
+      return;
+    }
+    try {
+      const data = await api(`/api/agents/${agent.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ name, description: agent.description, instructions: agent.instructions }),
+      });
+      const index = state.agents.findIndex((item) => item.id === agent.id);
+      if (index >= 0) state.agents[index] = data.agent;
+      if (state.current === agent.id) $("agent-name").textContent = data.agent.name;
+      $("form-error").textContent = "";
+    } catch (error) {
+      $("form-error").textContent = error.message;
+    }
+    drawAgents();
+  };
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") { event.preventDefault(); finish(true); }
+    if (event.key === "Escape") finish(false);
+  });
+  input.addEventListener("blur", () => finish(true));
+}
+
+function bubbleHtml(item) {
+  const text = item.text || "";
+  const mark = text.match(/\n\n(lido por Gemini [^\n]+)\s*$/);
+  const body = mark ? text.slice(0, mark.index) : text;
+  const rendered = item.role === "assistant" ? renderMarkdown(body) : escapeHtml(body);
+  const seal = mark ? `<p class="vision-seal">${escapeHtml(mark[1])}</p>` : "";
+  return rendered + seal;
 }
 
 function drawTranscript() {
   const items = history();
   $("transcript").innerHTML = items.map((item) => `
-    <article class="bubble ${item.role}">${item.role === "assistant" ? renderMarkdown(item.text) : escapeHtml(item.text)}</article>
-  `).join("") || `<article class="bubble">This chat is the Hermes session for ${escapeHtml(state.current)}. DeepSeek V4 Flash (deepseek-flash) is the default.</article>`;
+    <article class="bubble ${item.role}">${bubbleHtml(item)}</article>
+  `).join("") || `<article class="bubble">Esta conversa é a sessão deste agente. O padrão é DeepSeek V4 Flash (deepseek-flash).</article>`;
   $("transcript").scrollTop = $("transcript").scrollHeight;
 }
 
 function fillEditor() {
   const agent = currentAgent();
-  if (!agent) return;
+  if (!agent && !state.creating) return;
   $("field-name").value = state.creating ? "" : agent.name;
   $("field-desc").value = state.creating ? "" : agent.description;
   $("field-soul").value = state.creating ? "" : agent.instructions;
   $("avatar").innerHTML = state.creating ? "" : agent.avatar;
-  $("tools").innerHTML = tools.map((name) => {
-    const checked = !state.creating && (agent.tools || []).includes(name) ? "checked" : "";
-    return `<label><input type="checkbox" value="${name}" ${checked}> ${name}</label>`;
-  }).join("");
-  $("archive").hidden = state.creating || agent.id === "general";
+  $("archive").hidden = state.creating || !agent || agent.id === "general";
+  $("delete-agent").hidden = state.creating || !agent || agent.id === "general";
+  $("delete-confirm").hidden = true;
+  $("model-pane").textContent = state.creating ? "" : `Modelo deste agente: ${state.model}. A escolha do topo vale só aqui.`;
+}
+
+function openEditor(id, confirmDelete) {
+  state.creating = false;
+  if (id && id !== state.current) {
+    state.current = id;
+    document.body.dataset.agent = id;
+  }
+  fillEditor();
+  showTab("geral");
+  $("editor-drawer").hidden = false;
+  if (confirmDelete) $("delete-confirm").hidden = false;
+  loadAgentSettings();
+}
+
+function showTab(name) {
+  for (const tab of document.querySelectorAll(".tab")) tab.classList.toggle("is-active", tab.dataset.tab === name);
+  for (const pane of document.querySelectorAll("[data-pane]")) pane.hidden = pane.dataset.pane !== name;
 }
 
 function showChat() {
   $("connections").hidden = true;
+  $("settings").hidden = true;
   $("transcript").hidden = false;
   $("composer").hidden = false;
   const reverse = $("ui-reverse");
@@ -336,15 +456,23 @@ function fileKey(file) {
 }
 
 function acceptFile(file) {
-  const name = (file.name || "").toLowerCase();
-  if ((file.type || "").startsWith("image/")) return true;
-  return /\.(png|jpe?g|webp|gif|zip|pdf|txt|md|csv|json|docx?)$/.test(name);
+  return Boolean(file && file.name && file.size);
 }
 
 function drawPending() {
   $("attach-list").innerHTML = pendingFiles
-    .map((file, index) => `<li>${escapeHtml(file.name)} <button type="button" data-remove="${index}" aria-label="Remover ${escapeHtml(file.name)}">×</button></li>`)
+    .map((file, index) => {
+      const thumb = file.type && file.type.startsWith("image/") ? `<img alt="" data-thumb="${index}">` : "";
+      return `<li>${thumb}<span>${escapeHtml(file.name)}</span> <button type="button" data-remove="${index}" aria-label="Remover ${escapeHtml(file.name)}">×</button></li>`;
+    })
     .join("");
+  for (const image of $("attach-list").querySelectorAll("img[data-thumb]")) {
+    const file = pendingFiles[Number(image.dataset.thumb)];
+    if (!file) continue;
+    const reader = new FileReader();
+    reader.onload = () => { image.src = reader.result; };
+    reader.readAsDataURL(file);
+  }
 }
 
 function addPending(list) {
@@ -383,6 +511,23 @@ async function postChat(text, files) {
   return data;
 }
 
+function growMessage() {
+  const box = $("message");
+  box.style.height = "auto";
+  const max = 22 * 10;
+  const next = Math.min(box.scrollHeight, max);
+  box.style.height = `${Math.max(next, 40)}px`;
+  box.style.overflowY = box.scrollHeight > max ? "auto" : "hidden";
+}
+
+$("message").addEventListener("input", growMessage);
+$("message").addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    $("composer").requestSubmit();
+  }
+});
+
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
   const text = $("message").value.trim();
@@ -392,6 +537,7 @@ $("composer").addEventListener("submit", async (event) => {
   const pending = history().concat([{ role: "user", text: shown }]);
   state.transcript = pending;
   $("message").value = "";
+  growMessage();
   drawTranscript();
   try {
     const data = await postChat(text, files);
@@ -551,6 +697,11 @@ for (const target of [$("composer"), $("transcript")]) {
     addPending([...(event.dataTransfer ? event.dataTransfer.files : [])]);
   });
 }
+document.addEventListener("click", (event) => {
+  if (event.target.closest(".agent-row")) return;
+  document.querySelectorAll(".agent-menu").forEach((item) => { item.hidden = true; });
+  document.querySelectorAll(".agent-row").forEach((item) => item.classList.remove("is-menu"));
+});
 document.addEventListener("dragover", (event) => event.preventDefault());
 document.addEventListener("drop", (event) => event.preventDefault());
 
@@ -584,36 +735,59 @@ $("provider-key").addEventListener("submit", async (event) => {
 $("new-agent").addEventListener("click", () => {
   state.creating = true;
   fillEditor();
-  $("panel").classList.add("is-open");
+  showTab("geral");
+  $("editor-drawer").hidden = false;
 });
+document.querySelector(".tabs").addEventListener("click", (event) => {
+  const tab = event.target.closest(".tab");
+  if (!tab) return;
+  showTab(tab.dataset.tab);
+  if (tab.dataset.tab === "conexoes" || tab.dataset.tab === "ferramentas" || tab.dataset.tab === "memoria") loadAgentSettings();
+});
+$("close-editor").addEventListener("click", () => { $("editor-drawer").hidden = true; });
 $("editor").addEventListener("submit", async (event) => {
   event.preventDefault();
   const payload = {
     name: $("field-name").value,
     description: $("field-desc").value,
     instructions: $("field-soul").value,
-    tools: selectedTools(),
   };
   try {
     const data = state.creating
       ? await api("/api/agents", { method: "POST", body: JSON.stringify(payload) })
       : await api(`/api/agents/${state.current}`, { method: "PATCH", body: JSON.stringify(payload) });
+    if ($("memory-enabled") && !state.creating) {
+      await api("/api/settings", { method: "POST", body: JSON.stringify({ agent: data.agent.id, kind: "memory", enabled: $("memory-enabled").checked }) });
+    }
     const index = state.agents.findIndex((agent) => agent.id === data.agent.id);
     if (index >= 0) state.agents[index] = data.agent;
     else state.agents.push(data.agent);
     state.creating = false;
     await selectAgent(data.agent.id);
+    $("editor-drawer").hidden = true;
     $("form-error").textContent = "";
   } catch (error) {
     $("form-error").textContent = error.message;
   }
 });
-$("archive").addEventListener("click", async () => {
-  const data = await api(`/api/agents/${state.current}/archive`, { method: "POST", body: "{}" });
-  const index = state.agents.findIndex((agent) => agent.id === data.agent.id);
-  if (index >= 0) state.agents[index] = data.agent;
-  drawAgents();
-  fillEditor();
+async function archiveAgent(id) {
+  await api(`/api/agents/${id}/archive`, { method: "POST", body: "{}" });
+  state.agents = state.agents.filter((agent) => agent.id !== id);
+  $("editor-drawer").hidden = true;
+  if (state.current === id) await selectAgent("general");
+  else drawAgents();
+}
+$("archive").addEventListener("click", () => archiveAgent(state.current).catch((error) => { $("form-error").textContent = error.message; }));
+$("delete-agent").addEventListener("click", () => { $("delete-confirm").hidden = false; $("delete-name").focus(); });
+$("delete-go").addEventListener("click", async () => {
+  try {
+    await api(`/api/agents/${state.current}/delete`, { method: "POST", body: JSON.stringify({ confirm: $("delete-name").value }) });
+    state.agents = state.agents.filter((agent) => agent.id !== state.current);
+    $("editor-drawer").hidden = true;
+    await selectAgent("general");
+  } catch (error) {
+    $("form-error").textContent = error.message;
+  }
 });
 $("regen").addEventListener("click", async () => {
   if (state.creating) return;
@@ -623,11 +797,101 @@ $("regen").addEventListener("click", async () => {
   drawAgents();
   fillEditor();
 });
+async function openSettings() {
+  document.body.dataset.agent = "";
+  $("transcript").hidden = true;
+  $("composer").hidden = true;
+  $("ui-reverse").hidden = true;
+  $("connections").hidden = true;
+  $("settings").hidden = false;
+  $("editor-drawer").hidden = true;
+  $("agent-name").textContent = "Configurações";
+  $("agent-desc").textContent = "Aprovações e ajustes globais";
+  $("sidebar").classList.remove("is-open");
+}
+
+function drawSettings(data) {
+  const skills = (data.skills || []).map((item) => `<li>${escapeHtml(item.name)} <button type="button" data-skill="${escapeHtml(item.name)}" data-enabled="${item.enabled ? "0" : "1"}">${item.enabled ? "desativar" : "ativar"}</button></li>`).join("") || "<li>nenhuma skill neste perfil</li>";
+  const mcp = (data.mcp || []).map((item) => `<li>${escapeHtml(item.name)} ${escapeHtml(item.url)} <button type="button" data-mcp="${escapeHtml(item.name)}">remover</button></li>`).join("") || "<li>nenhum MCP no mcp.json</li>";
+  const enabled = (data.toolsets && data.toolsets.enabled || []).map((name) => `<li>${escapeHtml(name)} <button type="button" data-tool="${escapeHtml(name)}" data-enabled="0">desligar</button></li>`).join("");
+  const disabled = (data.toolsets && data.toolsets.disabled || []).map((name) => `<li>${escapeHtml(name)} <button type="button" data-tool="${escapeHtml(name)}" data-enabled="1">ligar</button></li>`).join("");
+  $("settings-body").innerHTML = `
+    <section class="connection"><h3>Skills</h3><ul>${skills}</ul></section>
+    <section class="connection"><h3>MCP</h3><ul>${mcp}</ul><p class="hint">Cron: ${escapeHtml(data.cron || "")}.</p></section>`;
+  $("tools").innerHTML = `<ul>${enabled}${disabled}</ul>` || "<p>nenhum toolset neste perfil</p>";
+  $("memory-enabled").checked = Boolean(data.memory_enabled);
+}
+
+async function loadAgentSettings() {
+  if (state.creating) return;
+  try {
+    drawSettings(await api(`/api/settings?agent=${encodeURIComponent(state.current)}`));
+    $("settings-error").textContent = "";
+  } catch (error) {
+    $("settings-error").textContent = error.message;
+  }
+}
+
+$("open-settings").addEventListener("click", () => openSettings());
+async function toggleTool(button) {
+  const payload = { agent: state.current, kind: "toolset", name: button.dataset.tool, enabled: button.dataset.enabled === "1" };
+  drawSettings(await api("/api/settings", { method: "POST", body: JSON.stringify(payload) }));
+}
+$("tools").addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-tool]");
+  if (!button) return;
+  try {
+    await toggleTool(button);
+  } catch (error) {
+    $("settings-error").textContent = error.message;
+  }
+});
+$("settings-body").addEventListener("click", async (event) => {
+  const button = event.target.closest("button");
+  if (!button) return;
+  const payload = { agent: state.current };
+  if (button.dataset.skill) {
+    payload.kind = "skill";
+    payload.name = button.dataset.skill;
+    payload.enabled = button.dataset.enabled === "1";
+  } else if (button.dataset.mcp) {
+    payload.kind = "mcp-remove";
+    payload.name = button.dataset.mcp;
+  } else   if (button.dataset.tool) {
+    payload.kind = "toolset";
+    payload.name = button.dataset.tool;
+    payload.enabled = button.dataset.enabled === "1";
+  } else return;
+  try {
+    drawSettings(await api("/api/settings", { method: "POST", body: JSON.stringify(payload) }));
+  } catch (error) {
+    $("settings-error").textContent = error.message;
+  }
+});
+$("settings-mcp").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    drawSettings(await api("/api/settings", { method: "POST", body: JSON.stringify({ agent: state.current, kind: "mcp-add", name: $("settings-mcp-name").value.trim(), url: $("settings-mcp-url").value.trim() }) }));
+    event.target.reset();
+  } catch (error) {
+    $("settings-error").textContent = error.message;
+  }
+});
+$("settings-skill").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    drawSettings(await api("/api/settings", { method: "POST", body: JSON.stringify({ agent: state.current, kind: "skill", name: $("settings-skill-name").value.trim(), enabled: true }) }));
+    event.target.reset();
+  } catch (error) {
+    $("settings-error").textContent = error.message;
+  }
+});
 $("open-connections").addEventListener("click", async () => {
   document.body.dataset.agent = "";
   $("transcript").hidden = true;
   $("composer").hidden = true;
   $("ui-reverse").hidden = true;
+  $("settings").hidden = true;
   $("connections").hidden = false;
   $("agent-name").textContent = "Conexões";
   $("agent-desc").textContent = "MCP, presets, and REST tokens";
@@ -723,8 +987,6 @@ $("connection-form").addEventListener("submit", async (event) => {
 });
 $("open-sidebar").addEventListener("click", () => $("sidebar").classList.add("is-open"));
 $("close-sidebar").addEventListener("click", () => $("sidebar").classList.remove("is-open"));
-$("open-panel").addEventListener("click", () => $("panel").classList.add("is-open"));
-$("close-panel").addEventListener("click", () => $("panel").classList.remove("is-open"));
 
 if ("serviceWorker" in navigator) {
   const build = (document.querySelector('meta[name="swarm-build"]') || {}).content || "0";

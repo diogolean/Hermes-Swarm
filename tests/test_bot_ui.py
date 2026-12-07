@@ -98,12 +98,50 @@ def test_create_archive_and_routes(tmp_path: Path):
         directory.archive("general")
 
 
+def test_rename_renames_the_topic_and_delete_needs_the_name(tmp_path: Path):
+    renamed: list[tuple[str, str, str]] = []
+    closed: list[str] = []
+    written: list[dict[str, str]] = []
+
+    def install(agent: Agent, files: dict[str, str]) -> None:
+        written.append(files)
+
+    directory = AgentDirectory(
+        tmp_path / "agents.json",
+        tmp_path / "sessions.json",
+        chat_id="-100200",
+        install_profile=install,
+        ensure_topic=lambda agent: "15",
+        close_topic=lambda agent: closed.append(agent.topic_id),
+        rename_topic=lambda agent, previous: renamed.append((previous, agent.name, agent.topic_id)),
+        hermes_home=tmp_path / "home",
+    )
+    (tmp_path / "home" / "profiles").mkdir(parents=True)
+    created = directory.create({"name": "Field Notes", "description": "ledger", "instructions": "Cite sources."})
+    directory.update(created.id, {"avatar_seed": "field-notes-2"})
+    assert "config.yaml" not in written[-1]
+    assert "field-notes-2" in written[-1]["distribution.yaml"]
+    directory.update(created.id, {"name": "Field Ledger", "description": "ledger", "instructions": "Cite sources."})
+    assert renamed == [("Field Notes", "Field Ledger", "15")]
+    with pytest.raises(AgentError, match="digite o nome"):
+        directory.delete(created.id, "errado")
+    directory.delete(created.id, "Field Ledger")
+    assert created.id not in directory.agents
+    assert closed == ["15"]
+    with pytest.raises(AgentError):
+        directory.delete("general", "General")
+
+
 def test_avatars_are_unique_and_palette_bound():
-    first = polygon_svg("general")
+    first = polygon_svg("developer")
     second = polygon_svg("media")
     assert first != second
-    assert first.startswith("<svg")
-    assert "#E0B44C" in first or "#1ECAD3" in first
+    assert "avatar-star.webp" in first
+    assert "--hue:" in first
+    assert polygon_svg("developer") == first
+    mark = Agent(id="general", name="Cadu", description="", instructions="").public()["avatar"]
+    assert "cadu-logo.webp" in mark
+    assert "avatar-star.webp" not in mark
     css = (repo_root() / "web" / "swarm-bot" / "app.css").read_text(encoding="utf-8")
     assert "#e0b44c" in css
     assert "#b8873a" in css
@@ -169,7 +207,8 @@ def test_ui_login_model_toggle_and_loopback(tmp_path: Path):
     assert PRO_MODEL in body
     status, page, _cookie = call("/")
     assert status == 200
-    assert "Hermes Swarm Bot" in page
+    assert "Cadu AI" in page
+    assert "Hermes Swarm Bot" not in page
     assert "Conexões" in page
     assert "DeepSeek V4 Flash" in page
     assert "Gerar BUILD.md" in page
@@ -295,7 +334,8 @@ def test_panel_chat_returns_the_model_reply(tmp_path: Path):
     )
     with urllib.request.urlopen(chat, timeout=5) as response:
         body = json.loads(response.read().decode())
-    assert body["reply"] == "pong from the model"
+    assert body["reply"].startswith("pong from the model")
+    assert "a API não devolveu o modelo no metadado" in body["reply"]
     assert phrase not in json.dumps(body)
     server.shutdown()
     gateway.shutdown()
