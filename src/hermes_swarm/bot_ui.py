@@ -417,7 +417,7 @@ class AgentDirectory:
         if agent_id not in self.agents:
             raise AgentError("unknown agent")
         if len(payload) > 2_000_000 or len(payload) < 32:
-            raise AgentError("ícone vazio ou grande demais")
+            raise AgentError("Icon is empty or larger than 2 MB")
         suffix = Path(filename or "").suffix.lower()
         if payload.startswith(b"\x89PNG"):
             suffix = ".png"
@@ -426,12 +426,12 @@ class AgentDirectory:
         elif payload.startswith(b"RIFF") and b"WEBP" in payload[:16]:
             suffix = ".webp"
         if suffix not in {".png", ".webp", ".jpg", ".jpeg"}:
-            raise AgentError("o ícone precisa ser png, webp ou jpeg")
+            raise AgentError("Icon must be PNG, WebP, or JPEG")
         if suffix == ".jpeg":
             suffix = ".jpg"
         folder = self.avatar_folder()
         if folder is None:
-            raise AgentError("não há pasta para o ícone")
+            raise AgentError("Icon storage is not configured")
         folder.mkdir(parents=True, exist_ok=True)
         for old in (".png", ".webp", ".jpg"):
             previous = folder / f"{agent_id}{old}"
@@ -679,10 +679,10 @@ class BotHandler(BaseHTTPRequestHandler):
 
         length = int(self.headers.get("Content-Length", "0"))
         if length <= 0 or length > 2_500_000:
-            raise AgentError("ícone vazio ou grande demais")
+            raise AgentError("Icon is empty or larger than 2 MB")
         _fields, files = parse_chat_upload(self.headers.get("Content-Type", ""), self.rfile.read(length))
         if not files:
-            raise AgentError("faltou o arquivo")
+            raise AgentError("Choose an icon file")
         name, payload = files[0]
         self.directory.save_avatar(agent_id, name, payload)
         shown = self.directory.present(self.directory.agents[agent_id])
@@ -983,7 +983,10 @@ class BotHandler(BaseHTTPRequestHandler):
         if home is None:
             raise BotUIError("profile home is not configured")
         try:
-            self._json(200, panel_view(home, agent))
+            payload = panel_view(home, agent)
+            if agent.id == "ui-reverse":
+                payload["study_config"] = self._study_options()
+            self._json(200, payload)
         except AgentPanelError as exc:
             raise BotUIError(str(exc)) from None
 

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_swarm.agent_panel import AgentPanelError, create_job, library_files, update_job
+from hermes_swarm.agent_panel import AgentPanelError, create_job, library_files, panel_view, update_job
 from hermes_swarm.bot_agents import Agent
 
 
@@ -63,3 +63,15 @@ def test_library_lists_only_this_agents_files(tmp_path: Path):
     assert next(item for item in found if item["name"] == "shot.png")["kind"] == "media"
     assert next(item for item in found if item["name"] == "notes.txt")["kind"] == "file"
     assert Agent(id="media", name="Media", description="", instructions="").id == "media"
+
+
+def test_panel_view_includes_profile_skills(tmp_path: Path):
+    profile = tmp_path / "profiles" / "automation"
+    skill = profile / "skills" / "webhook-contract"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("# Webhook contract\n", encoding="utf-8")
+    shown = panel_view(
+        tmp_path,
+        Agent(id="automation", name="Automation", description="", instructions=""),
+    )
+    assert shown["skills"] == [{"name": "webhook-contract", "enabled": True}]

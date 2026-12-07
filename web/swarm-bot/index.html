@@ -27,98 +27,97 @@
   <div id="app" class="app" hidden>
     <aside id="sidebar" class="sidebar">
       <div class="sidebar-mobile-bar">
-        <button id="close-sidebar" class="icon-button" type="button" aria-label="Fechar agentes">×</button>
+        <button id="close-sidebar" class="icon-button" type="button" aria-label="Close agents">×</button>
       </div>
       <div class="sidebar-top">
-        <button id="agent-search" class="round-btn" type="button" aria-label="Buscar agentes">
+        <button id="agent-search" class="round-btn" type="button" aria-label="Search agents">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m16 16 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
         </button>
-        <button id="sidebar-add-top" class="round-btn" type="button" aria-label="Novo agente">+</button>
+        <button id="sidebar-add-top" class="round-btn" type="button" aria-label="New agent">+</button>
       </div>
       <div id="agent-filter-wrap" hidden>
-        <input id="agent-filter" type="search" placeholder="Buscar agente" autocomplete="off">
+        <input id="agent-filter" type="search" placeholder="Search agents" autocomplete="off">
       </div>
       <ul id="agents"></ul>
       <div class="sidebar-foot">
-        <button id="sidebar-add" class="foot-btn" type="button" aria-label="Mais ações">+</button>
-        <button id="open-connections" class="foot-btn" type="button" aria-label="Conexões">
+        <button id="sidebar-add" class="foot-btn" type="button" aria-label="More actions">+</button>
+        <button id="open-connections" class="foot-btn" type="button" aria-label="Connections">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12h8M10 8H7a4 4 0 0 0 0 8h3M14 8h3a4 4 0 0 1 0 8h-3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
         </button>
-        <button id="open-settings" class="foot-btn" type="button" aria-label="Configurações">
+        <button id="open-settings" class="foot-btn" type="button" aria-label="Settings">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
         </button>
-        <button id="sidebar-collapse" class="foot-btn" type="button" aria-label="Recolher a sidebar">
+        <button id="sidebar-collapse" class="foot-btn" type="button" aria-label="Collapse sidebar">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6 4 12l5 6M14 6h6M14 12h6M14 18h6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
         <div id="add-menu" class="add-menu" hidden>
-          <button id="new-agent" type="button">Novo agente</button>
+          <button id="new-agent" type="button">New agent</button>
         </div>
       </div>
-      <div id="sidebar-resizer" class="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Redimensionar a sidebar"></div>
+      <div id="sidebar-resizer" class="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar"></div>
     </aside>
     <input id="agent-icon" type="file" accept="image/png,image/webp,image/jpeg" hidden>
     <main class="chat">
       <header class="chat-bar">
         <button id="open-sidebar" class="icon-button" type="button" aria-label="Agents">☰</button>
-        <button id="open-info" class="name-hit" type="button" aria-label="Abrir o painel do agente">
+        <button id="open-info" class="name-hit" type="button" aria-label="Open agent panel">
           <h2 id="agent-name">General</h2>
         </button>
         <p id="agent-desc" hidden></p>
         <div class="model-switch">
-          <button id="model-pill" class="model-pill" type="button" aria-haspopup="true" aria-expanded="false" title="/flash = DeepSeek V4 Flash, /v4 = DeepSeek V4 Pro, /modelo &lt;id&gt;">DeepSeek V4 Flash</button>
+          <button id="model-pill" class="model-pill" type="button" aria-haspopup="true" aria-expanded="false" title="/flash = DeepSeek V4 Flash, /v4 = DeepSeek V4 Pro, /model &lt;id&gt;">DeepSeek V4 Flash</button>
           <div id="model-menu" class="model-menu" hidden>
-            <div id="favorites" class="favorites" role="group" aria-label="Modelos favoritos"></div>
-            <input id="model-query" class="model-query" type="search" placeholder="Buscar provedor ou modelo" autocomplete="off">
-            <button id="pin-favorite" type="button" class="model-choice">Fixar</button>
+            <div id="favorites" class="favorites" role="group" aria-label="Favorite models"></div>
+            <input id="model-query" class="model-query" type="search" placeholder="Search provider or model" autocomplete="off">
+            <button id="pin-favorite" type="button" class="model-choice">Pin</button>
             <ul id="model-results" class="model-results" hidden></ul>
           </div>
         </div>
-        <button id="info-toggle" class="round-btn" type="button" aria-label="Painel do agente" aria-pressed="false">
+        <button id="info-toggle" class="round-btn" type="button" aria-label="Agent panel" aria-pressed="false">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M13 4v16" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
         </button>
       </header>
       <p id="model-line" class="model-line" hidden>Active model: deepseek-flash</p>
       <div id="transcript" class="transcript"></div>
       <section id="connections" class="connections" hidden>
-        <h2 class="gold">Conexões</h2>
-        <p class="hint">Google, Telegram pessoal e GitHub são nativos. Notion, Slack e Linear conectam por OAuth automático. Enviar, apagar e publicar pedem a sua aprovação.</p>
+        <h2 class="gold">Connections</h2>
         <form id="google-client" class="connection-form">
-          <label>Cliente OAuth do Google (tipo Computador)
+          <label>Google OAuth client (Desktop app)
             <input id="google-client-file" type="file" accept="application/json,.json" required>
           </label>
-          <button class="is-primary" type="submit">Guardar cliente</button>
+          <button class="is-primary" type="submit">Save client</button>
           <p id="google-client-status" class="status"></p>
         </form>
         <form id="telegram-secrets" class="connection-form">
           <label>API ID <input id="telegram-api-id" type="password" autocomplete="off" inputmode="numeric" required></label>
           <label>API hash <input id="telegram-api-hash" type="password" autocomplete="off" required></label>
-          <label>Telefone <input id="telegram-phone" type="password" autocomplete="off" required></label>
-          <button class="is-primary" type="submit">Guardar Telegram</button>
+          <label>Phone <input id="telegram-phone" type="password" autocomplete="off" required></label>
+          <button class="is-primary" type="submit">Save Telegram</button>
           <p id="telegram-secret-status" class="status"></p>
         </form>
         <form id="provider-key" class="connection-form">
-          <label>Provedor de modelo
+          <label>Model provider
             <select id="provider-name">
               <option value="deepseek">DeepSeek</option>
               <option value="gemini">Google Gemini</option>
               <option value="openai">OpenAI</option>
               <option value="deepinfra">DeepInfra</option>
               <option value="together">Together.ai</option>
-              <option value="fal">fal.ai (imagem, vídeo e áudio)</option>
+              <option value="fal">fal.ai (image, video, and audio)</option>
             </select>
           </label>
-          <label>Chave <input id="provider-secret" type="password" autocomplete="off" required></label>
-          <button class="is-primary" type="submit">Guardar chave</button>
+          <label>Key <input id="provider-secret" type="password" autocomplete="off" required></label>
+          <button class="is-primary" type="submit">Save key</button>
           <p id="provider-status" class="status"></p>
         </form>
         <form id="google-paste" hidden>
-          <label>Endereço do Google <input id="google-redirect" autocomplete="off" placeholder="http://127.0.0.1:53682/oauth/google/callback?..."></label>
-          <button class="is-primary" type="submit">Concluir</button>
+          <label>Google callback URL <input id="google-redirect" autocomplete="off" placeholder="http://127.0.0.1:53682/oauth/google/callback?..."></label>
+          <button class="is-primary" type="submit">Finish</button>
         </form>
         <form id="telegram-login" hidden>
-          <label>Código do Telegram <input id="telegram-code" inputmode="numeric" autocomplete="one-time-code"></label>
-          <label>Senha da nuvem, se o Telegram pedir <input id="telegram-password" type="password" autocomplete="current-password"></label>
-          <button class="is-primary" type="submit">Entrar</button>
+          <label>Telegram code <input id="telegram-code" inputmode="numeric" autocomplete="one-time-code"></label>
+          <label>Cloud password, if requested <input id="telegram-password" type="password" autocomplete="current-password"></label>
+          <button class="is-primary" type="submit">Sign in</button>
         </form>
         <p id="connection-error" class="error"></p>
         <div id="connection-list"></div>
@@ -137,45 +136,44 @@
         </form>
       </section>
       <section id="settings" class="connections" hidden>
-        <h2>Configurações</h2>
-        <p class="hint">Arquivos nativos do perfil <strong id="cfg-agent">deste agente</strong>. Não há uma segunda lista.</p>
+        <h2>Settings</h2>
         <section class="connection">
           <h3>Skills</h3>
           <ul id="cfg-skills"></ul>
           <form id="cfg-skill" class="connection-form">
-            <label>Instalar skill <input id="cfg-skill-name" required></label>
-            <button type="submit">Instalar</button>
+            <label>Install skill <input id="cfg-skill-name" required></label>
+            <button type="submit">Install</button>
           </form>
         </section>
         <section class="connection">
           <h3>MCP</h3>
           <ul id="cfg-mcp"></ul>
           <form id="cfg-mcp-form" class="connection-form">
-            <label>Nome <input id="cfg-mcp-name" required></label>
+            <label>Name <input id="cfg-mcp-name" required></label>
             <label>URL <input id="cfg-mcp-url" type="url" placeholder="https://" required></label>
-            <button type="submit">Adicionar MCP</button>
+            <button type="submit">Add MCP</button>
           </form>
         </section>
         <section class="connection">
-          <h3>Modelos e provedores</h3>
+          <h3>Models and providers</h3>
           <ul id="cfg-models"></ul>
-          <p class="hint">Imagem, vídeo e PDF longo passam pela visão Gemini.</p>
+          <p class="hint">Images, videos, and long PDFs pass through Gemini vision.</p>
         </section>
         <section class="connection">
           <h3>Toolsets</h3>
           <ul id="cfg-tools"></ul>
         </section>
         <section class="connection">
-          <h3>Memória</h3>
-          <label><input id="cfg-memory" type="checkbox"> Memória ligada neste perfil</label>
+          <h3>Memory</h3>
+          <label><input id="cfg-memory" type="checkbox"> Enable memory for this agent</label>
         </section>
         <section class="connection">
           <h3>Cron</h3>
           <p id="cfg-cron" class="status"></p>
-          <button id="cfg-cron-toggle" type="button">Alternar cron</button>
+          <button id="cfg-cron-toggle" type="button">Toggle cron</button>
         </section>
         <section class="tasks">
-          <h3>Aprovações</h3>
+          <h3>Approvals</h3>
           <ul id="tasks"><li>No pending approvals</li></ul>
         </section>
         <p id="cfg-error" class="error"></p>
@@ -188,11 +186,11 @@
         <div class="input-shell">
           <ul id="attach-list" class="attach-list"></ul>
           <div class="input-row">
-            <button id="attach-button" class="clip" type="button" aria-label="Anexar arquivo">
+            <button id="attach-button" class="clip" type="button" aria-label="Attach file">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 8-6.5 6.5a2.5 2.5 0 0 1-3.5-3.5L13 4.5a4 4 0 0 1 5.7 5.7L11.5 17.5a5.5 5.5 0 0 1-7.8-7.8L11 2.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
-            <textarea id="message" rows="3" placeholder="Mensagem"></textarea>
-            <button id="send" class="send" type="submit" aria-label="Enviar">
+            <textarea id="message" rows="3" placeholder="Message"></textarea>
+            <button id="send" class="send" type="submit" aria-label="Send">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V6M7 11l5-5 5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
           </div>
@@ -201,89 +199,93 @@
       </form>
     </main>
     <aside id="info-panel" class="info-panel" hidden>
-      <div id="info-resizer" class="info-resizer" role="separator" aria-orientation="vertical" aria-label="Redimensionar o painel"></div>
+      <div id="info-resizer" class="info-resizer" role="separator" aria-orientation="vertical" aria-label="Resize panel"></div>
       <div class="info-top">
-        <button id="info-search" class="round-btn" type="button" aria-label="Buscar neste painel" aria-pressed="false">
+        <button id="info-search" class="round-btn" type="button" aria-label="Search this panel" aria-pressed="false">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m16 16 4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
         </button>
-        <button id="info-close" class="round-btn" type="button" aria-label="Fechar">×</button>
+        <button id="info-close" class="round-btn" type="button" aria-label="Close">×</button>
       </div>
       <div id="info-query-wrap" hidden>
-        <input id="info-query" type="search" placeholder="Buscar" autocomplete="off">
+        <input id="info-query" type="search" placeholder="Search" autocomplete="off">
       </div>
-      <div id="info-avatar" class="info-avatar"></div>
+      <button id="info-avatar" class="info-avatar" type="button" aria-label="Edit avatar">
+        <span id="info-avatar-art"></span>
+      </button>
+      <div id="avatar-actions" class="avatar-actions" hidden>
+        <button id="info-icon" type="button">Change icon</button>
+        <span id="avatar-status" role="status"></span>
+      </div>
       <h2 id="info-name"></h2>
       <div id="info-tabs" class="info-tabs" role="tablist">
-        <button type="button" data-info="activity">Activity</button>
-        <button type="button" data-info="library">Library</button>
-        <button type="button" data-info="automations">Automations</button>
+        <button type="button" data-info="context">Context</button>
         <button type="button" data-info="memory">Memory</button>
-        <button type="button" data-info="connections">Connections</button>
-        <button type="button" data-info="settings">Settings</button>
+        <button type="button" data-info="models">Models</button>
+        <button type="button" data-info="cron">Cron Jobs</button>
+        <button type="button" data-info="mcp">MCP</button>
+        <button type="button" data-info="skills">Skills</button>
       </div>
       <div id="info-body" class="info-body"></div>
       <p id="info-error" class="error"></p>
     </aside>
     <aside id="editor-drawer" class="drawer" hidden>
-      <div id="drawer-resizer" class="drawer-resizer" role="separator" aria-orientation="vertical" aria-label="Redimensionar o editor"></div>
+      <div id="drawer-resizer" class="drawer-resizer" role="separator" aria-orientation="vertical" aria-label="Resize editor"></div>
       <div class="brand">
-        <span>Editar agente</span>
-        <button id="close-editor" class="icon-button" type="button" aria-label="Fechar edição">×</button>
+        <span>Edit agent</span>
+        <button id="close-editor" class="icon-button" type="button" aria-label="Close editor">×</button>
       </div>
       <div class="tabs" role="tablist">
-        <button type="button" class="tab is-active" data-tab="geral">Geral</button>
-        <button type="button" class="tab" data-tab="missao">Missão/Contexto</button>
-        <button type="button" class="tab" data-tab="memoria">Memória</button>
-        <button type="button" class="tab" data-tab="conexoes">Conexões</button>
-        <button type="button" class="tab" data-tab="ferramentas">Ferramentas</button>
-        <button type="button" class="tab" data-tab="modelo">Modelo</button>
+        <button type="button" class="tab is-active" data-tab="geral">General</button>
+        <button type="button" class="tab" data-tab="missao">Context</button>
+        <button type="button" class="tab" data-tab="memoria">Memory</button>
+        <button type="button" class="tab" data-tab="conexoes">Connections</button>
+        <button type="button" class="tab" data-tab="ferramentas">Tools</button>
+        <button type="button" class="tab" data-tab="modelo">Model</button>
       </div>
       <form id="editor">
         <div class="pane" data-pane="geral">
           <div id="avatar" class="avatar"></div>
           <button id="regen" type="button" class="ghost">Regenerate avatar</button>
-          <label>Nome <input id="field-name" required></label>
-          <label>Descrição <textarea id="field-desc" rows="2"></textarea></label>
+          <label>Name <input id="field-name" required></label>
+          <label>Description <textarea id="field-desc" rows="2"></textarea></label>
         </div>
         <div class="pane" data-pane="missao" hidden>
-          <label>Missão e contexto <textarea id="field-soul" rows="8"></textarea></label>
-          <p class="hint">Isto é o SOUL.md do perfil. O padrão gravado continua DeepSeek V4 Flash (deepseek-flash).</p>
+          <label>Mission and context <textarea id="field-soul" rows="8"></textarea></label>
         </div>
         <div class="pane" data-pane="memoria" hidden>
-          <label><input id="memory-enabled" type="checkbox"> Memória ligada neste perfil</label>
-          <p class="hint">Grava só a linha memory_enabled do config.yaml.</p>
+          <label><input id="memory-enabled" type="checkbox"> Enable memory for this agent</label>
         </div>
         <div class="pane" data-pane="modelo" hidden>
           <p id="model-pane" class="hint"></p>
         </div>
         <div class="row">
-          <button type="submit">Salvar</button>
-          <button id="archive" type="button" class="ghost">Arquivar</button>
-          <button id="delete-agent" type="button" class="ghost danger">Deletar</button>
+          <button type="submit">Save</button>
+          <button id="archive" type="button" class="ghost">Archive</button>
+          <button id="delete-agent" type="button" class="ghost danger">Delete</button>
         </div>
         <div id="delete-confirm" hidden>
-          <p>Deletar apaga o perfil do agente e o tópico do Telegram. Arquivar só fecha o tópico.</p>
-          <label>Digite o nome do agente <input id="delete-name" autocomplete="off"></label>
-          <button id="delete-go" type="button" class="danger">Deletar agora</button>
+          <p>Delete removes the profile and Telegram topic. Archive only closes the topic.</p>
+          <label>Type the agent name <input id="delete-name" autocomplete="off"></label>
+          <button id="delete-go" type="button" class="danger">Delete now</button>
         </div>
         <p id="form-error" class="error"></p>
       </form>
       <div class="pane" data-pane="conexoes" hidden>
         <div id="settings-body"></div>
         <form id="settings-mcp" class="connection-form">
-          <label>Nome do MCP <input id="settings-mcp-name"></label>
+          <label>MCP name <input id="settings-mcp-name"></label>
           <label>URL <input id="settings-mcp-url" type="url" placeholder="https://"></label>
-          <button type="submit">Adicionar MCP</button>
+          <button type="submit">Add MCP</button>
         </form>
         <form id="settings-skill" class="connection-form">
-          <label>Instalar skill no perfil <input id="settings-skill-name"></label>
-          <button type="submit">Instalar</button>
+          <label>Install skill <input id="settings-skill-name"></label>
+          <button type="submit">Install</button>
         </form>
         <p id="settings-error" class="error"></p>
       </div>
       <div class="pane" data-pane="ferramentas" hidden>
         <div id="tools"></div>
-        <p class="hint">Toolsets nativos do perfil. Desligar um toolset não cria outra lista.</p>
+        <p class="hint">Native toolsets available to this profile.</p>
       </div>
     </aside>
   </div>

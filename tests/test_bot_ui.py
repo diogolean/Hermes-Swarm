@@ -220,14 +220,18 @@ def test_ui_login_model_toggle_and_loopback(tmp_path: Path):
     assert status == 200
     assert "Cadu AI" in page
     assert "Hermes Swarm Bot" not in page
-    assert "Conexões" in page
+    assert "Connections" in page
     assert "DeepSeek V4 Flash" in page
     assert "Gerar BUILD.md" not in page
-    assert "Anexar arquivo" in page
-    assert "visão Gemini" in page
+    assert "Attach file" in page
+    assert "pass through Gemini vision" in page
     assert "Toolsets" in page
-    assert "Memória" in page
-    assert "Cron" in page
+    assert "Memory" in page
+    assert "Cron Jobs" in page
+    assert 'data-info="context"' in page
+    assert 'data-info="models"' in page
+    assert 'data-info="mcp"' in page
+    assert 'data-info="skills"' in page
     assert "solte fotos ou zip aqui" not in page
     assert "send-status" in page
     assert "swarm-build" in page

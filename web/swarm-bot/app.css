@@ -260,9 +260,9 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 .tasks ul { margin: 8px 0 0; padding-left: 18px; color: var(--muted); }
 .drawer-resizer, .info-resizer { position: absolute; top: 0; left: 0; width: 6px; height: 100%; cursor: col-resize; }
 .info-panel {
-  position: relative; min-width: 0; height: 100%; overflow: auto; background: #0c0c0c;
-  border-left: 1px solid #242424; display: flex; flex-direction: column; align-items: stretch;
-  padding: 12px 14px 24px; gap: 10px;
+  position: relative; min-width: 0; height: 100%; overflow: auto; background: #090909;
+  border-left: 1px solid #1d1d1d; display: flex; flex-direction: column; align-items: stretch;
+  padding: 12px 16px 28px; gap: 10px;
 }
 .info-top { display: flex; justify-content: flex-end; gap: 8px; }
 .info-top .round-btn, #info-close { width: 32px; height: 32px; border-radius: 999px; }
@@ -271,15 +271,34 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
   width: 100%; border: 1px solid #2a2a2a; background: #1e1e1e; color: #eee;
   border-radius: 999px; padding: 8px 12px;
 }
-.info-avatar { display: grid; place-items: center; min-height: 88px; }
-.info-avatar img, .info-avatar svg { width: 84px; height: 84px; object-fit: contain; }
-#info-name { text-align: center; font-size: 18px; font-weight: 650; margin: 0; }
-.info-tabs { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
-.info-tabs button {
-  border: 0; background: transparent; color: #9a9a9a; border-radius: 999px;
-  padding: 5px 10px; font-size: 12.5px;
+.info-avatar {
+  display: grid; place-items: center; width: 72px; height: 72px; min-height: 72px;
+  margin: 4px auto 0; padding: 4px; border: 0; border-radius: 22px;
+  background: transparent; transition: background 0.16s ease, transform 0.16s ease;
 }
-.info-tabs button.is-active { background: #2a2a2a; color: #f2f2f2; }
+.info-avatar:hover, .info-avatar[aria-expanded="true"] { background: #151515; transform: scale(1.02); }
+.info-avatar img, .info-avatar svg, .info-avatar .mark-logo, .info-avatar .agent-icon {
+  width: 64px; height: 64px; object-fit: contain;
+}
+.avatar-actions {
+  min-height: 28px; display: flex; align-items: center; justify-content: center; gap: 8px;
+}
+.avatar-actions button {
+  border: 0; border-radius: 999px; padding: 6px 10px; background: #181818;
+  color: #d7d7d7; font-size: 12px;
+}
+.avatar-actions button:hover { background: #232323; color: #fff; }
+#avatar-status { color: #8f8f8f; font-size: 12px; }
+#avatar-status.is-success { color: #8ed3a8; }
+#avatar-status.is-error { color: #ef9a9a; }
+#info-name { text-align: center; font-size: 18px; font-weight: 650; margin: 0; }
+.info-tabs { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin: 2px 0 6px; }
+.info-tabs button {
+  border: 0; background: transparent; color: #858585; border-radius: 999px;
+  padding: 6px 9px; font-size: 12px; transition: background 0.15s ease, color 0.15s ease;
+}
+.info-tabs button:hover { color: #d8d8d8; }
+.info-tabs button.is-active { background: #1c1c1c; color: #f2f2f2; }
 .info-body { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
 .lib-filters { display: flex; align-items: center; gap: 6px; }
 .lib-filters button, .job-actions button, .info-body button.ghost {
@@ -288,19 +307,32 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 .lib-filters button.is-active { background: #f2f2f2; color: #111; }
 .lib-label { color: #8d8d8d; font-size: 13px; margin: 4px 2px; }
 .lib-card, .job-card, .info-card {
-  background: #121212; border: 1px solid #242424; border-radius: 16px; padding: 8px;
+  background: #101010; border: 1px solid #222; border-radius: 16px; padding: 12px;
 }
 .lib-row, .activity-row { display: flex; gap: 8px; align-items: center; padding: 7px 6px; font-size: 13px; }
 .lib-thumb { width: 28px; height: 28px; border-radius: 6px; background: #2a2a2a; flex: none; }
 .lib-thumb.media { background: #3a3428; }
 .lib-row span, .activity-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .show-more { display: block; width: 100%; border: 0; background: transparent; color: #bdbdbd; padding: 8px; text-align: center; }
-.info-body label { display: grid; gap: 4px; color: #bdbdbd; font-size: 12.5px; }
+.info-body h3 { margin: 0 0 8px; color: #e8e8e8; font-size: 13px; font-weight: 600; }
+.info-body label { display: grid; gap: 5px; color: #999; font-size: 12px; }
 .info-body input, .info-body textarea, .info-body select {
-  width: 100%; border: 1px solid #2a2a2a; background: #161616; color: #eee; border-radius: 10px; padding: 8px;
+  width: 100%; border: 1px solid #272727; background: #151515; color: #eee;
+  border-radius: 11px; padding: 9px 10px; outline: none;
 }
+.info-body input:focus, .info-body textarea:focus, .info-body select:focus { border-color: #494949; }
+.info-form { display: grid; gap: 10px; }
+.info-form > button[type="submit"] {
+  justify-self: start; border: 1px solid #2a2a2a; border-radius: 999px;
+  padding: 7px 13px; background: #181818; color: #eee; font-size: 12.5px;
+}
+.info-form > button[type="submit"]:hover { background: #222; border-color: #393939; }
+.info-save-status { min-height: 18px; color: #8ed3a8; font-size: 12px; }
+.check { grid-template-columns: auto 1fr; align-items: center; }
+.check input { width: auto; }
 .job-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.info-danger { border: 1px solid #3a2424; border-radius: 16px; padding: 10px; display: grid; gap: 8px; }
+.info-danger { border: 1px solid #322020; border-radius: 14px; padding: 10px; display: grid; gap: 8px; }
+.info-danger summary { color: #a97979; cursor: pointer; font-size: 12px; }
 .info-danger button { color: #ffb4b4; }
 #agents, .transcript, .connections, .model-menu, .drawer, .info-panel {
   scrollbar-width: thin; scrollbar-color: #333 transparent;

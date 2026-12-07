@@ -95,7 +95,7 @@ function drawAgents(liftId) {
       <button class="agent agent-card ${agent.id === state.current ? "is-active" : ""} ${agent.archived ? "is-archived" : ""}" data-id="${agent.id}" type="button">
         <span class="avatar">${agent.avatar}</span>
         <span class="agent-copy"><strong>${escapeHtml(agent.name)}</strong>${preview ? `<span class="preview">${escapeHtml(preview)}</span>` : ""}</span>
-        ${unread ? '<span class="unread-dot" aria-label="não lida"></span>' : ""}
+        ${unread ? '<span class="unread-dot" aria-label="Unread"></span>' : ""}
       </button>
       <button class="agent-more" type="button" aria-label="Painel de ${escapeHtml(agent.name)}">⋯</button>
     </li>`;
@@ -147,7 +147,7 @@ function fillEditor() {
   $("archive").hidden = state.creating || !agent || agent.id === "general";
   $("delete-agent").hidden = state.creating || !agent || agent.id === "general";
   $("delete-confirm").hidden = true;
-  $("model-pane").textContent = state.creating ? "" : `Modelo deste agente: ${state.model}. A escolha do topo vale só aqui.`;
+  $("model-pane").textContent = state.creating ? "" : `Agent model: ${state.model}. The top selector applies to this conversation.`;
 }
 
 function openEditor(id, confirmDelete) {
@@ -205,7 +205,7 @@ async function drawConnections() {
     </article>`).join("");
   $("connection-list").innerHTML = rows + custom;
   $("google-client-status").textContent = data.google_client || "";
-  $("telegram-secret-status").textContent = data.telegram_secrets === "configured" ? "Guardado. Clique Connect e depois digite só o código." : "";
+  $("telegram-secret-status").textContent = data.telegram_secrets === "configured" ? "Saved. Select Connect, then enter only the code." : "";
   const waiting = (data.connections || []).some((item) => item.status === "needs_login");
   $("telegram-login").hidden = !waiting;
   for (const button of $("connection-list").querySelectorAll("[data-preset]")) {
@@ -229,7 +229,7 @@ async function drawConnections() {
         if (data.desktop && data.authorize_url) {
           state.googleConnection = button.dataset.connect;
           $("google-paste").hidden = false;
-          $("connection-error").textContent = "Cliente OAuth do tipo Computador. O Google abre 127.0.0.1 nesta máquina. Cole o endereço completo da barra. O código não fica guardado na página.";
+          $("connection-error").textContent = "Use a Desktop OAuth client. Paste the complete callback URL from the address bar.";
           window.open(data.authorize_url, "_blank", "noopener");
           return;
         }
@@ -239,10 +239,10 @@ async function drawConnections() {
         }
         if (data.login) {
           $("telegram-login").hidden = false;
-          $("connection-error").textContent = "Envie só o código. A sessão não aparece aqui.";
+          $("connection-error").textContent = "Enter only the code. The session is never displayed here.";
           return;
         }
-        $("connection-error").textContent = data.ready ? "GitHub usa o secret GITHUB_PAT." : data.bearer ? "Este servidor pede um bearer. O valor não entra no catálogo." : "Conexão sem fluxo.";
+        $("connection-error").textContent = data.ready ? "GitHub uses the GITHUB_PAT secret." : data.bearer ? "This server requires a bearer token. Its value is not added to the catalog." : "No connection flow is available.";
       } catch (error) {
         $("connection-error").textContent = error.message;
       }
@@ -475,10 +475,10 @@ function phaseLabel(data) {
   const extra = tail ? ` · ${tail}` : "";
   if (data.phase === "reading") {
     const count = images || files || 1;
-    return `Lendo ${count} ${count === 1 ? "imagem" : "imagens"}…${extra}`;
+    return `Reading ${count} ${count === 1 ? "image" : "images"} with Gemini…${extra}`;
   }
-  const words = { thinking: "Pensando", analyzing: "Analisando", evaluating: "Avaliando", typing: "Escrevendo" };
-  return `${words[data.phase] || "Pensando"}…${extra}`;
+  const words = { thinking: "Thinking", analyzing: "Analyzing", evaluating: "Evaluating", typing: "Typing" };
+  return `${words[data.phase] || "Thinking"}…${extra}`;
 }
 
 function uploadPending(files, onProgress) {
@@ -496,9 +496,9 @@ function uploadPending(files, onProgress) {
       let data = {};
       try { data = JSON.parse(xhr.responseText || "{}"); } catch (error) { data = {}; }
       if (xhr.status >= 200 && xhr.status < 300 && data.id) resolve(data);
-      else reject(new Error(data.error || "os anexos não foram gravados"));
+      else reject(new Error(data.error || "Files could not be uploaded"));
     };
-    xhr.onerror = () => reject(new Error("os anexos não foram gravados"));
+    xhr.onerror = () => reject(new Error("Files could not be uploaded"));
     xhr.send(body);
   });
 }
@@ -532,7 +532,7 @@ $("composer").addEventListener("submit", async (event) => {
   growMessage();
   drawTranscript();
   $("send").disabled = true;
-  setStatus(files.length ? `Enviando ${files.length} ${files.length === 1 ? "arquivo" : "arquivos"}…` : "Pensando…");
+  setStatus(files.length ? `Uploading ${files.length} ${files.length === 1 ? "file" : "files"}…` : "Thinking…");
   const progress = (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}`).replace(/-/g, "").slice(0, 32);
   const stop = { done: false };
   const watch = (async () => {
@@ -553,7 +553,7 @@ $("composer").addEventListener("submit", async (event) => {
       const uploaded = await uploadPending(files, (ratio) => drawPending(ratio));
       staged = uploaded.id;
       const images = Number(uploaded.images) || 0;
-      setStatus(images ? `Lendo ${images} ${images === 1 ? "imagem" : "imagens"}…` : "Lendo os arquivos…");
+      setStatus(images ? `Reading ${images} ${images === 1 ? "image" : "images"} with Gemini…` : "Reading files…");
     }
     const data = await api("/api/chat", {
       method: "POST",
@@ -575,7 +575,7 @@ $("composer").addEventListener("submit", async (event) => {
     $("message").value = text;
     growMessage();
     drawPending();
-    setStatus(error.message || "não enviou", true);
+    setStatus(error.message || "Message was not sent", true);
   } finally {
     stop.done = true;
     await watch;
@@ -633,7 +633,7 @@ $("provider-key").addEventListener("submit", async (event) => {
   try {
     const data = await api("/api/connections/provider-key", { method: "POST", body: JSON.stringify({ provider, key }) });
     $("provider-status").dataset.saved = "1";
-    $("provider-status").textContent = data.status || "chave guardada";
+    $("provider-status").textContent = data.status || "Key saved";
     $("connection-error").textContent = "";
     await loadCatalog();
   } catch (error) {
@@ -709,16 +709,16 @@ $("regen").addEventListener("click", async () => {
   fillEditor();
 });
 function renderConfig(data) {
-  const skills = (data.skills || []).map((item) => `<li>${escapeHtml(item.name)} <button type="button" data-skill="${escapeHtml(item.name)}" data-enabled="${item.enabled ? "0" : "1"}">${item.enabled ? "desativar" : "ativar"}</button></li>`).join("") || "<li>nenhuma skill neste perfil</li>";
-  const mcp = (data.mcp || []).map((item) => `<li>${escapeHtml(item.name)} ${escapeHtml(item.url)} <button type="button" data-mcp="${escapeHtml(item.name)}">remover</button></li>`).join("") || "<li>nenhum MCP no mcp.json</li>";
-  const enabled = ((data.toolsets && data.toolsets.enabled) || []).map((name) => `<li>${escapeHtml(name)} <button type="button" data-tool="${escapeHtml(name)}" data-enabled="0">desligar</button></li>`).join("");
-  const disabled = ((data.toolsets && data.toolsets.disabled) || []).map((name) => `<li>${escapeHtml(name)} <button type="button" data-tool="${escapeHtml(name)}" data-enabled="1">ligar</button></li>`).join("");
+  const skills = (data.skills || []).map((item) => `<li>${escapeHtml(item.name)} <button type="button" data-skill="${escapeHtml(item.name)}" data-enabled="${item.enabled ? "0" : "1"}">${item.enabled ? "Disable" : "Enable"}</button></li>`).join("") || "<li>No skills installed</li>";
+  const mcp = (data.mcp || []).map((item) => `<li>${escapeHtml(item.name)} ${escapeHtml(item.url)} <button type="button" data-mcp="${escapeHtml(item.name)}">Remove</button></li>`).join("") || "<li>No MCP servers</li>";
+  const enabled = ((data.toolsets && data.toolsets.enabled) || []).map((name) => `<li>${escapeHtml(name)} <button type="button" data-tool="${escapeHtml(name)}" data-enabled="0">Disable</button></li>`).join("");
+  const disabled = ((data.toolsets && data.toolsets.disabled) || []).map((name) => `<li>${escapeHtml(name)} <button type="button" data-tool="${escapeHtml(name)}" data-enabled="1">Enable</button></li>`).join("");
   $("cfg-agent").textContent = data.agent || state.current;
   $("cfg-skills").innerHTML = skills;
   $("cfg-mcp").innerHTML = mcp;
-  $("cfg-tools").innerHTML = enabled + disabled || "<li>nenhum toolset neste perfil</li>";
+  $("cfg-tools").innerHTML = enabled + disabled || "<li>No toolsets available</li>";
   $("cfg-memory").checked = Boolean(data.memory_enabled);
-  $("cfg-cron").textContent = data.cron === "ligado" ? "Cron ligado neste perfil." : "Cron desligado neste perfil.";
+  $("cfg-cron").textContent = data.cron === "ligado" ? "Cron is enabled." : "Cron is disabled.";
   $("cfg-cron").dataset.enabled = data.cron === "ligado" ? "1" : "0";
 }
 
@@ -729,8 +729,8 @@ async function openSettings() {
   $("connections").hidden = true;
   $("settings").hidden = false;
   $("editor-drawer").hidden = true;
-  $("agent-name").textContent = "Configurações";
-  $("agent-desc").textContent = "Skills, MCP, modelos, toolsets, memória, cron e aprovações";
+  $("agent-name").textContent = "Settings";
+  $("agent-desc").textContent = "Skills, MCP, models, toolsets, memory, cron, and approvals";
   $("sidebar").classList.remove("is-open");
   try {
     const [native, models, tasks] = await Promise.all([
@@ -740,7 +740,7 @@ async function openSettings() {
     ]);
     renderConfig(native);
     const providers = models.providers || [];
-    $("cfg-models").innerHTML = providers.map((item) => `<li>${escapeHtml(item.label || item.id)}: ${escapeHtml(item.status || (item.connected ? "ligado" : "não conectado"))}</li>`).join("") || "<li>nenhum provedor</li>";
+    $("cfg-models").innerHTML = providers.map((item) => `<li>${escapeHtml(item.label || item.id)}: ${escapeHtml(item.status || (item.connected ? "Connected" : "Not connected"))}</li>`).join("") || "<li>No providers</li>";
     const pending = [...(tasks.approvals || []), ...(tasks.tasks || [])];
     $("tasks").innerHTML = pending.length
       ? pending.map((item) => `<li>${escapeHtml(item.title || item.name || "task")}</li>`).join("")
@@ -752,14 +752,14 @@ async function openSettings() {
 }
 
 function drawSettings(data) {
-  const skills = (data.skills || []).map((item) => `<li>${escapeHtml(item.name)} <button type="button" data-skill="${escapeHtml(item.name)}" data-enabled="${item.enabled ? "0" : "1"}">${item.enabled ? "desativar" : "ativar"}</button></li>`).join("") || "<li>nenhuma skill neste perfil</li>";
-  const mcp = (data.mcp || []).map((item) => `<li>${escapeHtml(item.name)} ${escapeHtml(item.url)} <button type="button" data-mcp="${escapeHtml(item.name)}">remover</button></li>`).join("") || "<li>nenhum MCP no mcp.json</li>";
-  const enabled = (data.toolsets && data.toolsets.enabled || []).map((name) => `<li>${escapeHtml(name)} <button type="button" data-tool="${escapeHtml(name)}" data-enabled="0">desligar</button></li>`).join("");
-  const disabled = (data.toolsets && data.toolsets.disabled || []).map((name) => `<li>${escapeHtml(name)} <button type="button" data-tool="${escapeHtml(name)}" data-enabled="1">ligar</button></li>`).join("");
+  const skills = (data.skills || []).map((item) => `<li>${escapeHtml(item.name)} <button type="button" data-skill="${escapeHtml(item.name)}" data-enabled="${item.enabled ? "0" : "1"}">${item.enabled ? "Disable" : "Enable"}</button></li>`).join("") || "<li>No skills installed</li>";
+  const mcp = (data.mcp || []).map((item) => `<li>${escapeHtml(item.name)} ${escapeHtml(item.url)} <button type="button" data-mcp="${escapeHtml(item.name)}">Remove</button></li>`).join("") || "<li>No MCP servers</li>";
+  const enabled = (data.toolsets && data.toolsets.enabled || []).map((name) => `<li>${escapeHtml(name)} <button type="button" data-tool="${escapeHtml(name)}" data-enabled="0">Disable</button></li>`).join("");
+  const disabled = (data.toolsets && data.toolsets.disabled || []).map((name) => `<li>${escapeHtml(name)} <button type="button" data-tool="${escapeHtml(name)}" data-enabled="1">Enable</button></li>`).join("");
   $("settings-body").innerHTML = `
     <section class="connection"><h3>Skills</h3><ul>${skills}</ul></section>
     <section class="connection"><h3>MCP</h3><ul>${mcp}</ul><p class="hint">Cron: ${escapeHtml(data.cron || "")}.</p></section>`;
-  $("tools").innerHTML = `<ul>${enabled}${disabled}</ul>` || "<p>nenhum toolset neste perfil</p>";
+  $("tools").innerHTML = `<ul>${enabled}${disabled}</ul>` || "<p>No toolsets available</p>";
   $("memory-enabled").checked = Boolean(data.memory_enabled);
 }
 
@@ -893,7 +893,7 @@ $("open-connections").addEventListener("click", async () => {
   $("composer").hidden = true;
   $("settings").hidden = true;
   $("connections").hidden = false;
-  $("agent-name").textContent = "Conexões";
+  $("agent-name").textContent = "Connections";
   $("agent-desc").textContent = "MCP, presets, and REST tokens";
   try {
     await drawConnections();
@@ -945,7 +945,7 @@ $("google-paste").addEventListener("submit", async (event) => {
   try {
     await api(`/api/connections/${state.googleConnection}/google`, { method: "POST", body: JSON.stringify({ redirect }) });
     $("google-redirect").value = "";
-    $("connection-error").textContent = "Google ligado. O código não foi mostrado.";
+    $("connection-error").textContent = "Google connected. The code was not displayed.";
     await drawConnections();
   } catch (error) {
     $("connection-error").textContent = error.message;
@@ -962,7 +962,7 @@ $("telegram-login").addEventListener("submit", async (event) => {
     });
     $("telegram-code").value = "";
     $("telegram-password").value = "";
-    $("connection-error").textContent = "Login guardado. A sessão não foi mostrada.";
+    $("connection-error").textContent = "Login saved. The session was not displayed.";
     await drawConnections();
   } catch (error) {
     $("connection-error").textContent = error.message;
@@ -1094,21 +1094,38 @@ $("agent-icon").addEventListener("change", async () => {
   if (!file || !agent) return;
   const body = new FormData();
   body.append("file", file);
+  const status = $("avatar-status");
+  const action = $("info-icon");
+  if (status) {
+    status.textContent = "Uploading…";
+    status.className = "";
+  }
+  if (action) action.disabled = true;
   try {
     const response = await fetch(`/api/agents/${encodeURIComponent(agent)}/avatar-file`, { method: "POST", body, credentials: "same-origin" });
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error || "não deu para guardar o ícone");
+    if (!response.ok) throw new Error(data.error || "Could not save icon");
     const known = state.agents.find((item) => item.id === agent);
     if (known) known.avatar = data.avatar;
     drawAgents();
-    if (!$("info-panel").hidden) renderInfo();
+    if ($("info-avatar-art")) $("info-avatar-art").innerHTML = data.avatar;
+    if (status) {
+      status.textContent = "Saved";
+      status.className = "is-success";
+    }
   } catch (error) {
-    $("agent-desc").textContent = error.message;
+    if (status) {
+      status.textContent = error.message;
+      status.className = "is-error";
+    }
+  } finally {
+    if (action) action.disabled = false;
   }
 });
 
 const infoKey = "cadu-info";
-const infoState = { tab: "activity", filter: "all", query: "", shown: 1, data: null };
+const INFO_TABS = new Set(["context", "memory", "models", "cron", "mcp", "skills"]);
+const infoState = { tab: "context", filter: "all", query: "", shown: 1, data: null, avatarAgent: "" };
 
 function saveInfo() {
   const saved = readBox(infoKey);
@@ -1122,7 +1139,7 @@ function applyInfo() {
   const saved = readBox(infoKey);
   const width = Math.min(520, Math.max(280, Number(saved.width) || 340));
   document.documentElement.style.setProperty("--info-width", `${width}px`);
-  infoState.tab = saved.tab || "activity";
+  infoState.tab = INFO_TABS.has(saved.tab) ? saved.tab : "context";
   const open = Boolean(saved.open);
   $("app").classList.toggle("has-info", open);
   $("info-panel").hidden = !open;
@@ -1139,24 +1156,42 @@ function renderInfo() {
   const data = infoState.data;
   const agent = currentAgent();
   if (!data || !agent) return;
-  $("info-avatar").innerHTML = agent.avatar || "";
+  if (infoState.avatarAgent !== agent.id) {
+    infoState.avatarAgent = agent.id;
+    $("avatar-actions").hidden = true;
+    $("info-avatar").setAttribute("aria-expanded", "false");
+    $("avatar-status").textContent = "";
+    $("avatar-status").className = "";
+  }
+  $("info-avatar-art").innerHTML = agent.avatar || "";
   $("info-name").textContent = data.name || agent.name;
   for (const tab of $("info-tabs").querySelectorAll("button")) {
     tab.classList.toggle("is-active", tab.dataset.info === infoState.tab);
   }
   const body = $("info-body");
-  if (infoState.tab === "activity") body.innerHTML = activityHtml(data);
-  else if (infoState.tab === "library") body.innerHTML = libraryHtml(data);
-  else if (infoState.tab === "automations") body.innerHTML = jobsHtml(data);
-  else if (infoState.tab === "memory") body.innerHTML = memoryHtml(data);
-  else if (infoState.tab === "connections") body.innerHTML = connectionsHtml(data);
-  else body.innerHTML = settingsHtml(agent);
+  if (infoState.tab === "memory") body.innerHTML = memoryHtml(data);
+  else if (infoState.tab === "models") body.innerHTML = modelsHtml(agent, data);
+  else if (infoState.tab === "cron") body.innerHTML = jobsHtml(data);
+  else if (infoState.tab === "mcp") body.innerHTML = mcpHtml(data);
+  else if (infoState.tab === "skills") body.innerHTML = skillsHtml(data);
+  else body.innerHTML = contextHtml(data, agent);
 }
 
-function activityHtml(data) {
-  const rows = (data.activity || []).filter((item) => matchesQuery(`${item.role} ${item.text}`)).slice().reverse();
-  if (!rows.length) return `<p class="hint">Sem mensagens ainda.</p>`;
-  return `<div class="lib-card">${rows.map((item) => `<div class="activity-row"><strong>${escapeHtml(item.role)}</strong><span>${escapeHtml(item.text)}</span></div>`).join("")}</div>`;
+function contextHtml(data, agent) {
+  const danger = agent.id === "general" ? "" : `
+    <details class="info-danger">
+      <summary>Danger zone</summary>
+      <button type="button" id="info-archive">Archive agent</button>
+      <label>Type ${escapeHtml(agent.name)} to delete<input id="info-delete-name" autocomplete="off"></label>
+      <button type="button" id="info-delete">Delete agent</button>
+    </details>`;
+  return `<form id="context-form" class="info-card info-form">
+    <label>Display name<input name="name" value="${escapeHtml(agent.name)}"></label>
+    <label>Description<textarea name="description" rows="2">${escapeHtml(data.description || "")}</textarea></label>
+    <label>Agent context<textarea name="instructions" rows="10">${escapeHtml(data.instructions || "")}</textarea></label>
+    <button type="submit">Save changes</button>
+    <span class="info-save-status" role="status"></span>
+  </form>${danger}`;
 }
 
 function libraryHtml(data) {
@@ -1180,76 +1215,91 @@ function libraryHtml(data) {
     const more = rows.length > visible.length ? `<button type="button" class="show-more" data-more="1">Show more</button>` : "";
     return `<p class="lib-label">${label}</p><div class="lib-card">${visible.map((item) => `<div class="lib-row"><i class="lib-thumb ${item.kind}"></i><span>${escapeHtml(item.name)}</span></div>`).join("")}${more}</div>`;
   }).join("");
-  return `<div class="lib-filters">${filters}</div>${cards || `<p class="hint">Nenhum arquivo neste perfil.</p>`}`;
+  return `<div class="lib-filters">${filters}</div>${cards || `<p class="hint">No files for this agent.</p>`}`;
 }
 
 function jobsHtml(data) {
   const jobs = (data.jobs || []).filter((job) => matchesQuery(`${job.name} ${job.prompt} ${job.schedule}`));
   const cards = jobs.map((job) => `
     <form class="job-card" data-job="${escapeHtml(job.id)}">
-      <label>Nome<input name="name" value="${escapeHtml(job.name)}"></label>
-      <label>Agenda<input name="schedule" value="${escapeHtml(job.schedule)}" placeholder="0 9 * * *"></label>
+      <label>Name<input name="name" value="${escapeHtml(job.name)}"></label>
+      <label>Schedule<input name="schedule" value="${escapeHtml(job.schedule)}" placeholder="0 9 * * *"></label>
       <label>Prompt<textarea name="prompt" rows="3">${escapeHtml(job.prompt)}</textarea></label>
-      <p class="hint">${job.enabled ? "ligada" : "pausada"}${job.last_status ? ` · ${escapeHtml(job.last_status)}` : ""}</p>
+      <p class="hint">${job.enabled ? "Active" : "Paused"}${job.last_status ? ` · ${escapeHtml(job.last_status)}` : ""}</p>
       <div class="job-actions">
-        <button type="submit">Salvar</button>
-        <button type="button" data-cron="pause">Pausar</button>
-        <button type="button" data-cron="resume">Retomar</button>
-        <button type="button" data-cron="run">Rodar agora</button>
-        <button type="button" data-cron="delete">Apagar</button>
+        <button type="submit">Save</button>
+        <button type="button" data-cron="pause">Pause</button>
+        <button type="button" data-cron="resume">Resume</button>
+        <button type="button" data-cron="run">Run now</button>
+        <button type="button" data-cron="delete">Delete</button>
       </div>
-      <label data-confirm hidden>Digite o nome para apagar<input name="confirm" autocomplete="off"></label>
+      <label data-confirm hidden>Type the job name to delete<input name="confirm" autocomplete="off"></label>
     </form>`).join("");
-  return `${cards || `<p class="hint">Nenhuma rotina neste perfil.</p>`}
-    <form id="job-create" class="info-card">
-      <label>Nova rotina<input name="name" placeholder="Nome"></label>
-      <label>Cron<input name="schedule" placeholder="0 9 * * *"></label>
+  return `${cards || `<p class="hint">No cron jobs yet.</p>`}
+    <form id="job-create" class="info-card info-form">
+      <h3>New cron job</h3>
+      <label>Name<input name="name" placeholder="Name"></label>
+      <label>Schedule<input name="schedule" placeholder="0 9 * * *"></label>
       <label>Prompt<textarea name="prompt" rows="3"></textarea></label>
-      <button type="submit">Criar</button>
+      <button type="submit">Create job</button>
     </form>`;
 }
 
 function memoryHtml(data) {
-  return `<form id="memory-form" class="info-card">
-    <label>Missão e contexto<textarea name="instructions" rows="8">${escapeHtml(data.instructions || "")}</textarea></label>
-    <label>Memória<textarea name="memory" rows="8">${escapeHtml(data.memory || "")}</textarea></label>
-    <label class="check"><input name="enabled" type="checkbox" ${data.memory_enabled ? "checked" : ""}> Memória ligada neste perfil</label>
-    <button type="submit">Salvar</button>
+  return `<form id="memory-form" class="info-card info-form">
+    <label>Memory<textarea name="memory" rows="12">${escapeHtml(data.memory || "")}</textarea></label>
+    <label class="check"><input name="enabled" type="checkbox" ${data.memory_enabled ? "checked" : ""}> Enable memory for this agent</label>
+    <button type="submit">Save memory</button>
+    <span class="info-save-status" role="status"></span>
   </form>`;
 }
 
-function connectionsHtml(data) {
+function mcpHtml(data) {
   const mcp = (data.mcp || []).filter((item) => matchesQuery(item.name)).map((item) => `
     <label class="lib-row"><input type="checkbox" data-mcp="${escapeHtml(item.name)}" checked> <span>${escapeHtml(item.name)}</span></label>`).join("");
+  return `<section class="info-card"><h3>Connected MCP servers</h3>${mcp || `<p class="hint">No MCP servers connected.</p>`}</section>
+    <form id="mcp-form" class="info-card info-form">
+      <h3>Add MCP server</h3>
+      <label>Name<input name="name" required></label>
+      <label>URL<input name="url" type="url" placeholder="https://" required></label>
+      <button type="submit">Add server</button>
+      <span class="info-save-status" role="status"></span>
+    </form>`;
+}
+
+function skillsHtml(data) {
+  const skills = (data.skills || []).filter((item) => matchesQuery(item.name)).map((item) => `
+    <label class="lib-row"><input type="checkbox" data-skill="${escapeHtml(item.name)}" ${item.enabled ? "checked" : ""}> <span>${escapeHtml(item.name)}</span></label>`).join("");
   const enabled = new Set((data.toolsets && data.toolsets.enabled) || []);
   const disabled = (data.toolsets && data.toolsets.disabled) || [];
   const names = [...enabled, ...disabled].filter((name) => matchesQuery(name));
   const tools = names.map((name) => `
     <label class="lib-row"><input type="checkbox" data-tool="${escapeHtml(name)}" ${enabled.has(name) ? "checked" : ""}> <span>${escapeHtml(name)}</span></label>`).join("");
-  return `<section class="info-card"><h3>MCP</h3>${mcp || `<p class="hint">Nenhum MCP neste perfil.</p>`}</section>
-    <section class="info-card"><h3>Toolsets</h3>${tools || `<p class="hint">Nenhum toolset listado.</p>`}</section>`;
+  return `<section class="info-card"><h3>Skills</h3>${skills || `<p class="hint">No skills installed.</p>`}</section>
+    <form id="skill-form" class="info-card info-form">
+      <h3>Install skill</h3>
+      <label>Name<input name="name" required></label>
+      <button type="submit">Install</button>
+      <span class="info-save-status" role="status"></span>
+    </form>
+    <section class="info-card"><h3>Tool access</h3>${tools || `<p class="hint">No toolsets available.</p>`}</section>`;
 }
 
-function settingsHtml(agent) {
+function modelsHtml(agent, data) {
   const options = Object.entries(KNOWN_MODELS).map(([id, label]) => `<option value="${id}" ${id === state.model ? "selected" : ""}>${escapeHtml(label)}</option>`).join("");
-  const danger = agent.id === "general" ? "" : `
-    <div class="info-danger">
-      <button type="button" id="info-archive">Arquivar</button>
-      <label>Digite ${escapeHtml(agent.name)} para deletar<input id="info-delete-name" autocomplete="off"></label>
-      <button type="button" id="info-delete">Deletar</button>
-    </div>`;
+  const config = data.study_config || {};
+  const selected = (value, fallback) => (value || fallback);
   const study = agent.id === "ui-reverse" ? `
-    <label>Telas<select name="vision_model"><option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite</option><option value="gemini-3.8-flash">Gemini 3.8 Flash</option></select></label>
-    <label>Fluxo<select name="review_model"><option value="gemini-3.8-flash" selected>Gemini 3.8 Flash</option><option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite</option></select></label>
-    <label>Texto<select name="reason_model"><option value="deepseek-v4-pro" selected>DeepSeek V4 Pro</option><option value="deepseek-flash">DeepSeek V4 Flash</option></select></label>
-    <label>Esforço<select name="reasoning_effort"><option value="low">low</option><option value="high" selected>high</option><option value="max">max</option></select></label>` : "";
-  return `<form id="info-settings" class="info-card">
-    <label>Nome<input name="name" value="${escapeHtml(agent.name)}"></label>
-    <label>Modelo desta conversa<select name="model">${options}</select></label>
+    <label>Screen analysis<select name="vision_model"><option value="gemini-3.5-flash-lite" ${selected(config.vision_model, "gemini-3.5-flash-lite") === "gemini-3.5-flash-lite" ? "selected" : ""}>Gemini 3.5 Flash-Lite</option><option value="gemini-3.8-flash" ${config.vision_model === "gemini-3.8-flash" ? "selected" : ""}>Gemini 3.8 Flash</option></select></label>
+    <label>Flow review<select name="review_model"><option value="gemini-3.8-flash" ${selected(config.review_model, "gemini-3.8-flash") === "gemini-3.8-flash" ? "selected" : ""}>Gemini 3.8 Flash</option><option value="gemini-3.5-flash-lite" ${config.review_model === "gemini-3.5-flash-lite" ? "selected" : ""}>Gemini 3.5 Flash-Lite</option></select></label>
+    <label>BUILD.md writer<select name="reason_model"><option value="deepseek-v4-pro" ${selected(config.reason_model, "deepseek-v4-pro") === "deepseek-v4-pro" ? "selected" : ""}>DeepSeek V4 Pro</option><option value="deepseek-flash" ${config.reason_model === "deepseek-flash" ? "selected" : ""}>DeepSeek V4 Flash</option></select></label>
+    <label>Reasoning effort<select name="reasoning_effort"><option value="low" ${config.reasoning_effort === "low" ? "selected" : ""}>Low</option><option value="high" ${selected(config.reasoning_effort, "high") === "high" ? "selected" : ""}>High</option><option value="max" ${config.reasoning_effort === "max" ? "selected" : ""}>Max</option></select></label>` : "";
+  return `<form id="models-form" class="info-card info-form">
+    <label>Conversation model<select name="model">${options}</select></label>
     ${study}
-    <button type="button" id="info-icon">Enviar ícone</button>
-    <button type="submit">Salvar</button>
-  </form>${danger}`;
+    <button type="submit">Save models</button>
+    <span class="info-save-status" role="status"></span>
+  </form>`;
 }
 
 async function loadInfo() {
@@ -1295,6 +1345,16 @@ $("info-toggle").addEventListener("click", () => {
   else closeInfo();
 });
 $("info-close").addEventListener("click", closeInfo);
+$("info-avatar").addEventListener("click", () => {
+  const actions = $("avatar-actions");
+  actions.hidden = !actions.hidden;
+  $("info-avatar").setAttribute("aria-expanded", actions.hidden ? "false" : "true");
+  if (!actions.hidden) $("info-icon").focus();
+});
+$("info-icon").addEventListener("click", () => {
+  $("agent-icon").dataset.agent = state.current;
+  $("agent-icon").click();
+});
 $("info-search").addEventListener("click", () => {
   const wrap = $("info-query-wrap");
   wrap.hidden = !wrap.hidden;
@@ -1347,10 +1407,6 @@ $("info-body").addEventListener("click", async (event) => {
     }
     return;
   }
-  if (event.target.id === "info-icon") {
-    $("agent-icon").dataset.agent = state.current;
-    $("agent-icon").click();
-  }
   if (event.target.id === "info-archive") {
     await archiveAgent(state.current);
     closeInfo();
@@ -1359,7 +1415,7 @@ $("info-body").addEventListener("click", async (event) => {
     const agent = currentAgent();
     const typed = $("info-delete-name").value.trim();
     if (!agent || typed !== agent.name) {
-      $("info-error").textContent = "digite o nome do agente para deletar";
+      $("info-error").textContent = "Type the agent name to delete";
       return;
     }
     await api(`/api/agents/${agent.id}/delete`, { method: "POST", body: JSON.stringify({ confirm: typed }) });
@@ -1381,6 +1437,11 @@ $("info-body").addEventListener("change", async (event) => {
   const tool = event.target.dataset.tool;
   if (tool) {
     await api("/api/settings", { method: "POST", body: JSON.stringify({ agent: state.current, kind: "toolset", name: tool, enabled: event.target.checked }) });
+    await loadInfo();
+  }
+  const skill = event.target.dataset.skill;
+  if (skill) {
+    await api("/api/settings", { method: "POST", body: JSON.stringify({ agent: state.current, kind: "skill", name: skill, enabled: event.target.checked }) });
     await loadInfo();
   }
   } catch (error) {
@@ -1407,28 +1468,55 @@ $("info-body").addEventListener("submit", async (event) => {
       await panelAction({ kind: "cron-create", name: form.name.value, schedule: form.schedule.value, prompt: form.prompt.value });
       return;
     }
-    if (form.id === "memory-form") {
-      const agent = currentAgent();
-      const data = await api(`/api/agents/${agent.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ name: agent.name, description: agent.description, instructions: form.instructions.value }),
+    if (form.id === "mcp-form") {
+      await api("/api/settings", {
+        method: "POST",
+        body: JSON.stringify({ agent: state.current, kind: "mcp-add", name: form.name.value.trim(), url: form.url.value.trim() }),
       });
-      const index = state.agents.findIndex((item) => item.id === agent.id);
-      if (index >= 0) state.agents[index] = data.agent;
-      await api("/api/settings", { method: "POST", body: JSON.stringify({ agent: agent.id, kind: "memory", enabled: form.enabled.checked }) });
-      await panelAction({ kind: "memory", text: form.memory.value });
+      await loadInfo();
+      const status = $("info-body").querySelector(".info-save-status");
+      if (status) status.textContent = "Connected";
       return;
     }
-    if (form.id === "info-settings") {
+    if (form.id === "skill-form") {
+      await api("/api/settings", {
+        method: "POST",
+        body: JSON.stringify({ agent: state.current, kind: "skill", name: form.name.value.trim(), enabled: true }),
+      });
+      await loadInfo();
+      const status = $("info-body").querySelector(".info-save-status");
+      if (status) status.textContent = "Installed";
+      return;
+    }
+    if (form.id === "memory-form") {
+      const agent = currentAgent();
+      await api("/api/settings", { method: "POST", body: JSON.stringify({ agent: agent.id, kind: "memory", enabled: form.enabled.checked }) });
+      await panelAction({ kind: "memory", text: form.memory.value });
+      const status = $("info-body").querySelector(".info-save-status");
+      if (status) status.textContent = "Saved";
+      return;
+    }
+    if (form.id === "context-form") {
       const agent = currentAgent();
       const data = await api(`/api/agents/${agent.id}`, {
         method: "PATCH",
-        body: JSON.stringify({ name: form.name.value.trim(), description: agent.description, instructions: agent.instructions }),
+        body: JSON.stringify({
+          name: form.name.value.trim(),
+          description: form.description.value.trim(),
+          instructions: form.instructions.value,
+        }),
       });
       const index = state.agents.findIndex((item) => item.id === agent.id);
       if (index >= 0) state.agents[index] = data.agent;
       $("agent-name").textContent = data.agent.name;
       drawAgents();
+      await loadInfo();
+      const status = $("info-body").querySelector(".info-save-status");
+      if (status) status.textContent = "Saved";
+      return;
+    }
+    if (form.id === "models-form") {
+      const agent = currentAgent();
       const model = form.model.value;
       if (model && model !== state.model) await setModel(model, providerOf(model));
       if (agent.id === "ui-reverse" && form.vision_model) {
@@ -1443,6 +1531,8 @@ $("info-body").addEventListener("submit", async (event) => {
         });
       }
       await loadInfo();
+      const status = $("info-body").querySelector(".info-save-status");
+      if (status) status.textContent = "Saved";
     }
   } catch (error) {
     $("info-error").textContent = error.message;

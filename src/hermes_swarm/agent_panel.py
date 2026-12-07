@@ -56,6 +56,7 @@ def panel_view(home: Path, agent: Agent) -> dict:
         "instructions": agent.instructions,
         "memory_enabled": bool(settings.get("memory_enabled")),
         "memory": _read_memory(home, agent.id),
+        "skills": settings.get("skills") or [],
         "mcp": [_public_mcp(item) for item in settings.get("mcp") or []],
         "toolsets": settings.get("toolsets") or {"enabled": [], "disabled": []},
         "activity": [{"role": item["role"], "text": item["text"][:280]} for item in messages[-12:]],
