@@ -175,6 +175,8 @@ def test_ui_login_model_toggle_and_loopback(tmp_path: Path):
     assert "Gerar BUILD.md" in page
     assert "Anexar arquivo" in page
     assert "visão Gemini" in page
+    assert "solte fotos ou zip aqui" in page
+    assert "Gemini 3.8 Flash" in page
     assert "swarm-build" in page
     assert "app.js?v=" in page
     assert "use-flash" not in page

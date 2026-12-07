@@ -1,11 +1,13 @@
 const tools = ["web", "memory", "todo", "clarify", "file", "terminal", "vision"];
 const state = { agents: [], current: "general", model: "deepseek-flash", creating: false, transcript: [], catalog: { models: [], favorites: [] } };
+let studyFiles = [];
 const KNOWN_MODELS = {
   "deepseek-flash": "DeepSeek V4 Flash",
   "deepseek-v4-pro": "DeepSeek V4 Pro",
   "gemini-2.5-flash": "Gemini 2.5 Flash",
   "gemini-2.5-flash-lite": "Gemini 2.5 Flash-Lite",
   "gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite",
+  "gemini-3.8-flash": "Gemini 3.8 Flash",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -204,10 +206,6 @@ function providerOf(model) {
   return row ? row.provider : "";
 }
 
-function studyWriter() {
-  return state.model === "deepseek-v4-pro" || state.model === "deepseek-flash" ? state.model : "deepseek-flash";
-}
-
 function showModel(model) {
   state.model = model;
   $("model-line").textContent = `Modelo: ${labelOf(model)} (${model}). /flash = DeepSeek V4 Flash, /v4 = DeepSeek V4 Pro, /modelo <id>.`;
@@ -285,6 +283,7 @@ async function selectAgent(id) {
   fillEditor();
   await loadTranscript();
   drawTranscript();
+  if (id === "ui-reverse") await loadStudyConfig();
   const data = await api(`/api/model?session=${encodeURIComponent(sessionKey())}`);
   showModel(data.model);
   document.body.dataset.agent = id;
@@ -407,14 +406,66 @@ $("composer").addEventListener("submit", async (event) => {
   drawTranscript();
 });
 
+function studyOptions() {
+  return {
+    vision_model: $("ui-vision").value,
+    review_model: $("ui-review").value,
+    reason_model: $("ui-writer").value,
+    reasoning_effort: $("ui-effort").value,
+  };
+}
+
+function applyStudyConfig(config) {
+  const fields = [
+    ["ui-vision", "vision_model"],
+    ["ui-review", "review_model"],
+    ["ui-writer", "reason_model"],
+    ["ui-effort", "reasoning_effort"],
+  ];
+  for (const [id, key] of fields) {
+    const select = $(id);
+    if (!select || !config[key]) continue;
+    if ([...select.options].some((option) => option.value === config[key])) select.value = config[key];
+  }
+}
+
+async function loadStudyConfig() {
+  try {
+    const data = await api("/api/ui-reverse");
+    applyStudyConfig(data.config || {});
+  } catch (_error) {
+    return;
+  }
+}
+
+async function saveStudyConfig() {
+  try {
+    await api("/api/ui-reverse/config", { method: "POST", body: JSON.stringify(studyOptions()) });
+  } catch (_error) {
+    return;
+  }
+}
+
+function addStudyFiles(list) {
+  const accepted = [];
+  for (const file of list) {
+    if (/\.(zip|png|jpe?g|webp)$/i.test(file.name)) accepted.push(file);
+  }
+  studyFiles = studyFiles.concat(accepted);
+  $("ui-files").textContent = studyFiles.length ? studyFiles.map((file) => file.name).join(", ") : "";
+}
+
 async function startStudy(files) {
   if (!files.length) return;
   const body = new FormData();
   for (const file of files) body.append("file", file, file.name);
-  const writer = studyWriter();
-  $("ui-reverse-status").textContent = `A ler as telas. O texto é ${labelOf(writer)}. A visão é Gemini 3.5 Flash-Lite.`;
+  const options = studyOptions();
+  await saveStudyConfig();
+  $("ui-reverse-status").textContent = `A ler ${files.length} imagem(ns). Descrição: ${labelOf(options.vision_model)}. Revisão: ${labelOf(options.review_model)}. Texto: ${labelOf(options.reason_model)}, raciocínio ${options.reasoning_effort}.`;
   $("ui-reverse-download").hidden = true;
-  const response = await fetch(`/api/ui-reverse?model=${encodeURIComponent(writer)}`, { method: "POST", body, credentials: "same-origin" });
+  const params = new URLSearchParams(options);
+  params.set("model", options.reason_model);
+  const response = await fetch(`/api/ui-reverse?${params}`, { method: "POST", body, credentials: "same-origin" });
   const started = await response.json().catch(() => ({}));
   if (!response.ok && response.status !== 202) {
     $("ui-reverse-status").textContent = started.error || "falhou";
@@ -424,7 +475,15 @@ async function startStudy(files) {
     await new Promise((resolve) => setTimeout(resolve, 2000));
     const status = await api("/api/ui-reverse");
     if (status.state === "ready") {
-      $("ui-reverse-status").textContent = `Pronto. ${status.screens} telas. Texto: ${labelOf(status.reason_model)}. Visão: ${labelOf(status.vision_model)}.`;
+      const summary = status.summary || `Pronto. ${status.screens} telas. Texto: ${labelOf(status.reason_model)}. Visão: ${labelOf(status.vision_model)}. Revisão: ${labelOf(status.review_model)}. Raciocínio: ${status.reasoning_effort}.`;
+      $("ui-reverse-status").textContent = summary;
+      state.transcript = state.transcript.concat([
+        { role: "user", text: "Gerar BUILD.md" },
+        { role: "assistant", text: summary },
+      ]);
+      drawTranscript();
+      studyFiles = [];
+      $("ui-files").textContent = "";
       const link = $("ui-reverse-download");
       link.href = status.download;
       link.hidden = false;
@@ -440,7 +499,28 @@ async function startStudy(files) {
 
 $("ui-reverse").addEventListener("submit", async (event) => {
   event.preventDefault();
-  await startStudy([...$("ui-reverse-files").files]);
+  const picked = studyFiles.length ? studyFiles : [...$("ui-reverse-files").files];
+  await startStudy(picked);
+});
+$("ui-reverse-files").addEventListener("change", () => {
+  addStudyFiles([...$("ui-reverse-files").files]);
+  $("ui-reverse-files").value = "";
+});
+for (const id of ["ui-vision", "ui-review", "ui-writer", "ui-effort"]) {
+  $(id).addEventListener("change", () => saveStudyConfig());
+}
+const zone = $("ui-drop");
+zone.addEventListener("dragover", (event) => {
+  event.preventDefault();
+  event.stopPropagation();
+  zone.classList.add("is-dropping");
+});
+zone.addEventListener("dragleave", () => zone.classList.remove("is-dropping"));
+zone.addEventListener("drop", (event) => {
+  event.preventDefault();
+  event.stopPropagation();
+  zone.classList.remove("is-dropping");
+  addStudyFiles([...(event.dataTransfer ? event.dataTransfer.files : [])]);
 });
 
 $("attach-button").addEventListener("click", () => $("attach").click());
@@ -462,15 +542,17 @@ $("message").addEventListener("paste", (event) => {
 for (const target of [$("composer"), $("transcript")]) {
   target.addEventListener("dragover", (event) => {
     event.preventDefault();
-    $("transcript").classList.add("is-dropping");
+    target.classList.add("is-dropping");
   });
-  target.addEventListener("dragleave", () => $("transcript").classList.remove("is-dropping"));
+  target.addEventListener("dragleave", () => target.classList.remove("is-dropping"));
   target.addEventListener("drop", (event) => {
     event.preventDefault();
-    $("transcript").classList.remove("is-dropping");
+    target.classList.remove("is-dropping");
     addPending([...(event.dataTransfer ? event.dataTransfer.files : [])]);
   });
 }
+document.addEventListener("dragover", (event) => event.preventDefault());
+document.addEventListener("drop", (event) => event.preventDefault());
 
 $("model-query").addEventListener("input", () => drawModelResults($("model-query").value));
 $("pin-favorite").addEventListener("click", async () => {

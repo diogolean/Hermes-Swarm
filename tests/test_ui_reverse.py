@@ -75,6 +75,11 @@ def test_run_writes_json_and_hides_a_card(tmp_path: Path):
     def opener(request, timeout=60):
         del timeout
         calls["n"] += 1
+        assert "csecret" not in request.full_url
+        if calls["n"] == 3:
+            assert request.full_url.endswith("/models/gemini-3.8-flash:generateContent")
+        else:
+            assert request.full_url.endswith("/models/gemini-3.5-flash-lite:generateContent")
         if calls["n"] == 1:
             payload = {
                 "tela": "cadastro",
@@ -87,8 +92,10 @@ def test_run_writes_json_and_hides_a_card(tmp_path: Path):
                 "dados_mostrados": ["trial"],
                 "dores_ux": ["escolha antes do formulario"],
             }
-        else:
+        elif calls["n"] == 2:
             payload = {"textos_chave": [card], "tela": "pagamento"}
+        else:
+            payload = {"fluxo": "cadastro depois da conta"}
         return _Response(json.dumps({"candidates": [{"content": {"parts": [{"text": json.dumps(payload)}]}}]}).encode())
 
     seen = {}
@@ -107,8 +114,16 @@ def test_run_writes_json_and_hides_a_card(tmp_path: Path):
         reasoner=reasoner,
     )
     assert result["skipped"] == ["teste-02-survey.png"]
+    assert calls["n"] == 3
     assert card not in seen["prompt"]
-    assert card not in Path(result["build"]).read_text(encoding="utf-8")
+    build = Path(result["build"]).read_text(encoding="utf-8")
+    assert card not in build
+    assert "teste-01-cadastro.png" in build
+    assert "Imagens lidas: 2" in build
+    assert "gemini-3.5-flash-lite" in build
+    assert "gemini-3.8-flash" in build
+    assert "deepseek-v4-pro" in build
+    assert "raciocínio high" in build
     first = json.loads((tmp_path / "out" / "screens" / "01-teste-01-cadastro.json").read_text(encoding="utf-8"))
     assert first["logado"] is False
     assert first["tela"] == "cadastro"
@@ -117,6 +132,10 @@ def test_run_writes_json_and_hides_a_card(tmp_path: Path):
     estimate = estimate_study(list_images(folder))
     assert estimate["vision_usd_free_tier"] == "0"
     assert estimate["vision_model"] == "gemini-3.5-flash-lite"
+    assert estimate["review_model"] == "gemini-3.8-flash"
+    assert estimate["review_usd_free_tier"] == "0"
+    assert estimate["reason_model"] == "deepseek-v4-pro"
+    assert estimate["reasoning_effort"] == "high"
 
 
 def test_missing_gemini_key_does_not_call_the_network(tmp_path: Path):
@@ -141,3 +160,156 @@ def test_file_secret_reads_the_hermes_env_bundle(tmp_path: Path, monkeypatch: py
     from hermes_swarm.cli import _file_secret
 
     assert _file_secret("DEEPSEEK_API_KEY") == "desk-value"
+
+
+def test_reasoning_effort_high_is_sent_and_none_disables_thinking():
+    from hermes_swarm.inference.openai_chat import HttpResponse
+    from hermes_swarm.ui_reverse import _deepseek_build, writer_controls
+
+    assert writer_controls("none") == {"thinking": {"type": "disabled"}}
+    assert writer_controls("high") == {"thinking": {"type": "enabled"}, "reasoning_effort": "high"}
+    seen: dict[str, object] = {}
+
+    class Transport:
+        def request(self, method, url, headers, body, timeout):
+            del method, url, headers, timeout
+            seen["body"] = json.loads(body)
+            raw = json.dumps(
+                {
+                    "choices": [{"message": {"content": "# BUILD"}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 3, "completion_tokens": 4, "prompt_cache_miss_tokens": 3},
+                }
+            ).encode()
+            return HttpResponse(200, raw)
+
+    text, usage = _deepseek_build("escreva", "desk-key", "deepseek-v4-pro", "high", transport=Transport())
+    assert text == "# BUILD"
+    assert seen["body"]["model"] == "deepseek-v4-pro"
+    assert seen["body"]["reasoning_effort"] == "high"
+    assert seen["body"]["thinking"] == {"type": "enabled"}
+    assert "desk-key" not in json.dumps(seen["body"])
+    assert usage["from_api"] is True
+    assert usage["output_tokens"] == 4
+
+
+def test_record_question_uses_the_saved_models(tmp_path: Path):
+    from hermes_swarm.bot_agents import Agent
+    from hermes_swarm.bot_ui import AgentDirectory, make_server
+    from hermes_swarm.ui_reverse import asks_study_record, ledger_reply, save_last_ledger, study_config
+
+    assert asks_study_record("liste os arquivos que recebeu e quais modelos usou")
+    assert asks_study_record("quais modelos usou")
+    assert not asks_study_record("quais telas o produto tem")
+    assert study_config({"vision_model": "nope", "reasoning_effort": "max"})["vision_model"] == "gemini-3.5-flash-lite"
+    assert study_config({"reasoning_effort": "max"})["reasoning_effort"] == "max"
+    empty = ledger_reply(None, study_config(None))
+    assert "gemini-3.5-flash-lite" in empty
+    assert "gemini-3.8-flash" in empty
+    assert "deepseek-v4-pro" in empty
+    assert "Imagens lidas: 0" in empty
+
+    home = tmp_path / "home"
+    home.mkdir()
+    save_last_ledger(
+        home,
+        {
+            "files": ["cadastro.png", "lista.png"],
+            "images_read": 2,
+            "images_kept": 2,
+            "images_skipped": [],
+            "stages": [
+                {
+                    "stage": "descricao",
+                    "model": "gemini-3.5-flash-lite",
+                    "label": "Gemini 3.5 Flash-Lite",
+                    "images": 2,
+                    "input_tokens": 10,
+                    "output_tokens": 20,
+                    "tokens_source": "api",
+                    "usd_free": "0",
+                    "usd_if_billed": "0.000053",
+                    "note": "",
+                },
+                {
+                    "stage": "revisao",
+                    "model": "gemini-3.8-flash",
+                    "label": "Gemini 3.8 Flash",
+                    "images": 0,
+                    "input_tokens": 5,
+                    "output_tokens": 6,
+                    "tokens_source": "api",
+                    "usd_free": "0",
+                    "usd_if_billed": "0.000026",
+                    "note": "",
+                },
+                {
+                    "stage": "texto",
+                    "model": "deepseek-v4-pro",
+                    "label": "DeepSeek V4 Pro",
+                    "effort": "high",
+                    "images": 0,
+                    "input_tokens": 7,
+                    "output_tokens": 8,
+                    "tokens_source": "api",
+                    "usd": "0.000100",
+                    "window": "off-peak",
+                    "note": "",
+                },
+            ],
+        },
+    )
+    directory = AgentDirectory(tmp_path / "agents.json", tmp_path / "sessions.json", hermes_home=home)
+    directory.agents["ui-reverse"] = Agent(
+        id="ui-reverse",
+        name="UI Reverse",
+        description="estudo",
+        instructions="",
+        avatar_seed="ui-reverse",
+        topic_id="24",
+    )
+    server = make_server(
+        "127.0.0.1",
+        0,
+        directory,
+        "ui-pass",
+        b"session-secret",
+        "http://127.0.0.1:9",
+        "panel-gateway-key",
+        hermes_home=home,
+    )
+    import threading
+    import urllib.request
+
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    login = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/login",
+        data=json.dumps({"username": "diogo", "password": "ui-pass"}).encode(),
+        method="POST",
+    )
+    with urllib.request.urlopen(login, timeout=5) as response:
+        cookie = (response.headers.get("Set-Cookie") or "").split(";", 1)[0]
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/chat",
+        data=json.dumps(
+            {
+                "agent": "ui-reverse",
+                "session": "panel:ui-reverse",
+                "message": "liste os arquivos que recebeu e quais modelos usou",
+            }
+        ).encode(),
+        method="POST",
+        headers={"Cookie": cookie, "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=5) as response:
+        payload = json.loads(response.read().decode())
+    assert payload["model"] == "registro"
+    assert "cadastro.png" in payload["reply"]
+    assert "lista.png" in payload["reply"]
+    assert "Imagens lidas: 2" in payload["reply"]
+    assert "gemini-3.5-flash-lite" in payload["reply"]
+    assert "gemini-3.8-flash" in payload["reply"]
+    assert "deepseek-v4-pro" in payload["reply"]
+    assert "raciocínio high" in payload["reply"]
+    assert "panel-gateway-key" not in payload["reply"]
+    server.shutdown()

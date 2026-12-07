@@ -109,11 +109,40 @@
         </form>
       </section>
       <form id="ui-reverse" class="composer ui-reverse" hidden>
-        <label>Fotos ou zip
+        <div id="ui-drop" class="drop-zone">solte fotos ou zip aqui</div>
+        <p id="ui-files" class="status"></p>
+        <label class="clip">
+          <span class="icon-button" aria-hidden="true">📎</span>
+          Fotos ou zip
           <input id="ui-reverse-files" type="file" accept=".zip,image/png,image/jpeg,image/webp" multiple>
         </label>
+        <label>Descrição de cada tela
+          <select id="ui-vision">
+            <option value="gemini-3.5-flash-lite" selected>Gemini 3.5 Flash-Lite</option>
+            <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
+          </select>
+        </label>
+        <label>Revisão do fluxo
+          <select id="ui-review">
+            <option value="gemini-3.8-flash" selected>Gemini 3.8 Flash</option>
+            <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite</option>
+          </select>
+        </label>
+        <label>Texto do BUILD.md
+          <select id="ui-writer">
+            <option value="deepseek-v4-pro" selected>DeepSeek V4 Pro</option>
+            <option value="deepseek-flash">DeepSeek V4 Flash</option>
+          </select>
+        </label>
+        <label>Raciocínio
+          <select id="ui-effort">
+            <option value="low">low</option>
+            <option value="high" selected>high</option>
+            <option value="max">max</option>
+          </select>
+        </label>
         <button type="submit">Gerar BUILD.md</button>
-        <p class="status">Este anexo é do estudo. A ferramenta file do agente não liga nem desliga este formulário.</p>
+        <p class="status">Este anexo é do estudo. A ferramenta file do agente não liga nem desliga este formulário. O chat, abaixo, aceita arrastar em qualquer agente.</p>
         <a id="ui-reverse-download" hidden download="BUILD.md">Baixar BUILD.md</a>
         <p id="ui-reverse-status" class="status"></p>
       </form>
@@ -125,7 +154,7 @@
         <input id="attach" type="file" accept=".zip,.pdf,.txt,.md,.csv,.json,.doc,.docx,image/png,image/jpeg,image/webp,image/gif" multiple hidden>
         <textarea id="message" rows="1" placeholder="Message this agent"></textarea>
         <button type="submit">Send</button>
-        <p class="status attach-note">O anexo entra no contexto deste agente. Se o modelo não enxerga, a imagem passa pela visão Gemini.</p>
+        <p class="status attach-note">Arraste ou cole aqui em qualquer agente. O anexo entra no contexto. Se o modelo não enxerga, a imagem passa pela visão Gemini.</p>
       </form>
     </main>
     <aside id="panel" class="panel">

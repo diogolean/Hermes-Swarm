@@ -46,7 +46,17 @@ from hermes_swarm.connections import Catalog, ConnectionError
 from hermes_swarm.paths import repo_root
 from hermes_swarm.model_catalog import CatalogError
 from hermes_swarm.attachments import AttachmentError
-from hermes_swarm.ui_reverse import VISION_MODEL, UiReverseError
+from hermes_swarm.ui_reverse import (
+    VISION_MODEL,
+    UiReverseError,
+    asks_study_record,
+    ledger_reply,
+    load_last_ledger,
+    load_study_config,
+    save_last_ledger,
+    save_study_config,
+    study_config,
+)
 
 WEB_ROOT = repo_root() / "web" / "swarm-bot"
 _SHELL_CACHE = "no-cache, no-store, must-revalidate"
@@ -607,6 +617,9 @@ class BotHandler(BaseHTTPRequestHandler):
             if path == "/api/ui-reverse":
                 self._ui_reverse_upload()
                 return
+            if path == "/api/ui-reverse/config":
+                self._save_ui_reverse_config()
+                return
             if path == "/api/command":
                 body = self._read_json()
                 reply = self.directory.command(str(body.get("text") or ""), str(body.get("session") or "telegram"), True)
@@ -662,6 +675,10 @@ class BotHandler(BaseHTTPRequestHandler):
             "skipped": state.get("skipped") or [],
             "reason_model": state.get("reason_model") or "",
             "vision_model": state.get("vision_model") or VISION_MODEL,
+            "review_model": state.get("review_model") or "",
+            "reasoning_effort": state.get("reasoning_effort") or "",
+            "summary": state.get("summary") or "",
+            "config": self._study_options(),
             "download": "/api/ui-reverse/BUILD.md" if state.get("state") == "ready" else "",
         }
         if state.get("error"):
@@ -683,7 +700,6 @@ class BotHandler(BaseHTTPRequestHandler):
         self._send(200, path.read_bytes(), "text/markdown; charset=utf-8", {"Content-Disposition": 'attachment; filename="BUILD.md"'})
 
     def _ui_reverse_upload(self) -> None:
-        from hermes_swarm.ui_reverse import text_model
         from hermes_swarm.ui_reverse_inbox import parse_upload, write_upload
 
         length = int(self.headers.get("Content-Length") or "0")
@@ -692,8 +708,16 @@ class BotHandler(BaseHTTPRequestHandler):
         body = self.rfile.read(length)
         query = parse_qs(urlparse(self.path).query)
         requested = (query.get("model") or [""])[0]
-        model = text_model(requested or self.directory.active_model("panel:ui-reverse"))
+        options = self._study_options()
+        if requested:
+            options["reason_model"] = requested
+        options["vision_model"] = (query.get("vision_model") or [options["vision_model"]])[0]
+        options["review_model"] = (query.get("review_model") or [options["review_model"]])[0]
+        options["reasoning_effort"] = (query.get("reasoning_effort") or [options["reasoning_effort"]])[0]
+        options = study_config(options)
+        model = options["reason_model"]
         home = self._study_home()
+        save_study_config(home, options)
         stamp = time.strftime("%Y%m%d%H%M%S")
         source = write_upload(parse_upload(self.headers.get("Content-Type") or "", body), home / "ui-reverse" / "inbox" / stamp)
         output = home / "ui-reverse" / "out" / "panel-latest"
@@ -701,20 +725,37 @@ class BotHandler(BaseHTTPRequestHandler):
         if state.get("state") == "running":
             raise BotUIError("a study is already running")
         state.clear()
-        state.update({"state": "running", "reason_model": model, "vision_model": VISION_MODEL})
+        state.update(
+            {
+                "state": "running",
+                "reason_model": model,
+                "vision_model": options["vision_model"],
+                "review_model": options["review_model"],
+                "reasoning_effort": options["reasoning_effort"],
+            }
+        )
 
         def job() -> None:
             try:
-                result = self._run_uploaded_study(source, output, model)
+                result = self._run_uploaded_study(source, output, model, options)
+                ledger = result.get("ledger") if isinstance(result.get("ledger"), dict) else None
+                if ledger is not None:
+                    save_last_ledger(home, ledger)
+                summary = str(result.get("summary") or "")
                 state.update(
                     {
                         "state": "ready",
                         "screens": result.get("screens", 0),
                         "skipped": result.get("skipped") or [],
                         "reason_model": result.get("reason_model") or model,
-                        "vision_model": result.get("vision_model") or VISION_MODEL,
+                        "vision_model": result.get("vision_model") or options["vision_model"],
+                        "review_model": result.get("review_model") or options["review_model"],
+                        "reasoning_effort": result.get("reasoning_effort") or options["reasoning_effort"],
+                        "summary": summary,
                     }
                 )
+                if summary:
+                    self._remember_study(summary)
             except Exception as exc:
                 text = str(exc)
                 key = getattr(self, "api_key", "") or ""
@@ -725,19 +766,48 @@ class BotHandler(BaseHTTPRequestHandler):
         threading.Thread(target=job, daemon=True).start()
         self._json(202, self._study_view())
 
-    def _run_uploaded_study(self, source: Path, output: Path, model: str) -> dict:
+    def _study_options(self) -> dict:
+        home = getattr(self, "hermes_home", None)
+        if home is None:
+            return study_config(None)
+        try:
+            return load_study_config(home)
+        except OSError:
+            return study_config(None)
+
+    def _save_ui_reverse_config(self) -> None:
+        saved = save_study_config(self._study_home(), self._read_json())
+        self._json(200, {"config": saved})
+
+    def _remember_study(self, summary: str) -> None:
+        home = getattr(self, "hermes_home", None)
+        agent = self.directory.agents.get("ui-reverse")
+        if home is None or agent is None or not summary:
+            return
+        from hermes_swarm.hermes_transcript import append_turn, bind_thread, db_for_profile, resolve_chat_target
+
+        api_profile, session_id = resolve_chat_target(home, agent)
+        db = db_for_profile(home, api_profile)
+        bind_thread(db, session_id, agent.id, self.directory.chat_id, agent.topic_id)
+        append_turn(db, session_id, "Gerar BUILD.md", summary)
+
+    def _run_uploaded_study(self, source: Path, output: Path, model: str, options: dict | None = None) -> dict:
         runner = getattr(self, "study_runner", None)
         if runner is not None:
             return runner(source, output, model)
         from hermes_swarm.cli import _file_secret
         from hermes_swarm.ui_reverse import run_study
 
+        chosen = study_config(options)
         return run_study(
             source,
             output,
             gemini_key=_file_secret("GEMINI_API_KEY"),
             deepseek_key=_file_secret("DEEPSEEK_API_KEY"),
             reason_model=model,
+            vision_model=chosen["vision_model"],
+            review_model=chosen["review_model"],
+            reasoning_effort=chosen["reasoning_effort"],
         )
 
     def _models_view(self) -> dict:
@@ -842,6 +912,10 @@ class BotHandler(BaseHTTPRequestHandler):
         session_key = session_key or profile or "panel"
         if profile not in self.directory.agents or (not message and not files):
             raise BotUIError("agent and message are required")
+        record = self._study_record_reply(profile, message)
+        if record is not None:
+            self._json(200, record)
+            return
         model = self.directory.active_model(session_key)
         if os.environ.get("HERMES_SWARM_BOT_DEMO") == "1" and not files:
             self._json(200, {"model": model, "reply": f"pong\n\n```python\nprint({profile!r})\n```"})
@@ -872,6 +946,25 @@ class BotHandler(BaseHTTPRequestHandler):
                 return
             raise
         self._json(200, result)
+
+    def _study_record_reply(self, profile: str, message: str) -> dict[str, str] | None:
+        """File and model questions on UI Reverse are read from the study record."""
+        if profile != "ui-reverse" or not asks_study_record(message):
+            return None
+        home = getattr(self, "hermes_home", None)
+        config = self._study_options()
+        ledger = load_last_ledger(home) if home is not None else None
+        reply = ledger_reply(ledger, config)
+        session_id = "ui-reverse"
+        agent = self.directory.agents.get("ui-reverse")
+        if home is not None and agent is not None:
+            from hermes_swarm.hermes_transcript import append_turn, bind_thread, db_for_profile, resolve_chat_target
+
+            api_profile, session_id = resolve_chat_target(home, agent)
+            db = db_for_profile(home, api_profile)
+            bind_thread(db, session_id, agent.id, self.directory.chat_id, agent.topic_id)
+            append_turn(db, session_id, message, reply)
+        return {"model": "registro", "reply": reply, "session": session_id}
 
     def _complete(self, request: urllib.request.Request) -> tuple[str, str]:
         """Call the gateway twice when the first attempt does not return text."""
@@ -1398,7 +1491,7 @@ def consume_ui_reverse_uploads(directory: AgentDirectory, home: Path) -> int:
     """Run a study when topic 24 received a photo or zip the gateway already cached."""
     from hermes_swarm.cli import _file_secret
     from hermes_swarm.model_catalog import label_for
-    from hermes_swarm.ui_reverse import run_study, text_model
+    from hermes_swarm.ui_reverse import load_study_config, run_study, save_last_ledger
     from hermes_swarm.ui_reverse_inbox import load_upload_state, pending_bundle, save_upload_state, send_build, stage_media
 
     agent = directory.agents.get("ui-reverse")
@@ -1421,10 +1514,10 @@ def consume_ui_reverse_uploads(directory: AgentDirectory, home: Path) -> int:
         save_upload_state(state_path, state)
         return 0
     chosen = directory.active_model("panel:ui-reverse")
-    try:
-        model = text_model(chosen)
-    except UiReverseError:
-        model = "deepseek-flash"
+    options = load_study_config(home)
+    if chosen in {"deepseek-flash", "deepseek-v4-pro"}:
+        options["reason_model"] = chosen
+    model = options["reason_model"]
     inbox = home / "ui-reverse" / "inbox" / f"telegram-{newest_id}"
     output = home / "ui-reverse" / "out" / "telegram-latest"
     try:
@@ -1434,6 +1527,9 @@ def consume_ui_reverse_uploads(directory: AgentDirectory, home: Path) -> int:
             gemini_key=_file_secret("GEMINI_API_KEY"),
             deepseek_key=_file_secret("DEEPSEEK_API_KEY"),
             reason_model=model,
+            vision_model=options["vision_model"],
+            review_model=options["review_model"],
+            reasoning_effort=options["reasoning_effort"],
         )
     except UiReverseError as exc:
         print(f"ui-reverse telegram {str(exc)[:120]}", file=sys.stderr)
@@ -1442,8 +1538,16 @@ def consume_ui_reverse_uploads(directory: AgentDirectory, home: Path) -> int:
         return 0
     state.setdefault("files", []).extend(str(path) for path in files)
     save_upload_state(state_path, state)
+    if isinstance(result.get("ledger"), dict):
+        save_last_ledger(home, result["ledger"])
     token, chat_id = _telegram_target(home)
-    caption = f"BUILD.md · {result.get('screens', 0)} telas · texto {label_for(str(result.get('reason_model') or model))}"
+    caption = (
+        f"BUILD.md · {result.get('screens', 0)} imagens · "
+        f"visão {label_for(str(result.get('vision_model') or ''))} · "
+        f"revisão {label_for(str(result.get('review_model') or ''))} · "
+        f"texto {label_for(str(result.get('reason_model') or model))} · "
+        f"raciocínio {result.get('reasoning_effort') or options['reasoning_effort']}"
+    )
     send_build(token, chat_id, thread, Path(str(result["build"])), caption, opener=urllib.request.urlopen)
     return 1
 

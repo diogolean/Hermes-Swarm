@@ -127,7 +127,12 @@ def test_transcript_endpoint_reads_state_db(tmp_path: Path):
         body = json.loads(response.read().decode())
     assert body["session"] == "tg-general"
     assert body["messages"] == [{"role": "user", "text": "from telegram"}]
-    assert "sessionStorage" not in (Path(__file__).parents[1] / "web/swarm-bot/app.js").read_text(encoding="utf-8")
+    script = (Path(__file__).parents[1] / "web/swarm-bot/app.js").read_text(encoding="utf-8")
+    stored = [line.strip() for line in script.splitlines() if "sessionStorage" in line]
+    assert stored == [
+        'if (sessionStorage.getItem("swarm-build") === build) return;',
+        'sessionStorage.setItem("swarm-build", build);',
+    ]
     server.shutdown()
 
 
