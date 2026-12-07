@@ -18,12 +18,6 @@ from urllib.parse import urlparse
 SANDBOX_ROOT = "/srv/hermes/sandbox"
 APPROVAL_TIMEOUT = timedelta(minutes=5)
 DEVELOPMENT = "development"
-PIPEDREAM_SECRETS = (
-    "PIPEDREAM_CLIENT_ID",
-    "PIPEDREAM_CLIENT_SECRET",
-    "PIPEDREAM_PROJECT_ID",
-    "PIPEDREAM_ENVIRONMENT",
-)
 GOOGLE_SECRETS = ("GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET")
 GITHUB_SECRETS = ("GITHUB_PAT",)
 TELEGRAM_SECRETS = ("TELEGRAM_API_ID", "TELEGRAM_API_HASH")
@@ -65,7 +59,7 @@ PRESETS: tuple[Preset, ...] = (
         "https://gmailmcp.googleapis.com/mcp/v1",
         (),
         GOOGLE_SECRETS,
-        "Native Google OAuth web client, shared with Calendar and Drive. Send and delete wait for approval.",
+        "Native Google Desktop OAuth, shared with Calendar and Drive. Send and delete wait for approval.",
         provider="google",
         app_slug="gmail",
     ),
@@ -118,7 +112,7 @@ PRESETS: tuple[Preset, ...] = (
         "https://mcp.notion.com/mcp",
         (),
         (),
-        "Remote MCP with OAuth dynamic registration. No app to create first. Pipedream is only the free fallback.",
+        "Remote MCP with OAuth dynamic registration. No app to create first.",
         provider="dcr",
     ),
     Preset(
@@ -285,8 +279,6 @@ class Connection:
     def status(self, present: Callable[[str], bool], environment: str = DEVELOPMENT, session_ready: bool = False) -> str:
         if self.blocked:
             return "blocked"
-        if self.provider == "pipedream" and environment != DEVELOPMENT:
-            return "development_only"
         missing = self.missing(present)
         if missing:
             return "needs_secret"
@@ -473,10 +465,8 @@ class Catalog:
             transport = "remote"
             provider = str(payload.get("provider") or "dcr")
             app_slug = str(payload.get("app_slug") or "")
-            if provider not in {"dcr", "pipedream"}:
-                raise ConnectionError("remote provider must be dcr or pipedream")
-            if provider == "pipedream" and not re.fullmatch(r"[a-z][a-z0-9_]{1,40}", app_slug):
-                raise ConnectionError("Pipedream needs an app slug")
+            if provider != "dcr":
+                raise ConnectionError("remote provider must be dcr")
         elif kind == "stdio":
             command = _pinned_command([str(part) for part in payload.get("command") or []])
             target = command[2] if len(command) > 2 else command[-1]
@@ -514,8 +504,6 @@ class Catalog:
         conn = self._get(ident)
         if conn.blocked:
             raise ConnectionError(conn.note or "this preset stays off")
-        if enabled and conn.provider == "pipedream" and self.environment() != DEVELOPMENT:
-            raise ConnectionError("Pipedream stays on the free development environment")
         if enabled and conn.missing(self.present):
             missing = ", ".join(conn.missing(self.present))
             raise ConnectionError(f"missing {missing}")
@@ -639,4 +627,4 @@ def _env_present(name: str) -> bool:
 
 
 def _environment() -> str:
-    return os.environ.get("PIPEDREAM_ENVIRONMENT", DEVELOPMENT).strip() or DEVELOPMENT
+    return DEVELOPMENT

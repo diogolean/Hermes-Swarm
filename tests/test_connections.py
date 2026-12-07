@@ -96,17 +96,16 @@ def test_native_and_fallback_routes(tmp_path: Path):
     logged.set_enabled("telegram-user", True)
     assert logged.connections["telegram-user"].public(logged.present, session_ready=True)["status"] == "saved"
     fallback = Catalog(tmp_path / "fallback.json", environment=lambda: "production")
-    fallback.add_custom(
-        {
-            "kind": "remote",
-            "title": "Other App",
-            "url": "https://remote.mcp.pipedream.net/v3",
-            "provider": "pipedream",
-            "app_slug": "asana",
-        }
-    )
-    with pytest.raises(ConnectionError, match="development"):
-        fallback.set_enabled("other-app", True)
+    with pytest.raises(ConnectionError, match="dcr"):
+        fallback.add_custom(
+            {
+                "kind": "remote",
+                "title": "Other App",
+                "url": "https://example.com/mcp",
+                "provider": "pipedream",
+                "app_slug": "asana",
+            }
+        )
     assert catalog.add_preset("notion").provider == "dcr"
     assert catalog.add_preset("gmail").provider == "google"
 

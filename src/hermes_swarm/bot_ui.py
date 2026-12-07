@@ -581,13 +581,6 @@ class BotHandler(BaseHTTPRequestHandler):
 
         return TokenStore(Path(path))
 
-    def _pipedream_free(self) -> bool:
-        from hermes_swarm.connections import DEVELOPMENT, PIPEDREAM_SECRETS
-
-        if self._value("PIPEDREAM_ENVIRONMENT") != DEVELOPMENT:
-            return False
-        return all(self._value(name) for name in PIPEDREAM_SECRETS)
-
     def _connect(self, ident: str, body: dict) -> None:
         from hermes_swarm.connections import ConnectionError
         from hermes_swarm.google_connect import authorize_url
@@ -621,22 +614,11 @@ class BotHandler(BaseHTTPRequestHandler):
                 raise ConnectionError("missing TELEGRAM_API_ID, TELEGRAM_API_HASH")
             self._json(200, {"login": True})
             return
-        if conn.provider == "pipedream":
-            from hermes_swarm.pipedream_connect import config_from_values, connect_link, external_user_id
-
-            agent = str(body.get("agent") or "")
-            config = config_from_values(self._value)
-            opener = getattr(self, "urlopen", urllib.request.urlopen)
-            link = connect_link(config, agent, conn.app_slug, opener)
-            if config.client_secret and config.client_secret in link:
-                raise ConnectionError("Pipedream request failed")
-            self._json(200, {"connect_url": link, "external_user_id": external_user_id(agent), "environment": "development"})
-            return
         if conn.provider == "dcr":
             opener = getattr(self, "urlopen", urllib.request.urlopen)
             server = discover_oauth(conn.target, opener)
             if server is None:
-                self._json(200, {"fallback": "pipedream" if self._pipedream_free() else "bearer"})
+                self._json(200, {"bearer": True})
                 return
             verifier, challenge = pkce_pair()
             state = os.urandom(12).hex()

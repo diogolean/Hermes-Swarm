@@ -150,11 +150,7 @@ async function drawConnections() {
           $("connection-error").textContent = "Envie só o código. A sessão não aparece aqui.";
           return;
         }
-        if (data.fallback === "pipedream") {
-          $("connection-error").textContent = "Sem OAuth neste servidor. Pipedream fica só na conta grátis.";
-          return;
-        }
-        $("connection-error").textContent = data.ready ? "GitHub usa o secret GITHUB_PAT." : "Este servidor pede um bearer. O valor não entra no catálogo.";
+        $("connection-error").textContent = data.ready ? "GitHub usa o secret GITHUB_PAT." : data.bearer ? "Este servidor pede um bearer. O valor não entra no catálogo." : "Conexão sem fluxo.";
       } catch (error) {
         $("connection-error").textContent = error.message;
       }
