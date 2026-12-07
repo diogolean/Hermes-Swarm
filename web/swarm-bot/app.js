@@ -385,6 +385,16 @@ $("ui-reverse").addEventListener("submit", async (event) => {
 });
 
 $("model-query").addEventListener("input", () => drawModelResults($("model-query").value));
+$("pin-favorite").addEventListener("click", async () => {
+  const current = (state.catalog.favorites || []).map((item) => item.id).filter((id) => id !== state.model);
+  const chosen = [state.model, ...current].slice(0, 6);
+  try {
+    await api("/api/models/favorites", { method: "POST", body: JSON.stringify({ favorites: chosen }) });
+    await loadCatalog();
+  } catch (error) {
+    $("model-line").textContent = error.message;
+  }
+});
 $("provider-key").addEventListener("submit", async (event) => {
   event.preventDefault();
   const provider = $("provider-name").value;
