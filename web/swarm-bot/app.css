@@ -25,16 +25,27 @@ button { cursor: pointer; }
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  filter: drop-shadow(0 0 8px rgba(224, 180, 76, 0.55));
 }
+.gold { filter: drop-shadow(0 0 8px rgba(224, 180, 76, 0.55)); }
 .login, .app { min-height: 100%; }
-.login { display: grid; place-items: center; padding: 24px; }
+.login { display: grid; place-items: center; padding: 24px; background: #000; }
+.login .mark {
+  background: none;
+  background-image: none;
+  -webkit-background-clip: border-box;
+  background-clip: border-box;
+  color: #d4b07a;
+  -webkit-text-fill-color: #d4b07a;
+  filter: none;
+  font-weight: 700;
+  font-size: 22px;
+}
 .login form, .panel, .sidebar {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 18px;
 }
-.login form { width: min(420px, 100%); padding: 28px; box-shadow: var(--shadow); display: grid; gap: 12px; }
+.login form { width: min(420px, 100%); padding: 28px; box-shadow: none; display: grid; gap: 12px; background: #000; border-color: transparent; }
 h1, h2 { margin: 0; font-weight: 600; }
 label { display: grid; gap: 6px; color: var(--muted); font-size: 0.92rem; }
 input, textarea {
