@@ -11,6 +11,8 @@ import hmac
 import json
 import os
 import re
+import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -25,6 +27,7 @@ from hermes_swarm.bot_agents import (
     PRO_MODEL,
     Agent,
     AgentError,
+    discover_agents,
     dump_store,
     _give_to_bot_owner,
     load_store,
@@ -114,16 +117,37 @@ def completion_request(
 
 
 def completion_text(raw: str) -> str:
+    """Read the assistant text. DeepSeek sometimes puts it beside an empty content field."""
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError:
         return ""
-    choices = payload.get("choices") if isinstance(payload, dict) else None
+    if not isinstance(payload, dict):
+        return ""
+    choices = payload.get("choices")
     if not choices or not isinstance(choices[0], dict):
         return ""
     message = choices[0].get("message") or {}
-    content = message.get("content") if isinstance(message, dict) else ""
-    return content.strip() if isinstance(content, str) else ""
+    if not isinstance(message, dict):
+        return ""
+    content = message.get("content")
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                text = item.get("text") or item.get("content") or ""
+                if isinstance(text, str):
+                    parts.append(text)
+        content = "".join(parts)
+    if isinstance(content, str) and content.strip():
+        return content.strip()
+    for key in ("reasoning_content", "reasoning"):
+        extra = message.get(key)
+        if isinstance(extra, str) and extra.strip():
+            return extra.strip()
+    return ""
 
 
 def chat_request(api_base: str, api_key: str, profile: str, session_id: str, message: str, model: str) -> urllib.request.Request:
@@ -232,6 +256,20 @@ def secret_from_env_file(name: str, path: Path) -> str:
     return ""
 
 
+def _topic_names(path: Path) -> dict[str, str]:
+    if not path.is_file():
+        return {}
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(loaded, dict):
+        return {}
+    nested = loaded.get("topics")
+    source = nested if isinstance(nested, dict) else loaded
+    return {str(key): str(value) for key, value in source.items() if str(value).isdigit()}
+
+
 def public_error(text: str, secret: str) -> str:
     if secret and secret in text:
         return "gateway request failed"
@@ -252,14 +290,20 @@ class AgentDirectory:
         ensure_topic: Callable[[Agent], str] | None = None,
         close_topic: Callable[[Agent], None] | None = None,
         rewrite_routes: Callable[[list[dict[str, str]]], None] | None = None,
+        hermes_home: Path | None = None,
+        retire_profile: Callable[[Agent], None] | None = None,
+        remember_topic: Callable[[Agent], None] | None = None,
     ) -> None:
         self.store_path = store_path
         self.session_path = session_path
         self.chat_id = chat_id
         self.user_ids = user_ids
+        self.hermes_home = hermes_home
         self.install_profile = install_profile or (lambda _agent, _files: None)
         self.ensure_topic = ensure_topic or (lambda _agent: "")
         self.close_topic = close_topic or (lambda _agent: None)
+        self.retire_profile = retire_profile or (lambda _agent: None)
+        self.remember_topic = remember_topic or (lambda _agent: None)
         self.rewrite_routes = rewrite_routes or (lambda _routes: None)
         self.agents = load_store(store_path)
         self.sessions = self._load_sessions()
@@ -283,9 +327,49 @@ class AgentDirectory:
             self.rewrite_routes(topic_routes(self.chat_id, self.agents, self.user_ids))
 
     def list_public(self) -> list[dict]:
-        return [agent.public() for agent in self.agents.values()]
+        self.refresh()
+        return [agent.public() for agent in self.agents.values() if not agent.archived]
+
+    def refresh(self) -> None:
+        """Replace the in-memory list with the profiles installed on this host."""
+        home = self.hermes_home
+        if home is None or not (home / "profiles").is_dir():
+            return
+        previous = self.agents
+        discovered = discover_agents(home)
+        if not discovered:
+            return
+        topics = _topic_names(home / "telegram-topics.json")
+        from hermes_swarm.bot_host import apply_topic_map
+
+        for agent in discovered.values():
+            old = previous.get(agent.id)
+            if old and old.topic_id and not agent.topic_id:
+                agent.topic_id = old.topic_id
+        apply_topic_map(discovered, topics)
+        changed = False
+        for agent in discovered.values():
+            if agent.archived or agent.topic_id:
+                continue
+            if agent.id == "general":
+                agent.topic_id = "1"
+                changed = True
+                continue
+            try:
+                agent.topic_id = self.ensure_topic(agent) or ""
+            except Exception:
+                agent.topic_id = ""
+            if agent.topic_id:
+                self.remember_topic(agent)
+                changed = True
+        previous_open = {agent.id for agent in previous.values() if not agent.archived}
+        open_ids = {agent.id for agent in discovered.values() if not agent.archived}
+        self.agents = discovered
+        if self.chat_id and (changed or previous_open != open_ids):
+            self.save()
 
     def create(self, fields: dict) -> Agent:
+        self.refresh()
         name = str(fields.get("name") or "").strip()
         agent = Agent(
             id=slugify(name),
@@ -299,6 +383,8 @@ class AgentDirectory:
         validate_agent(agent, self.agents)
         self.install_profile(agent, profile_files(agent))
         agent.topic_id = self.ensure_topic(agent) or agent.topic_id
+        if agent.topic_id:
+            self.remember_topic(agent)
         self.agents[agent.id] = agent
         self.save()
         return agent
@@ -324,6 +410,7 @@ class AgentDirectory:
         return current
 
     def archive(self, agent_id: str) -> Agent:
+        self.refresh()
         current = self.agents.get(agent_id)
         if current is None:
             raise AgentError("agent not found")
@@ -331,9 +418,34 @@ class AgentDirectory:
             raise AgentError("the General topic stays open")
         current.archived = True
         self.close_topic(current)
+        try:
+            self.retire_profile(current)
+        except Exception:
+            pass
+        self._forget_topic(current)
+        self._mark_archived(current)
         self.agents[agent_id] = current
         self.save()
         return current
+
+    def _forget_topic(self, agent: Agent) -> None:
+        home = self.hermes_home
+        if home is None:
+            return
+        from hermes_swarm.bot_host import forget_topic
+
+        forget_topic(home / "telegram-topics.json", agent)
+
+    def _mark_archived(self, agent: Agent) -> None:
+        home = self.hermes_home
+        if home is None:
+            return
+        folder = home / "profiles" / agent.id
+        if not folder.is_dir():
+            return
+        marker = folder / "ARCHIVED"
+        marker.write_text("archived\n", encoding="utf-8")
+        marker.chmod(0o600)
 
     def command(self, text: str, session_key: str, user_allowed: bool) -> str | None:
         switch = parse_model_command(text)
@@ -488,7 +600,7 @@ class BotHandler(BaseHTTPRequestHandler):
                 self._json(200, {"agent": agent.public(), "avatar": polygon_svg(agent.avatar_seed)})
                 return
             self._json(404, {"error": "not found"})
-        except (AgentError, BotUIError, ConnectionError, json.JSONDecodeError) as exc:
+        except (AgentError, BotUIError, ConnectionError, RuntimeError, json.JSONDecodeError) as exc:
             self._json(400, {"error": public_error(str(exc), self.api_key)})
 
     def do_PATCH(self) -> None:
@@ -500,7 +612,7 @@ class BotHandler(BaseHTTPRequestHandler):
                 return
             agent = self.directory.update(parts[2], self._read_json())
             self._json(200, {"agent": agent.public()})
-        except (AgentError, BotUIError, json.JSONDecodeError) as exc:
+        except (AgentError, BotUIError, RuntimeError, json.JSONDecodeError) as exc:
             self._json(400, {"error": public_error(str(exc), self.api_key)})
 
     def _chat(self) -> None:
@@ -527,22 +639,42 @@ class BotHandler(BaseHTTPRequestHandler):
             prior = read_transcript(db_for_profile(home, api_profile), session_id)
         messages = [{"role": item["role"], "content": item["text"]} for item in prior[-40:]]
         messages.append({"role": "user", "content": message})
-        opener = getattr(self, "urlopen", urllib.request.urlopen)
         request = completion_request(self.api_base, self.api_key, api_profile, model, messages)
-        try:
-            with opener(request, timeout=90) as response:
-                raw = response.read().decode("utf-8", "replace")
-        except Exception:
-            self._json(502, {"error": "gateway request failed", "model": model})
-            return
-        if self.api_key and self.api_key in raw:
-            raw = raw.replace(self.api_key, "")
-        reply = completion_text(raw)
+        reply, failure = self._complete(request)
         if not reply:
-            self._json(502, {"error": "gateway request failed", "model": model})
+            self._json(502, {"error": f"gateway request failed ({failure})", "model": model})
             return
         self._persist_turn(home, api_profile, session_id, agent, message, reply)
         self._json(200, {"model": model, "reply": reply, "session": session_id})
+
+    def _complete(self, request: urllib.request.Request) -> tuple[str, str]:
+        """Call the gateway twice when the first attempt does not return text."""
+        opener = getattr(self, "urlopen", urllib.request.urlopen)
+        failure = "error"
+        for attempt in (1, 2):
+            try:
+                with opener(request, timeout=90) as response:
+                    raw = response.read().decode("utf-8", "replace")
+            except urllib.error.HTTPError as exc:
+                failure = f"http {exc.code}"
+                print(f"panel chat {failure}", file=sys.stderr)
+                if attempt == 1 and exc.code in {429, 502, 503, 504}:
+                    continue
+                return "", failure
+            except Exception as exc:
+                failure = type(exc).__name__
+                print(f"panel chat {failure}", file=sys.stderr)
+                if attempt == 1:
+                    continue
+                return "", failure
+            if self.api_key and self.api_key in raw:
+                raw = raw.replace(self.api_key, "")
+            reply = completion_text(raw)
+            if reply:
+                return reply, ""
+            failure = "empty reply"
+            print("panel chat empty reply", file=sys.stderr)
+        return "", failure
 
     def _transcript(self) -> None:
         from hermes_swarm.hermes_transcript import db_for_profile, read_transcript
@@ -911,6 +1043,63 @@ def make_server(
     return ThreadingHTTPServer((host, port), Bound)
 
 
+def consume_telegram_commands(directory: AgentDirectory, home: Path) -> int:
+    """Create or retarget agents from commands the gateway already stored.
+
+    The first call records the commands already in the database and does not
+    replay them. Later calls apply only new /novoagente, /v4, and /flash lines.
+    """
+    from hermes_swarm.hermes_transcript import command_rows
+
+    seen_path = home / "swarm-bot" / "seen-commands.json"
+    seen: list[str] = []
+    if seen_path.is_file():
+        try:
+            loaded = json.loads(seen_path.read_text(encoding="utf-8"))
+            seen = [str(item) for item in (loaded.get("ids") or [])]
+        except (OSError, json.JSONDecodeError):
+            seen = []
+    seen_set = set(seen)
+    rows = command_rows(home)
+    if not seen_path.is_file():
+        _write_seen(seen_path, [key for key, _text, _thread in rows])
+        return 0
+    applied = 0
+    for key, text, thread in rows:
+        if key in seen_set:
+            continue
+        seen.append(key)
+        seen_set.add(key)
+        session_key = "telegram"
+        if thread:
+            for agent in directory.agents.values():
+                if agent.topic_id == thread:
+                    session_key = f"panel:{agent.id}"
+                    break
+        try:
+            directory.command(text, session_key, True)
+            applied += 1
+        except AgentError:
+            continue
+    _write_seen(seen_path, seen[-500:])
+    return applied
+
+
+def _write_seen(path: Path, ids: list[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"ids": ids}, indent=2) + "\n", encoding="utf-8")
+    path.chmod(0o600)
+
+
+def _watch_commands(directory: AgentDirectory, home: Path) -> None:
+    while True:
+        try:
+            consume_telegram_commands(directory, home)
+        except Exception as exc:
+            print(f"panel command watch {type(exc).__name__}", file=sys.stderr)
+        time.sleep(8)
+
+
 def main() -> None:
     host = os.environ.get("HERMES_SWARM_BOT_HOST", "127.0.0.1")
     port = int(os.environ.get("HERMES_SWARM_BOT_PORT", "9120"))
@@ -938,6 +1127,8 @@ def main() -> None:
             sync_profile_gateway_keys(home, api_key)
         except Exception:
             pass
+    if os.environ.get("HERMES_SWARM_BOT_LIVE") == "1":
+        threading.Thread(target=_watch_commands, args=(directory, home), daemon=True).start()
     server = make_server(
         host,
         port,

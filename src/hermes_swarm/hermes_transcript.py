@@ -185,6 +185,41 @@ def append_turn(db: Path, session_id: str, user_text: str, assistant_text: str) 
         return
 
 
+def command_rows(home: Path) -> list[tuple[str, str, str]]:
+    """User commands already stored by the gateway: key, text, thread id."""
+    found: list[tuple[str, str, str]] = []
+    databases = [home / "state.db"]
+    profiles = home / "profiles"
+    if profiles.is_dir():
+        databases.extend(path / "state.db" for path in sorted(profiles.iterdir()) if path.is_dir())
+    for db in databases:
+        if not db.is_file():
+            continue
+        try:
+            connection = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+            try:
+                columns = _columns(connection, "messages")
+                if "id" not in columns or "content" not in columns or "role" not in columns:
+                    continue
+                rows = connection.execute(
+                    "select m.id, m.content, ifnull(s.thread_id, '') "
+                    "from messages m left join sessions s on s.id = m.session_id "
+                    "where m.role = 'user' and (m.content like '/novoagente%' or m.content like '/v4%' or m.content like '/flash%') "
+                    "order by m.id"
+                ).fetchall()
+            finally:
+                connection.close()
+        except sqlite3.Error:
+            continue
+        for row_id, content, thread_id in rows:
+            text = str(content or "").strip()
+            lowered = text.lower()
+            if not (lowered.startswith("/novoagente") or lowered.startswith("/v4") or lowered.startswith("/flash")):
+                continue
+            found.append((f"{db.parent.name}:{row_id}", text, str(thread_id or "")))
+    return found
+
+
 def db_for_profile(home: Path, profile: str) -> Path:
     if profile in {"", "default"}:
         return home / "state.db"

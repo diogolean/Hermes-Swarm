@@ -15,6 +15,7 @@ from hermes_swarm.bot_agents import (
     PRO_MODEL,
     Agent,
     AgentError,
+    discover_agents,
     gateway_override,
     parse_model_command,
     parse_novoagente,
@@ -28,6 +29,8 @@ from hermes_swarm.bot_ui import (
     BotUIError,
     chat_request,
     check_login,
+    completion_text,
+    consume_telegram_commands,
     make_server,
     public_error,
 )
@@ -327,6 +330,130 @@ def test_telegram_panel_login_hides_the_session(tmp_path: Path):
     assert json.loads(body) == {"ok": True}
     assert (tmp_path / "telegram-user.session").read_text(encoding="utf-8").strip() == phrase
     server.shutdown()
+
+
+def test_completion_text_reads_reasoning_when_content_is_empty():
+    raw = json.dumps({"choices": [{"message": {"role": "assistant", "content": None, "reasoning_content": "pong"}}]})
+    assert completion_text(raw) == "pong"
+    assert completion_text("{") == ""
+
+
+def test_panel_list_comes_from_installed_profiles(tmp_path: Path):
+    home = tmp_path / "hermes"
+    visible = home / "profiles" / "ui-reverse"
+    visible.mkdir(parents=True)
+    (visible / "SOUL.md").write_text("# ui-reverse\n\nReads screenshots.\n", encoding="utf-8")
+    (visible / "distribution.yaml").write_text('description: "Screenshot study"\n', encoding="utf-8")
+    hidden = home / "profiles" / "old-bot"
+    hidden.mkdir()
+    (hidden / "SOUL.md").write_text("# Old Bot\n", encoding="utf-8")
+    (hidden / "ARCHIVED").write_text("archived\n", encoding="utf-8")
+    notes = home / "profiles" / "field-notes"
+    notes.mkdir()
+    (notes / "SOUL.md").write_text("# Field Notes\n", encoding="utf-8")
+    (home / "telegram-topics.json").write_text(
+        json.dumps({"chat_id": "hidden", "topics": {"UI Reverse": "24", "General": "1", "Field Notes": "99"}}),
+        encoding="utf-8",
+    )
+    closed: list[str] = []
+    retired: list[str] = []
+    directory = AgentDirectory(
+        tmp_path / "agents.json",
+        tmp_path / "sessions.json",
+        hermes_home=home,
+        chat_id="-100200",
+        ensure_topic=lambda _agent: "99",
+        close_topic=lambda agent: closed.append(agent.id),
+        retire_profile=lambda agent: retired.append(agent.id),
+        rewrite_routes=lambda _routes: None,
+    )
+    public = directory.list_public()
+    ids = [item["id"] for item in public]
+    assert ids == ["general", "field-notes", "ui-reverse"]
+    assert "developer" not in ids
+    ui = next(item for item in public if item["id"] == "ui-reverse")
+    assert ui["name"] == "UI Reverse"
+    assert ui["topic_id"] == "24"
+    assert "chat_id" not in (home / "telegram-topics.json").read_text(encoding="utf-8") or "hidden" in (home / "telegram-topics.json").read_text(encoding="utf-8")
+    directory.archive("field-notes")
+    assert "Field Notes" not in (home / "telegram-topics.json").read_text(encoding="utf-8")
+    assert "hidden" in (home / "telegram-topics.json").read_text(encoding="utf-8")
+    assert (notes / "ARCHIVED").is_file()
+    assert closed == ["field-notes"]
+    assert retired == ["field-notes"]
+    assert "field-notes" not in [item["id"] for item in directory.list_public()]
+    assert discover_agents(home)["ui-reverse"].name == "UI Reverse"
+
+
+def test_telegram_command_is_not_replayed_then_creates(tmp_path: Path):
+    import sqlite3
+
+    home = tmp_path / "hermes"
+    (home / "profiles" / "general").mkdir(parents=True)
+    (home / "profiles" / "general" / "SOUL.md").write_text("# general\n", encoding="utf-8")
+    database = home / "state.db"
+    connection = sqlite3.connect(database)
+    connection.execute("create table sessions (id text, thread_id text)")
+    connection.execute("create table messages (id integer, session_id text, role text, content text)")
+    connection.execute("insert into sessions values ('s1', '1')")
+    connection.execute("insert into messages values (1, 's1', 'user', '/novoagente Old Name — already there')")
+    connection.commit()
+    connection.close()
+
+    def install(agent: Agent, files: dict[str, str]) -> None:
+        folder = home / "profiles" / agent.id
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, text in files.items():
+            (folder / name).write_text(text, encoding="utf-8")
+
+    directory = AgentDirectory(
+        tmp_path / "agents.json",
+        tmp_path / "sessions.json",
+        hermes_home=home,
+        install_profile=install,
+        ensure_topic=lambda _agent: "15",
+        rewrite_routes=lambda _routes: None,
+    )
+    assert consume_telegram_commands(directory, home) == 0
+    assert "old-name" not in directory.agents
+    connection = sqlite3.connect(database)
+    connection.execute("insert into messages values (2, 's1', 'user', '/novoagente Field Notes — ledger')")
+    connection.execute("insert into messages values (3, 's1', 'user', '/v4')")
+    connection.commit()
+    connection.close()
+    assert consume_telegram_commands(directory, home) == 2
+    assert (home / "profiles" / "field-notes" / "SOUL.md").is_file()
+    assert directory.active_model("panel:general") == PRO_MODEL or directory.active_model("telegram") == PRO_MODEL
+
+
+def test_installed_profile_is_owned_like_the_hermes_user(tmp_path: Path):
+    from hermes_swarm.bot_host import install_on_host
+
+    home = tmp_path / "hermes"
+    (home / "profiles" / "developer").mkdir(parents=True)
+    agent = Agent("field-notes", "Field Notes", "ledger", "Cite sources.")
+
+    def runner(_argv, check=False, capture_output=True, text=True):
+        del check, capture_output, text
+
+        class Done:
+            returncode = 0
+            stderr = ""
+            stdout = ""
+
+        return Done()
+
+    install_on_host(
+        agent,
+        {"SOUL.md": "# hi\n", "config.yaml": "model: {}\n", "distribution.yaml": "name: field-notes\n"},
+        home=home,
+        runner=runner,
+    )
+    folder = home / "profiles" / "field-notes"
+    assert folder.stat().st_mode & 0o777 == 0o755
+    assert (folder / "SOUL.md").stat().st_mode & 0o777 == 0o644
+    assert (folder / "distribution.yaml").stat().st_mode & 0o777 == 0o644
+    assert (folder / "config.yaml").stat().st_mode & 0o777 == 0o600
 
 
 def test_topic_route_shape():

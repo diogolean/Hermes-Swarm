@@ -81,6 +81,85 @@ def builtin_agents() -> list[Agent]:
     ]
 
 
+def profile_title(profile_id: str, heading: str = "") -> str:
+    """Human title for a Hermes profile. The id stays the registry key."""
+    special = {"ui-reverse": "UI Reverse", "general": "General"}
+    if profile_id in special:
+        return special[profile_id]
+    clean = heading.strip()
+    if clean and clean.lower() not in {profile_id, profile_id.replace("-", " ")} and len(clean) <= 48:
+        return clean
+    return profile_id.replace("-", " ").title()
+
+
+def _profile_text(path: Path) -> tuple[str, str, str]:
+    """Name, description, and instructions from a profile directory. Config is not read."""
+    heading = ""
+    instructions = ""
+    description = ""
+    soul = path / "SOUL.md"
+    if soul.is_file():
+        text = soul.read_text(encoding="utf-8", errors="replace")
+        instructions = text.strip()[:4000]
+        for line in text.splitlines():
+            if line.startswith("# "):
+                heading = line[2:].strip()
+                break
+    readme = path / "README.md"
+    if readme.is_file():
+        first = readme.read_text(encoding="utf-8", errors="replace").strip().splitlines()
+        if first:
+            description = first[0][:240]
+    dist = path / "distribution.yaml"
+    if dist.is_file():
+        for line in dist.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("description:"):
+                description = line.split(":", 1)[1].strip().strip("'\"")[:240]
+                break
+    return heading, description, instructions
+
+
+def discover_agents(home: Path) -> dict[str, Agent]:
+    """Agents installed on this Hermes host. The panel does not keep its own list.
+
+    ``default`` is the root profile and is shown as General. Every other
+    directory under ``profiles/`` is an agent, including ones created by the
+    Hermes CLI. An ``ARCHIVED`` file hides the agent.
+    """
+    agents: dict[str, Agent] = {}
+    profiles = home / "profiles"
+    general_dir = profiles / "general"
+    source = general_dir if (general_dir / "SOUL.md").is_file() or (general_dir / "config.yaml").is_file() else home
+    heading, description, instructions = _profile_text(source)
+    agents["general"] = Agent(
+        id="general",
+        name="General",
+        description=description or "Everyday questions and coordination.",
+        instructions=instructions,
+        avatar_seed="general",
+        builtin=True,
+        archived=(general_dir / "ARCHIVED").is_file(),
+    )
+    if not profiles.is_dir():
+        return agents
+    for path in sorted(profiles.iterdir()):
+        if not path.is_dir() or path.name.startswith(".") or path.name == "general":
+            continue
+        if not (path / "config.yaml").is_file() and not (path / "SOUL.md").is_file():
+            continue
+        heading, description, instructions = _profile_text(path)
+        agents[path.name] = Agent(
+            id=path.name,
+            name=profile_title(path.name, heading),
+            description=description,
+            instructions=instructions,
+            avatar_seed=path.name,
+            builtin=path.name in BUILTIN_IDS,
+            archived=(path / "ARCHIVED").is_file(),
+        )
+    return agents
+
+
 def parse_novoagente(text: str) -> tuple[str, str]:
     """Parse ``/novoagente Nome — description`` from an allowlisted sender."""
     match = _NOVO.match(text.strip())
