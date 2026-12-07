@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 from typing import Callable
 
-from hermes_swarm.bot_agents import Agent, profile_files
+from hermes_swarm.bot_agents import Agent, dump_store, profile_files
 from hermes_swarm.bot_ui import AgentDirectory
 from hermes_swarm.telegram_topics import install_routes, telegram_method
 
@@ -174,10 +174,16 @@ def live_directory(store: Path, sessions: Path) -> AgentDirectory:
     topics_path = home / "telegram-topics.json"
     topics = {}
     if topics_path.is_file():
-        loaded = json.loads(topics_path.read_text(encoding="utf-8"))
-        topics = loaded.get("topics") or {}
+        try:
+            loaded = json.loads(topics_path.read_text(encoding="utf-8"))
+            topics = loaded.get("topics") or {}
+        except (OSError, json.JSONDecodeError):
+            topics = {}
     if apply_topic_map(directory.agents, topics):
-        directory.save()
+        try:
+            directory.save()
+        except Exception:
+            dump_store(directory.store_path, directory.agents)
     return directory
 
 
