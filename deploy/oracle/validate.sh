@@ -36,6 +36,9 @@ for service in (gateway, dashboard):
     for port in service["ports"]:
         if not str(port).startswith("127.0.0.1:"):
             sys.exit(f"port is not loopback-only: {port}")
+health = dashboard.get("environment", {}).get("GATEWAY_HEALTH_URL")
+if health != "http://gateway:8642/health":
+    sys.exit("dashboard is missing the compose-network gateway health URL")
 print("ok compose")
 PY
 

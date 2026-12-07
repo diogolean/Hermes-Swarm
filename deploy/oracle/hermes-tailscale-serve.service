@@ -5,3 +5,4 @@ After=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/timeout 20 /usr/bin/tailscale serve --bg --yes http://127.0.0.1:9119
+ExecStart=/usr/bin/timeout 20 /usr/bin/tailscale serve --bg --yes --https=8443 http://127.0.0.1:9120

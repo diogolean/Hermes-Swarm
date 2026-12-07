@@ -20,4 +20,13 @@ First Hermes Swarm control-plane drop.
 - The VM joined the tailnet as `hermes-swarm`. MagicDNS is `https://hermes-swarm.tail4bd83a.ts.net`. Serve stays off until the tailnet admin enables it. Funnel is not used.
 - The native Telegram gateway polls as `@HermesSwarmCoreBot` for one allowed user. Forum topics are created after the first group message, because `getUpdates` had no chat id.
 
-Not in this version: a public URL, Open WebUI, a PWA, or Tailscale Funnel.
+- Tailscale Serve is on for the native dashboard at the MagicDNS root. Funnel is not used.
+- Hermes Swarm Bot is a separate tailnet site on port 8443. The saved model stays `deepseek-flash`. `deepseek-v4-pro` is chosen per topic with `/v4` and `/flash`, and per chat with the panel toggle.
+- Named profiles inherit the DeepSeek provider and key from the host secret file. `hermes-swarm profile-health` fails if any installed profile cannot reach `deepseek-flash`.
+- The dashboard probes the gateway over the Compose network, so a gateway recreate no longer leaves Gateway Status stopped. Host port 8642 stays on loopback.
+- Swarm Bot has a Conexões catalog for presets, a remote MCP URL, a pinned stdio command, and a REST token name. Agents start with no connection. Send, delete, and publish wait for approval, and a five-minute timeout denies them. Secret values are refused.
+- The panel transcript is the Hermes `state.db` session for that agent's Telegram topic. A reply is requested from Hermes and written back onto that same row. The browser does not keep a copy.
+- Conexões accepts the Desktop Google client JSON and the Telegram API id, hash, and phone from the panel. The files are mode 600 and the values are not returned.
+- Google, Telegram personal, and GitHub connect natively. Google is a Desktop OAuth client with the loopback redirect `http://127.0.0.1:53682/oauth/google/callback`. Notion, Slack, and Linear use OAuth dynamic registration. Pipedream is not used. The panel chat creates a Hermes session before it asks the model to reply.
+
+Not in this version: a public URL, Open WebUI, or Tailscale Funnel.

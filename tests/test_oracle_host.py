@@ -81,6 +81,8 @@ def test_oracle_compose_is_loopback_and_uses_the_host_directory():
     assert dashboard["volumes"] == ["/srv/hermes:/opt/data"]
     assert gateway["restart"] == "unless-stopped"
     assert all(str(port).startswith("127.0.0.1:") for port in gateway["ports"] + dashboard["ports"])
+    assert dashboard["environment"]["GATEWAY_HEALTH_URL"] == "http://gateway:8642/health"
+    assert gateway["environment"]["API_SERVER_HOST"] == "0.0.0.0"
     assert "docker.sock" not in text
     assert "privileged" not in text
     assert "DEEPSEEK_API_KEY=" not in text

@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 authors = [{name = "Hermes Swarm contributors"}]
-dependencies = ["PyYAML>=6"]
+dependencies = ["PyYAML>=6", "cryptography>=42"]
 
 [project.scripts]
 hermes-swarm = "hermes_swarm.cli:main"

@@ -1,0 +1,4 @@
+name: swarm-bot
+version: 0.1.0
+description: Per-topic model switch and agent creation for Hermes Swarm Bot.
+author: Hermes Swarm

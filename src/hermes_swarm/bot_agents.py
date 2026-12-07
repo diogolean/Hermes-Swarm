@@ -1,0 +1,308 @@
+"""Agent definitions for Hermes Swarm Bot.
+
+Definitions live on the Hermes host, never in git. The cheap model is the
+default. The stronger model is a per-session choice.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import re
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Mapping
+
+FLASH_MODEL = "deepseek-flash"
+PRO_MODEL = "deepseek-v4-pro"
+MODELS = (FLASH_MODEL, PRO_MODEL)
+TOOL_CATALOG = ("web", "memory", "todo", "clarify", "file", "terminal", "vision")
+BUILTIN_IDS = ("general", "developer", "research", "automation", "media")
+_SLUG = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
+_NOVO = re.compile(
+    r"^/novoagente\s+(.+?)\s+(?:—|--|-)\s+(\S.*)$",
+    re.IGNORECASE,
+)
+
+
+class AgentError(ValueError):
+    """An agent definition cannot be saved."""
+
+
+@dataclass
+class Agent:
+    id: str
+    name: str
+    description: str
+    instructions: str
+    model: str = FLASH_MODEL
+    tools: list[str] = field(default_factory=lambda: ["web", "memory", "todo", "clarify"])
+    avatar_seed: str = ""
+    archived: bool = False
+    topic_id: str = ""
+    builtin: bool = False
+
+    def public(self) -> dict[str, Any]:
+        data = asdict(self)
+        data["avatar"] = polygon_svg(self.avatar_seed or self.id)
+        data["active_model"] = self.model if self.model in MODELS else FLASH_MODEL
+        return data
+
+
+def slugify(name: str) -> str:
+    text = name.strip().lower()
+    text = re.sub(r"[^a-z0-9]+", "-", text).strip("-")
+    text = re.sub(r"-{2,}", "-", text)
+    if not text or not _SLUG.match(text):
+        raise AgentError("agent name must become a short lowercase id")
+    return text
+
+
+def builtin_agents() -> list[Agent]:
+    seeds = {
+        "general": "Everyday questions and coordination.",
+        "developer": "Software changes, debugging, and review.",
+        "research": "Sourced research with citations.",
+        "automation": "Scheduled jobs and webhooks.",
+        "media": "Image, video, and speech tasks.",
+    }
+    return [
+        Agent(
+            id=name,
+            name=name.title(),
+            description=blurb,
+            instructions=f"You are the Hermes Swarm {name} agent. {blurb}",
+            avatar_seed=name,
+            builtin=True,
+        )
+        for name, blurb in seeds.items()
+    ]
+
+
+def parse_novoagente(text: str) -> tuple[str, str]:
+    """Parse ``/novoagente Nome — description`` from an allowlisted sender."""
+    match = _NOVO.match(text.strip())
+    if not match:
+        raise AgentError("use /novoagente Nome — description")
+    name, description = match.group(1).strip(), match.group(2).strip()
+    if not name or not description:
+        raise AgentError("name and description are required")
+    slugify(name)
+    return name, description
+
+
+def parse_model_command(text: str) -> str | None:
+    """Return the model id for /v4 or /flash. Other text is not a switch."""
+    word = text.strip().split()[0].lower() if text.strip() else ""
+    if word == "/v4":
+        return PRO_MODEL
+    if word == "/flash":
+        return FLASH_MODEL
+    return None
+
+
+def gateway_override(model: str) -> dict[str, str] | None:
+    """Persisted gateway override. Flash clears it so the config default stays flash."""
+    if model == FLASH_MODEL:
+        return None
+    if model == PRO_MODEL:
+        return {"model": PRO_MODEL, "provider": "deepseek"}
+    raise AgentError("unknown model")
+
+
+def model_reply(model: str) -> str:
+    if model not in MODELS:
+        raise AgentError("unknown model")
+    return f"Active model: {model}. This topic only. Default stays {FLASH_MODEL}."
+
+
+def normalize_tools(tools: list[str]) -> list[str]:
+    chosen = []
+    for name in tools:
+        if name not in TOOL_CATALOG:
+            raise AgentError(f"unknown tool {name}")
+        if name not in chosen:
+            chosen.append(name)
+    if not chosen:
+        raise AgentError("pick at least one tool")
+    return chosen
+
+
+def validate_agent(agent: Agent, existing: Mapping[str, Agent]) -> None:
+    if not _SLUG.match(agent.id):
+        raise AgentError("agent id is not a usable profile name")
+    if agent.id in existing:
+        raise AgentError("an agent with that name already exists")
+    if not agent.name.strip():
+        raise AgentError("name is required")
+    if agent.model not in MODELS:
+        raise AgentError("default model must be deepseek-flash or deepseek-v4-pro")
+    if agent.model != FLASH_MODEL:
+        raise AgentError("the saved default stays deepseek-flash")
+    agent.tools = normalize_tools(list(agent.tools))
+    other = existing.get(agent.id)
+    if other is None:
+        for known in existing.values():
+            if known.name.lower() == agent.name.lower():
+                raise AgentError("an agent with that name already exists")
+    if not agent.avatar_seed:
+        agent.avatar_seed = agent.id
+
+
+def polygon_svg(seed: str) -> str:
+    """A unique polygon mark. Colors stay inside the Swarm Bot palette."""
+    digest = hashlib.sha256(seed.encode("utf-8")).digest()
+    sides = 5 + (digest[0] % 3)
+    points: list[str] = []
+    for index in range(sides):
+        radius = 18 + (digest[1 + index] % 14)
+        # Evenly spaced vertices with a stable radius jitter.
+        angle = -math.pi / 2 + index * (2 * math.pi / sides)
+        x = 32 + radius * math.cos(angle)
+        y = 32 + radius * math.sin(angle)
+        points.append(f"{x:.1f},{y:.1f}")
+    stroke = "#E0B44C" if digest[8] % 2 == 0 else "#1ECAD3"
+    return (
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>"
+        f"<polygon points='{' '.join(points)}' fill='#101417' stroke='{stroke}' stroke-width='2'/>"
+        "</svg>"
+    )
+
+
+def load_store(path: Path) -> dict[str, Agent]:
+    agents = {agent.id: agent for agent in builtin_agents()}
+    if not path.is_file():
+        return agents
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    for item in raw.get("agents") or []:
+        if not isinstance(item, dict):
+            continue
+        agent = Agent(
+            id=str(item.get("id") or ""),
+            name=str(item.get("name") or ""),
+            description=str(item.get("description") or ""),
+            instructions=str(item.get("instructions") or ""),
+            model=FLASH_MODEL if item.get("model") != PRO_MODEL else FLASH_MODEL,
+            tools=list(item.get("tools") or ["web", "memory"]),
+            avatar_seed=str(item.get("avatar_seed") or item.get("id") or ""),
+            archived=bool(item.get("archived")),
+            topic_id=str(item.get("topic_id") or ""),
+            builtin=str(item.get("id") or "") in BUILTIN_IDS,
+        )
+        # Persisted default is always flash. A stored pro value is ignored.
+        agent.model = FLASH_MODEL
+        agents[agent.id] = agent
+    return agents
+
+
+def _give_to_bot_owner(path: Path) -> None:
+    owner = os.environ.get("HERMES_SWARM_BOT_OWNER", "")
+    if ":" not in owner:
+        return
+    uid, gid = owner.split(":", 1)
+    os.chown(path, int(uid), int(gid))
+
+
+def dump_store(path: Path, agents: Mapping[str, Agent]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "agents": [asdict(agent) for agent in agents.values()],
+    }
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    path.chmod(0o600)
+    _give_to_bot_owner(path)
+
+
+def profile_files(agent: Agent) -> dict[str, str]:
+    """Files for a Hermes profile. The default model is deepseek-flash. The key is not included."""
+    from hermes_swarm.profile_provider import MODEL_BLOCK
+
+    tools = ", ".join(agent.tools)
+    config = "\n".join(
+        [
+            f"# Hermes Swarm agent: {agent.id}",
+            MODEL_BLOCK,
+            "memory:",
+            "  memory_enabled: true",
+            "platform_toolsets:",
+            "  cli:",
+            *[f"    - {name}" for name in agent.tools],
+            "  telegram:",
+            *[f"    - {name}" for name in agent.tools],
+            "",
+        ]
+    )
+    soul = "\n".join(
+        [
+            f"# {agent.name}",
+            "",
+            agent.instructions.strip() or agent.description.strip(),
+            "",
+            f"Tools you may use: {tools}.",
+            f"The default model is {FLASH_MODEL}. Do not switch models unless the user asks.",
+            "",
+        ]
+    )
+    distribution = "\n".join(
+        [
+            f"name: {agent.id}",
+            "version: 0.1.0",
+            f"description: {json.dumps(agent.description.strip() or agent.name)}",
+            'hermes_requires: ">=0.23.0"',
+            "author: Hermes Swarm",
+            "license: MIT",
+            "",
+        ]
+    )
+    return {
+        "SOUL.md": soul,
+        "config.yaml": config,
+        "README.md": agent.description.strip() + "\n",
+        "distribution.yaml": distribution,
+    }
+
+
+def topic_routes(chat_id: str, agents: Mapping[str, Agent], user_ids: tuple[str, ...]) -> list[dict[str, str]]:
+    """Pin each open agent topic to its profile. Archived agents stay out of the routes."""
+    routes: list[dict[str, str]] = []
+    for agent in agents.values():
+        if agent.archived:
+            continue
+        thread_id = agent.topic_id or ("1" if agent.id == "general" else "")
+        if not thread_id:
+            continue
+        routes.append(
+            {
+                "name": agent.id,
+                "platform": "telegram",
+                "profile": agent.id,
+                "chat_id": chat_id,
+                "thread_id": thread_id,
+            }
+        )
+    for user_id in user_ids:
+        routes.append(
+            {
+                "name": f"dm-{user_id}",
+                "platform": "telegram",
+                "profile": "general",
+                "chat_id": user_id,
+            }
+        )
+    return routes
+
+
+def session_model(store: Mapping[str, str], session_key: str) -> str:
+    model = store.get(session_key) or FLASH_MODEL
+    return model if model in MODELS else FLASH_MODEL
+
+
+def set_session_model(store: dict[str, str], session_key: str, model: str) -> str:
+    if model not in MODELS:
+        raise AgentError("unknown model")
+    if not session_key.strip():
+        raise AgentError("session key is required")
+    store[session_key] = model
+    return model

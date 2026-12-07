@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#07090b">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>Hermes Swarm Bot</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon-192.png">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <div id="login" class="login">
+    <form id="login-form">
+      <p class="mark">Hermes Swarm Bot</p>
+      <h1>Sign in</h1>
+      <label>Username <input name="username" autocomplete="username" value="diogo" required></label>
+      <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+      <button type="submit">Enter</button>
+      <p id="login-error" class="error"></p>
+    </form>
+  </div>
+  <div id="app" class="app" hidden>
+    <aside id="sidebar" class="sidebar">
+      <div class="brand">
+        <span class="mark">Hermes Swarm Bot</span>
+        <button id="close-sidebar" class="icon-button" type="button" aria-label="Close agents">×</button>
+      </div>
+      <button id="new-agent" class="new-agent" type="button">New agent</button>
+      <button id="open-connections" class="new-agent" type="button">Conexões</button>
+      <ul id="agents"></ul>
+    </aside>
+    <main class="chat">
+      <header class="chat-bar">
+        <button id="open-sidebar" class="icon-button" type="button" aria-label="Agents">☰</button>
+        <div>
+          <h2 id="agent-name">General</h2>
+          <p id="agent-desc"></p>
+        </div>
+        <div class="model-switch" role="group" aria-label="Model">
+          <button id="use-flash" type="button" class="model-choice is-active">Flash</button>
+          <button id="use-v4" type="button" class="model-choice model-v4">V4 Pro</button>
+        </div>
+        <button id="open-panel" class="icon-button" type="button" aria-label="Agent details">✎</button>
+      </header>
+      <p id="model-line" class="model-line">Active model: deepseek-flash</p>
+      <div id="transcript" class="transcript"></div>
+      <section id="connections" class="connections" hidden>
+        <h2 class="gold">Conexões</h2>
+        <p class="hint">Google, Telegram pessoal e GitHub são nativos. Notion, Slack e Linear conectam por OAuth automático. Enviar, apagar e publicar pedem a sua aprovação.</p>
+        <form id="google-client" class="connection-form">
+          <label>Cliente OAuth do Google (tipo Computador)
+            <input id="google-client-file" type="file" accept="application/json,.json" required>
+          </label>
+          <button class="is-primary" type="submit">Guardar cliente</button>
+          <p id="google-client-status" class="status"></p>
+        </form>
+        <form id="telegram-secrets" class="connection-form">
+          <label>API ID <input id="telegram-api-id" type="password" autocomplete="off" inputmode="numeric" required></label>
+          <label>API hash <input id="telegram-api-hash" type="password" autocomplete="off" required></label>
+          <label>Telefone <input id="telegram-phone" type="password" autocomplete="off" required></label>
+          <button class="is-primary" type="submit">Guardar Telegram</button>
+          <p id="telegram-secret-status" class="status"></p>
+        </form>
+        <form id="google-paste" hidden>
+          <label>Endereço do Google <input id="google-redirect" autocomplete="off" placeholder="http://127.0.0.1:53682/oauth/google/callback?..."></label>
+          <button class="is-primary" type="submit">Concluir</button>
+        </form>
+        <form id="telegram-login" hidden>
+          <label>Código do Telegram <input id="telegram-code" inputmode="numeric" autocomplete="one-time-code"></label>
+          <label>Senha da nuvem, se o Telegram pedir <input id="telegram-password" type="password" autocomplete="current-password"></label>
+          <button class="is-primary" type="submit">Entrar</button>
+        </form>
+        <p id="connection-error" class="error"></p>
+        <div id="connection-list"></div>
+        <form id="connection-form" class="connection-form">
+          <label>Name <input id="connection-title" required></label>
+          <label>Kind
+            <select id="connection-kind">
+              <option value="remote">MCP URL</option>
+              <option value="stdio">Pinned command</option>
+              <option value="rest">REST token</option>
+            </select>
+          </label>
+          <label>URL or pinned package <input id="connection-target" required></label>
+          <label>Secret name <input id="connection-secret" placeholder="BILLING_TOKEN"></label>
+          <button type="submit">Add</button>
+        </form>
+      </section>
+      <form id="composer" class="composer">
+        <textarea id="message" rows="1" placeholder="Message this agent" required></textarea>
+        <button type="submit">Send</button>
+      </form>
+    </main>
+    <aside id="panel" class="panel">
+      <div class="brand">
+        <span class="gold">Agent</span>
+        <button id="close-panel" class="icon-button" type="button" aria-label="Close panel">×</button>
+      </div>
+      <form id="editor">
+        <div id="avatar" class="avatar"></div>
+        <button id="regen" type="button" class="ghost">Regenerate avatar</button>
+        <label>Name <input id="field-name" required></label>
+        <label>Description <textarea id="field-desc" rows="2"></textarea></label>
+        <label>Instructions <textarea id="field-soul" rows="5"></textarea></label>
+        <p class="hint">Saved default is deepseek-flash. V4 Pro is the chat toggle only.</p>
+        <fieldset>
+          <legend>Tools</legend>
+          <div id="tools"></div>
+        </fieldset>
+        <div class="row">
+          <button type="submit">Save</button>
+          <button id="archive" type="button" class="ghost">Archive</button>
+        </div>
+        <p id="form-error" class="error"></p>
+      </form>
+      <section class="tasks">
+        <h3 class="gold">Tasks</h3>
+        <ul id="tasks"><li>No pending approvals</li></ul>
+      </section>
+    </aside>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>

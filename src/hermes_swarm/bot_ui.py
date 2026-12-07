@@ -1,0 +1,958 @@
+"""Hermes Swarm Bot: a loopback UI in front of the Hermes API.
+
+The browser never receives the gateway API key. Agent files and the
+password stay on the host.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import re
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Callable
+from urllib.parse import parse_qs, urlparse
+
+from hermes_swarm.bot_agents import (
+    FLASH_MODEL,
+    MODELS,
+    PRO_MODEL,
+    Agent,
+    AgentError,
+    dump_store,
+    _give_to_bot_owner,
+    load_store,
+    model_reply,
+    parse_model_command,
+    parse_novoagente,
+    polygon_svg,
+    profile_files,
+    session_model,
+    set_session_model,
+    slugify,
+    topic_routes,
+    validate_agent,
+)
+from hermes_swarm.connections import Catalog, ConnectionError
+from hermes_swarm.paths import repo_root
+
+WEB_ROOT = repo_root() / "web" / "swarm-bot"
+USERNAME = "diogo"
+
+
+class BotUIError(ValueError):
+    """The UI request cannot be completed."""
+
+
+def sign_session(secret: bytes, username: str, now: int | None = None) -> str:
+    issued = int(time.time() if now is None else now)
+    payload = f"{username}.{issued}".encode()
+    digest = hmac.new(secret, payload, hashlib.sha256).hexdigest()
+    return f"{username}.{issued}.{digest}"
+
+
+def read_session(secret: bytes, token: str, now: int | None = None) -> str:
+    parts = token.split(".")
+    if len(parts) != 3:
+        raise BotUIError("sign in required")
+    username, issued_text, digest = parts
+    try:
+        issued = int(issued_text)
+    except ValueError as exc:
+        raise BotUIError("sign in required") from exc
+    current = int(time.time() if now is None else now)
+    if current - issued > 60 * 60 * 12 or issued > current + 30:
+        raise BotUIError("sign in required")
+    expected = hmac.new(secret, f"{username}.{issued}".encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, digest):
+        raise BotUIError("sign in required")
+    return username
+
+
+def check_login(username: str, password: str, expected_password: str) -> bool:
+    given_user = username.strip().encode()
+    given_pass = password.encode()
+    user_ok = hmac.compare_digest(given_user, USERNAME.encode()) if len(given_user) == len(USERNAME) else False
+    pass_ok = hmac.compare_digest(given_pass, expected_password.encode()) if len(given_pass) == len(expected_password.encode()) else False
+    return user_ok and pass_ok
+
+
+_PROFILE = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
+
+
+def profile_api_root(api_base: str, profile: str) -> str:
+    base = api_base.rstrip("/")
+    if profile in {"", "default"}:
+        return base
+    if not _PROFILE.fullmatch(profile):
+        raise BotUIError("unknown profile")
+    return f"{base}/p/{profile}"
+
+
+def completion_request(
+    api_base: str,
+    api_key: str,
+    profile: str,
+    model: str,
+    messages: list[dict[str, str]],
+) -> urllib.request.Request:
+    if model not in MODELS:
+        raise BotUIError("unknown model")
+    url = f"{profile_api_root(api_base, profile)}/v1/chat/completions"
+    return urllib.request.Request(
+        url,
+        data=json.dumps({"model": model, "messages": messages}).encode(),
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        method="POST",
+    )
+
+
+def completion_text(raw: str) -> str:
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return ""
+    choices = payload.get("choices") if isinstance(payload, dict) else None
+    if not choices or not isinstance(choices[0], dict):
+        return ""
+    message = choices[0].get("message") or {}
+    content = message.get("content") if isinstance(message, dict) else ""
+    return content.strip() if isinstance(content, str) else ""
+
+
+def chat_request(api_base: str, api_key: str, profile: str, session_id: str, message: str, model: str) -> urllib.request.Request:
+    if model not in MODELS:
+        raise BotUIError("unknown model")
+    body = {"message": message, "model": model, "provider": "deepseek"}
+    url = f"{profile_api_root(api_base, profile)}/api/sessions/{session_id}/chat/stream"
+    return urllib.request.Request(
+        url,
+        data=json.dumps(body).encode(),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+        },
+        method="POST",
+    )
+
+
+def create_session_request(api_base: str, api_key: str, profile: str, session_id: str) -> urllib.request.Request:
+    url = f"{profile_api_root(api_base, profile)}/api/sessions"
+    return urllib.request.Request(
+        url,
+        data=json.dumps({"id": session_id}).encode(),
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        method="POST",
+    )
+
+
+def history_request(api_base: str, api_key: str, profile: str, session_id: str) -> urllib.request.Request:
+    url = f"{profile_api_root(api_base, profile)}/api/sessions/{session_id}/messages"
+    return urllib.request.Request(url, headers={"Authorization": f"Bearer {api_key}"})
+
+
+def telegram_session_id(db: Path, thread_id: str) -> str:
+    from hermes_swarm.hermes_transcript import find_thread_session
+
+    return find_thread_session(db, thread_id)
+
+
+def resolve_chat_target(home: Path | None, agent: Agent) -> tuple[str, str]:
+    """Use the Hermes session Telegram already writes for this topic."""
+    from hermes_swarm.hermes_transcript import resolve_chat_target as shared_target
+
+    return shared_target(home, agent)
+
+
+def message_lines(payload: dict) -> list[dict[str, str]]:
+    rows = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        return []
+    lines = []
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        content = item.get("content")
+        if role in {"user", "assistant"} and isinstance(content, str) and content.strip():
+            lines.append({"role": role, "text": content})
+    return lines
+
+
+def _sse_text(raw: str) -> str:
+    deltas: list[str] = []
+    completed = ""
+    event = ""
+    for line in raw.splitlines():
+        if line.startswith("event:"):
+            event = line.split(":", 1)[1].strip()
+            continue
+        if not line.startswith("data:"):
+            continue
+        try:
+            payload = json.loads(line[5:].strip() or "{}")
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        if event in {"", "assistant.delta"}:
+            delta = payload.get("delta") or ""
+            if isinstance(delta, str):
+                deltas.append(delta)
+        elif event == "assistant.completed":
+            content = payload.get("content")
+            if isinstance(content, str):
+                completed = content
+    text = "".join(deltas).strip()
+    return text or completed.strip()
+
+
+def secret_from_env_file(name: str, path: Path) -> str:
+    """Read one assignment from an env file. The value is never logged."""
+    if not path.is_file():
+        return ""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, value = stripped.split("=", 1)
+        if key.strip() == name:
+            return value.strip().strip("'\"")
+    return ""
+
+
+def public_error(text: str, secret: str) -> str:
+    if secret and secret in text:
+        return "gateway request failed"
+    return text[:240]
+
+
+class AgentDirectory:
+    """Create, edit, and archive agents. Telegram and Hermes calls are injected."""
+
+    def __init__(
+        self,
+        store_path: Path,
+        session_path: Path,
+        *,
+        chat_id: str = "",
+        user_ids: tuple[str, ...] = (),
+        install_profile: Callable[[Agent, dict[str, str]], None] | None = None,
+        ensure_topic: Callable[[Agent], str] | None = None,
+        close_topic: Callable[[Agent], None] | None = None,
+        rewrite_routes: Callable[[list[dict[str, str]]], None] | None = None,
+    ) -> None:
+        self.store_path = store_path
+        self.session_path = session_path
+        self.chat_id = chat_id
+        self.user_ids = user_ids
+        self.install_profile = install_profile or (lambda _agent, _files: None)
+        self.ensure_topic = ensure_topic or (lambda _agent: "")
+        self.close_topic = close_topic or (lambda _agent: None)
+        self.rewrite_routes = rewrite_routes or (lambda _routes: None)
+        self.agents = load_store(store_path)
+        self.sessions = self._load_sessions()
+
+    def _load_sessions(self) -> dict[str, str]:
+        if not self.session_path.is_file():
+            return {}
+        raw = json.loads(self.session_path.read_text(encoding="utf-8"))
+        return {str(key): str(value) for key, value in (raw.get("sessions") or {}).items()}
+
+    def save(self) -> None:
+        dump_store(self.store_path, self.agents)
+        self.session_path.parent.mkdir(parents=True, exist_ok=True)
+        self.session_path.write_text(
+            json.dumps({"sessions": self.sessions}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        self.session_path.chmod(0o600)
+        _give_to_bot_owner(self.session_path)
+        if self.chat_id:
+            self.rewrite_routes(topic_routes(self.chat_id, self.agents, self.user_ids))
+
+    def list_public(self) -> list[dict]:
+        return [agent.public() for agent in self.agents.values()]
+
+    def create(self, fields: dict) -> Agent:
+        name = str(fields.get("name") or "").strip()
+        agent = Agent(
+            id=slugify(name),
+            name=name,
+            description=str(fields.get("description") or "").strip(),
+            instructions=str(fields.get("instructions") or fields.get("description") or "").strip(),
+            model=FLASH_MODEL,
+            tools=list(fields.get("tools") or ["web", "memory", "todo", "clarify"]),
+            avatar_seed=str(fields.get("avatar_seed") or ""),
+        )
+        validate_agent(agent, self.agents)
+        self.install_profile(agent, profile_files(agent))
+        agent.topic_id = self.ensure_topic(agent) or agent.topic_id
+        self.agents[agent.id] = agent
+        self.save()
+        return agent
+
+    def update(self, agent_id: str, fields: dict) -> Agent:
+        current = self.agents.get(agent_id)
+        if current is None:
+            raise AgentError("agent not found")
+        current.name = str(fields.get("name") or current.name).strip()
+        current.description = str(fields.get("description") or current.description).strip()
+        current.instructions = str(fields.get("instructions") or current.instructions).strip()
+        if "tools" in fields:
+            current.tools = list(fields["tools"])
+        if fields.get("avatar_seed"):
+            current.avatar_seed = str(fields["avatar_seed"])
+        current.model = FLASH_MODEL
+        validate_agent(current, {key: value for key, value in self.agents.items() if key != agent_id})
+        self.install_profile(current, profile_files(current))
+        if not current.topic_id:
+            current.topic_id = self.ensure_topic(current) or ""
+        self.agents[agent_id] = current
+        self.save()
+        return current
+
+    def archive(self, agent_id: str) -> Agent:
+        current = self.agents.get(agent_id)
+        if current is None:
+            raise AgentError("agent not found")
+        if agent_id == "general":
+            raise AgentError("the General topic stays open")
+        current.archived = True
+        self.close_topic(current)
+        self.agents[agent_id] = current
+        self.save()
+        return current
+
+    def command(self, text: str, session_key: str, user_allowed: bool) -> str | None:
+        switch = parse_model_command(text)
+        if switch:
+            set_session_model(self.sessions, session_key, switch)
+            self.save()
+            return model_reply(switch)
+        if not text.strip().lower().startswith("/novoagente"):
+            return None
+        if not user_allowed:
+            raise AgentError("only the allowed user can create agents")
+        name, description = parse_novoagente(text)
+        self.create({"name": name, "description": description, "instructions": description})
+        return f"Agent {name} is ready. Default model is {FLASH_MODEL}."
+
+    def active_model(self, session_key: str) -> str:
+        return session_model(self.sessions, session_key)
+
+
+def _cookie(header: str) -> str:
+    for part in header.split(";"):
+        name, _, value = part.strip().partition("=")
+        if name == "hsb":
+            return value
+    return ""
+
+
+class BotHandler(BaseHTTPRequestHandler):
+    directory: AgentDirectory
+    password: str
+    secret: bytes
+    api_base: str
+    api_key: str
+    web_root: Path
+    catalog: Catalog | None = None
+
+    def log_message(self, fmt: str, *args) -> None:
+        return
+
+    def _send(self, status: int, body: bytes, content_type: str, extra: dict[str, str] | None = None) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for key, value in (extra or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, status: int, payload: dict, extra: dict[str, str] | None = None) -> None:
+        self._send(status, json.dumps(payload).encode(), "application/json", extra)
+
+    def _read_json(self) -> dict:
+        length = int(self.headers.get("Content-Length") or "0")
+        if length > 100_000:
+            raise BotUIError("request is too large")
+        raw = self.rfile.read(length) if length else b"{}"
+        data = json.loads(raw.decode() or "{}")
+        if not isinstance(data, dict):
+            raise BotUIError("expected an object")
+        return data
+
+    def _user(self) -> str:
+        return read_session(self.secret, _cookie(self.headers.get("Cookie") or ""))
+
+    def do_GET(self) -> None:
+        path = urlparse(self.path).path
+        if path == "/oauth/google/callback":
+            self._google_callback()
+            return
+        if path == "/api/agents":
+            self._guard(lambda: self._json(200, {"agents": self.directory.list_public(), "models": list(MODELS), "default_model": FLASH_MODEL}))
+            return
+        if path == "/api/model":
+            query = parse_qs(urlparse(self.path).query)
+            key = (query.get("session") or ["panel"])[0]
+            self._guard(lambda: self._json(200, {"model": self.directory.active_model(key), "default_model": FLASH_MODEL}))
+            return
+        if path == "/api/tasks":
+            self._guard(lambda: self._json(200, {"tasks": [], "approvals": self._pending_approvals()}))
+            return
+        if path == "/api/transcript":
+            self._guard(self._transcript)
+            return
+        if path == "/api/connections":
+            self._guard(lambda: self._json(200, self._connections_view()))
+            return
+        if path == "/manifest.webmanifest":
+            self._file("manifest.webmanifest", "application/manifest+json")
+            return
+        if path in {"/", "/index.html"}:
+            self._file("index.html", "text/html; charset=utf-8")
+            return
+        name = path.lstrip("/")
+        if name in {"app.css", "app.js", "sw.js", "icon-192.png", "icon-512.png"}:
+            kind = "text/css" if name.endswith(".css") else "application/javascript" if name.endswith(".js") else "image/png"
+            self._file(name, kind)
+            return
+        self._send(404, b"not found", "text/plain")
+
+    def do_POST(self) -> None:
+        path = urlparse(self.path).path
+        try:
+            if path == "/api/login":
+                self._login()
+                return
+            if path == "/api/logout":
+                self._json(200, {"ok": True}, {"Set-Cookie": "hsb=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"})
+                return
+            self._user()
+            if path == "/api/agents":
+                agent = self.directory.create(self._read_json())
+                self._json(201, {"agent": agent.public()})
+                return
+            if path == "/api/model":
+                body = self._read_json()
+                model = str(body.get("model") or "")
+                key = str(body.get("session") or "panel")
+                if model not in MODELS:
+                    raise BotUIError("unknown model")
+                set_session_model(self.directory.sessions, key, model)
+                self.directory.save()
+                self._json(200, {"model": model, "note": model_reply(model)})
+                return
+            if path == "/api/chat":
+                self._chat()
+                return
+            if path == "/api/command":
+                body = self._read_json()
+                reply = self.directory.command(str(body.get("text") or ""), str(body.get("session") or "telegram"), True)
+                self._json(200, {"reply": reply or ""})
+                return
+            if path == "/api/connections":
+                self._add_connection()
+                return
+            if path == "/api/connections/google-client":
+                self._save_google_client()
+                return
+            if path == "/api/connections/telegram-secrets":
+                self._save_telegram_secrets()
+                return
+            if self._connection_action(path):
+                return
+            parts = path.strip("/").split("/")
+            if len(parts) == 4 and parts[:2] == ["api", "agents"] and parts[3] == "archive":
+                agent = self.directory.archive(parts[2])
+                self._json(200, {"agent": agent.public()})
+                return
+            if len(parts) == 4 and parts[:2] == ["api", "agents"] and parts[3] == "avatar":
+                agent = self.directory.update(parts[2], {"avatar_seed": f"{parts[2]}-{int(time.time())}"})
+                self._json(200, {"agent": agent.public(), "avatar": polygon_svg(agent.avatar_seed)})
+                return
+            self._json(404, {"error": "not found"})
+        except (AgentError, BotUIError, ConnectionError, json.JSONDecodeError) as exc:
+            self._json(400, {"error": public_error(str(exc), self.api_key)})
+
+    def do_PATCH(self) -> None:
+        try:
+            self._user()
+            parts = urlparse(self.path).path.strip("/").split("/")
+            if len(parts) != 3 or parts[:2] != ["api", "agents"]:
+                self._json(404, {"error": "not found"})
+                return
+            agent = self.directory.update(parts[2], self._read_json())
+            self._json(200, {"agent": agent.public()})
+        except (AgentError, BotUIError, json.JSONDecodeError) as exc:
+            self._json(400, {"error": public_error(str(exc), self.api_key)})
+
+    def _chat(self) -> None:
+        body = self._read_json()
+        profile = str(body.get("agent") or "")
+        message = str(body.get("message") or "").strip()
+        session_key = str(body.get("session") or profile or "panel")
+        if profile not in self.directory.agents or not message:
+            raise BotUIError("agent and message are required")
+        model = self.directory.active_model(session_key)
+        if os.environ.get("HERMES_SWARM_BOT_DEMO") == "1":
+            self._json(200, {"model": model, "reply": f"pong\n\n```python\nprint({profile!r})\n```"})
+            return
+        if not self.api_key:
+            self._json(503, {"error": "gateway api is not configured", "model": model})
+            return
+        agent = self.directory.agents[profile]
+        home = getattr(self, "hermes_home", None)
+        api_profile, session_id = resolve_chat_target(home, agent)
+        prior: list[dict[str, str]] = []
+        if home is not None:
+            from hermes_swarm.hermes_transcript import db_for_profile, read_transcript
+
+            prior = read_transcript(db_for_profile(home, api_profile), session_id)
+        messages = [{"role": item["role"], "content": item["text"]} for item in prior[-40:]]
+        messages.append({"role": "user", "content": message})
+        opener = getattr(self, "urlopen", urllib.request.urlopen)
+        request = completion_request(self.api_base, self.api_key, api_profile, model, messages)
+        try:
+            with opener(request, timeout=90) as response:
+                raw = response.read().decode("utf-8", "replace")
+        except Exception:
+            self._json(502, {"error": "gateway request failed", "model": model})
+            return
+        if self.api_key and self.api_key in raw:
+            raw = raw.replace(self.api_key, "")
+        reply = completion_text(raw)
+        if not reply:
+            self._json(502, {"error": "gateway request failed", "model": model})
+            return
+        self._persist_turn(home, api_profile, session_id, agent, message, reply)
+        self._json(200, {"model": model, "reply": reply, "session": session_id})
+
+    def _transcript(self) -> None:
+        from hermes_swarm.hermes_transcript import db_for_profile, read_transcript
+
+        query = parse_qs(urlparse(self.path).query)
+        profile = (query.get("agent") or [""])[0]
+        if profile not in self.directory.agents:
+            raise BotUIError("agent is required")
+        agent = self.directory.agents[profile]
+        home = getattr(self, "hermes_home", None)
+        api_profile, session_id = resolve_chat_target(home, agent)
+        messages: list[dict[str, str]] = []
+        if home is not None:
+            messages = read_transcript(db_for_profile(home, api_profile), session_id)
+        self._json(200, {"session": session_id, "profile": api_profile, "messages": messages})
+
+    def _persist_turn(self, home: Path | None, api_profile: str, session_id: str, agent: Agent, message: str, reply: str) -> None:
+        if home is None:
+            return
+        from hermes_swarm.hermes_transcript import append_turn, bind_thread, db_for_profile
+
+        db = db_for_profile(home, api_profile)
+        bind_thread(db, session_id, agent.id, self.directory.chat_id, agent.topic_id)
+        append_turn(db, session_id, message, reply)
+
+    def _connections_view(self) -> dict:
+        payload = self._catalog().public()
+        google_ready = self._google_client_path().is_file()
+        telegram_path = self._telegram_secret_path()
+        telegram_ready = all(secret_from_env_file(name, telegram_path) for name in ("TELEGRAM_API_ID", "TELEGRAM_API_HASH", "TELEGRAM_PHONE"))
+        payload["google_client"] = "cliente configurado" if google_ready else ""
+        payload["telegram_secrets"] = "configured" if telegram_ready else ""
+        for item in payload["connections"]:
+            if google_ready and item.get("provider") == "google":
+                item["missing"] = [name for name in item.get("missing") or [] if not str(name).startswith("GOOGLE_")]
+                if item.get("status") == "needs_secret" and not item["missing"]:
+                    item["status"] = "saved" if item.get("enabled") else "disabled"
+            if telegram_ready and item.get("provider") == "telegram":
+                item["missing"] = [name for name in item.get("missing") or [] if not str(name).startswith("TELEGRAM_")]
+                if item.get("status") == "needs_secret" and not item["missing"]:
+                    item["status"] = "needs_login"
+        return payload
+
+    def _save_google_client(self) -> None:
+        from hermes_swarm.google_connect import save_google_client
+
+        body = self._read_json()
+        raw = body.get("client")
+        if not isinstance(raw, str) or not raw.strip():
+            raise ConnectionError("google oauth client is not configured")
+        save_google_client(self._google_client_path(), raw)
+        self._json(200, {"ok": True, "status": "cliente configurado"})
+
+    def _save_telegram_secrets(self) -> None:
+        from hermes_swarm.telegram_login import save_telegram_credentials
+
+        body = self._read_json()
+        save_telegram_credentials(
+            self._telegram_secret_path(),
+            str(body.get("api_id") or ""),
+            str(body.get("api_hash") or ""),
+            str(body.get("phone") or ""),
+        )
+        self._json(200, {"ok": True})
+
+    def _catalog(self) -> Catalog:
+        if self.catalog is None:
+            raise BotUIError("connections are not configured")
+        return self.catalog
+
+    def _pending_approvals(self) -> list[dict]:
+        if self.catalog is None:
+            return []
+        return self.catalog.public()["approvals"]
+
+    def _add_connection(self) -> None:
+        body = self._read_json()
+        if body.get("preset"):
+            conn = self._catalog().add_preset(str(body["preset"]))
+        else:
+            conn = self._catalog().add_custom(body)
+        self._json(201, {"connection": conn.public(self._catalog().present)})
+
+    def _connection_action(self, path: str) -> bool:
+        parts = path.strip("/").split("/")
+        if len(parts) == 4 and parts[:2] == ["api", "connections"]:
+            ident, action = parts[2], parts[3]
+            body = self._read_json()
+            catalog = self._catalog()
+            if action == "enable":
+                conn = catalog.set_enabled(ident, True)
+            elif action == "disable":
+                conn = catalog.set_enabled(ident, False)
+            elif action == "agents":
+                conn = catalog.set_agents(ident, list(body.get("agents") or []))
+            elif action == "connect":
+                self._connect(ident, body)
+                return True
+            elif action == "login":
+                self._telegram_code(ident, body)
+                return True
+            elif action == "google":
+                self._google_paste(ident, body)
+                return True
+            else:
+                return False
+            self._json(200, {"connection": conn.public(catalog.present)})
+            return True
+        if len(parts) == 3 and parts[:2] == ["api", "approvals"] and parts[2] == "request":
+            body = self._read_json()
+            approval = self._catalog().request_approval(
+                str(body.get("connection") or ""),
+                str(body.get("agent") or ""),
+                str(body.get("action") or ""),
+            )
+            self._json(201, {"approval": approval.public()})
+            return True
+        if len(parts) == 4 and parts[:2] == ["api", "approvals"]:
+            approval = self._catalog().decide(parts[2], str(self._read_json().get("decision") or ""))
+            self._json(200, {"approval": approval.public()})
+            return True
+        return False
+
+    def _value(self, name: str) -> str:
+        reader = getattr(self, "secret_values", None)
+        if reader is not None:
+            return str(reader(name) or "").strip()
+        home = self._home()
+        from_panel = secret_from_env_file(name, home / "secrets" / "telegram-user.env")
+        if from_panel:
+            return from_panel
+        found = os.environ.get(name, "").strip()
+        if found:
+            return found
+        return secret_from_env_file(name, home / ".env")
+
+    def _home(self) -> Path:
+        home = getattr(self, "hermes_home", None)
+        return Path(home) if home is not None else Path(os.environ.get("HERMES_SWARM_HOME", "/srv/hermes"))
+
+    def _google_client_path(self) -> Path:
+        override = os.environ.get("HERMES_SWARM_GOOGLE_CLIENT", "").strip()
+        if override:
+            return Path(override)
+        from hermes_swarm.google_connect import client_file
+
+        return client_file(self._home())
+
+    def _telegram_secret_path(self) -> Path:
+        return self._home() / "secrets" / "telegram-user.env"
+
+    def _tokens(self):
+        path = getattr(self, "token_store", None)
+        if path is None:
+            raise BotUIError("connection token store is not configured")
+        from hermes_swarm.oauth_dcr import TokenStore
+
+        return TokenStore(Path(path))
+
+    def _connect(self, ident: str, body: dict) -> None:
+        from hermes_swarm.connections import ConnectionError
+        from hermes_swarm.google_connect import authorize_url
+        from hermes_swarm.oauth_dcr import discover_oauth, pkce_pair
+
+        conn = self._catalog()._get(ident)
+        if conn.blocked:
+            raise ConnectionError(conn.note or "this preset stays off")
+        if conn.provider == "google":
+            from hermes_swarm.google_connect import load_google_client
+
+            client_id, client_secret = load_google_client(self._google_client_path(), self._value)
+            if not client_id or not client_secret:
+                raise ConnectionError("missing GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET")
+            verifier, challenge = pkce_pair()
+            state = os.urandom(12).hex()
+            url = authorize_url(client_id, conn.app_slug, state, challenge)
+            if client_secret in url:
+                raise ConnectionError("google oauth client is not configured")
+            self._tokens().put("google:" + state, {"verifier": verifier, "connection": conn.id, "client_id": client_id})
+            from hermes_swarm.google_connect import GOOGLE_REDIRECT
+
+            self._json(200, {"authorize_url": url, "desktop": True, "redirect_uri": GOOGLE_REDIRECT})
+            return
+        if conn.provider == "github":
+            if not self._value("GITHUB_PAT"):
+                raise ConnectionError("missing GITHUB_PAT")
+            self._json(200, {"ready": True, "secret": "GITHUB_PAT"})
+            return
+        if conn.provider == "telegram":
+            from hermes_swarm.telegram_login import begin_telegram_login
+
+            begin_telegram_login(
+                self._value("TELEGRAM_API_ID"),
+                self._value("TELEGRAM_API_HASH"),
+                self._value("TELEGRAM_PHONE"),
+                self._tokens(),
+            )
+            self._json(200, {"login": True})
+            return
+        if conn.provider == "dcr":
+            opener = getattr(self, "urlopen", urllib.request.urlopen)
+            server = discover_oauth(conn.target, opener)
+            if server is None:
+                self._json(200, {"bearer": True})
+                return
+            verifier, challenge = pkce_pair()
+            state = os.urandom(12).hex()
+            from hermes_swarm.oauth_dcr import authorization_url, register_client
+
+            redirect = os.environ.get(
+                "HERMES_SWARM_OAUTH_REDIRECT",
+                "https://hermes-swarm.tail4bd83a.ts.net:8443/oauth/callback",
+            )
+            client_id = register_client(server, redirect, opener)
+            url = authorization_url(server, client_id, redirect, state, challenge)
+            self._tokens().put("dcr:" + state, {"verifier": verifier, "connection": conn.id, "client_id": client_id})
+            self._json(200, {"authorize_url": url})
+            return
+        raise ConnectionError("this connection has no connect flow")
+
+    def _finish_google(self, code: str, state: str) -> bool:
+        from hermes_swarm.google_connect import exchange_code
+
+        pending = self._tokens().get("google:" + state) or {}
+        client_id = str(pending.get("client_id") or "")
+        verifier = str(pending.get("verifier") or "")
+        from hermes_swarm.google_connect import load_google_client
+
+        file_id, file_secret = load_google_client(self._google_client_path(), lambda _name: "")
+        secret = file_secret or self._value("GOOGLE_OAUTH_CLIENT_SECRET")
+        if file_id and client_id and file_id != client_id:
+            raise ConnectionError("google oauth failed")
+        connection = str(pending.get("connection") or "")
+        tokens = exchange_code(client_id, secret, code, verifier, getattr(self, "urlopen", urllib.request.urlopen))
+        if connection:
+            self._tokens().put("account:" + connection, tokens)
+        home = getattr(self, "hermes_home", None)
+        if home is not None:
+            from hermes_swarm.google_connect import write_hermes_token
+
+            write_hermes_token(Path(home), client_id, secret, tokens["access_token"], tokens.get("refresh_token", ""))
+        return True
+
+    def _google_callback(self) -> None:
+        query = parse_qs(urlparse(self.path).query)
+        state = (query.get("state") or [""])[0]
+        code = (query.get("code") or [""])[0]
+        page = "Não foi possível concluir o Google. Nada deste endereço foi mostrado."
+        try:
+            self._finish_google(code, state)
+            page = "Google ligado. Pode fechar esta página."
+        except Exception:
+            page = "Não foi possível concluir o Google. Nada deste endereço foi mostrado."
+        if code and code in page:
+            page = "Não foi possível concluir o Google."
+        if secret_text := self._value("GOOGLE_OAUTH_CLIENT_SECRET"):
+            page = page.replace(secret_text, "")
+        try:
+            from hermes_swarm.google_connect import load_google_client
+
+            _, file_secret = load_google_client(self._google_client_path(), lambda _name: "")
+        except Exception:
+            file_secret = ""
+        if file_secret:
+            page = page.replace(file_secret, "")
+        self._send(200, f"<p>{page}</p>".encode(), "text/html; charset=utf-8")
+
+    def _google_paste(self, ident: str, body: dict) -> None:
+        from hermes_swarm.connections import ConnectionError
+        from hermes_swarm.google_connect import loopback_grant
+
+        conn = self._catalog()._get(ident)
+        if conn.provider != "google":
+            raise ConnectionError("google oauth failed")
+        code, state = loopback_grant(str(body.get("redirect") or ""))
+        try:
+            self._finish_google(code, state)
+        except ConnectionError:
+            raise
+        except Exception as exc:
+            raise ConnectionError("google oauth failed") from exc
+        self._json(200, {"ok": True})
+
+    def _telegram_code(self, ident: str, body: dict) -> None:
+        from hermes_swarm.connections import ConnectionError
+        from hermes_swarm.telegram_login import finish_telegram_login
+
+        if ident != "telegram-user" or "session" in body:
+            raise ConnectionError("send the login code, not the session")
+        path = getattr(self, "telegram_session_path", None)
+        writer = getattr(self, "login_writer", None)
+        if path is None:
+            raise ConnectionError("telegram login failed")
+        if writer is not None:
+            self._json(200, finish_telegram_login(str(body.get("code") or ""), writer, Path(path)))
+            return
+        from hermes_swarm.telegram_login import finish_pending_login
+
+        self._json(
+            200,
+            finish_pending_login(str(body.get("code") or ""), str(body.get("password") or ""), self._tokens(), Path(path)),
+        )
+
+    def _login(self) -> None:
+        body = self._read_json()
+        if not check_login(str(body.get("username") or ""), str(body.get("password") or ""), self.password):
+            self._json(401, {"error": "sign in failed"})
+            return
+        token = sign_session(self.secret, USERNAME)
+        self._json(200, {"ok": True, "username": USERNAME}, {"Set-Cookie": f"hsb={token}; HttpOnly; SameSite=Lax; Path=/"})
+
+    def _guard(self, action: Callable[[], None]) -> None:
+        try:
+            self._user()
+            action()
+        except BotUIError as exc:
+            self._json(401, {"error": str(exc)})
+
+    def _file(self, name: str, content_type: str) -> None:
+        path = (self.web_root / name).resolve()
+        if self.web_root.resolve() not in path.parents and path != self.web_root.resolve():
+            self._send(404, b"not found", "text/plain")
+            return
+        if not path.is_file():
+            self._send(404, b"not found", "text/plain")
+            return
+        self._send(200, path.read_bytes(), content_type)
+
+
+def make_server(
+    host: str,
+    port: int,
+    directory: AgentDirectory,
+    password: str,
+    secret: bytes,
+    api_base: str,
+    api_key: str,
+    catalog: Catalog | None = None,
+    hermes_home: Path | None = None,
+    token_store: Path | None = None,
+    telegram_session_path: Path | None = None,
+    login_writer: Callable[[str], str] | None = None,
+    secret_values: Callable[[str], str] | None = None,
+    urlopen: Callable | None = None,
+) -> ThreadingHTTPServer:
+    if host != "127.0.0.1":
+        raise BotUIError("the bot UI binds loopback only")
+
+    class Bound(BotHandler):
+        pass
+
+    Bound.directory = directory
+    Bound.password = password
+    Bound.secret = secret
+    Bound.api_base = api_base
+    Bound.api_key = api_key
+    Bound.web_root = WEB_ROOT
+    Bound.catalog = catalog
+    Bound.hermes_home = hermes_home
+    Bound.token_store = token_store
+    Bound.telegram_session_path = telegram_session_path
+    Bound.login_writer = staticmethod(login_writer) if login_writer is not None else None
+    Bound.secret_values = staticmethod(secret_values) if secret_values is not None else None
+    if urlopen is not None:
+        Bound.urlopen = staticmethod(urlopen)
+    return ThreadingHTTPServer((host, port), Bound)
+
+
+def main() -> None:
+    host = os.environ.get("HERMES_SWARM_BOT_HOST", "127.0.0.1")
+    port = int(os.environ.get("HERMES_SWARM_BOT_PORT", "9120"))
+    store = Path(os.environ.get("HERMES_SWARM_BOT_STORE", "/srv/hermes/swarm-bot/agents.json"))
+    sessions = Path(os.environ.get("HERMES_SWARM_BOT_SESSIONS", "/srv/hermes/swarm-bot/session-models.json"))
+    password = Path(os.environ.get("HERMES_SWARM_BOT_PASSWORD_FILE", "/srv/hermes/secrets/dashboard-password")).read_text(encoding="utf-8").strip()
+    secret_path = Path(os.environ.get("HERMES_SWARM_BOT_SECRET_FILE", "/srv/hermes/secrets/bot-ui-session"))
+    if not secret_path.is_file():
+        secret_path.parent.mkdir(parents=True, exist_ok=True)
+        secret_path.write_text(os.urandom(32).hex(), encoding="utf-8")
+        secret_path.chmod(0o600)
+    directory = AgentDirectory(store, sessions)
+    catalog = Catalog(Path(os.environ.get("HERMES_SWARM_CONNECTIONS", "/srv/hermes/swarm-bot/connections.json")))
+    if os.environ.get("HERMES_SWARM_BOT_LIVE") == "1":
+        from hermes_swarm.bot_host import live_directory
+
+        directory = live_directory(store, sessions)
+    key_file = Path(os.environ.get("HERMES_SWARM_API_KEY_FILE", "/srv/hermes/secrets/api-server-key"))
+    home = Path(os.environ.get("HERMES_SWARM_HOME", "/srv/hermes"))
+    from hermes_swarm.profile_provider import resolve_gateway_api_key, sync_profile_gateway_keys
+
+    api_key = resolve_gateway_api_key(home, key_file)
+    if os.environ.get("HERMES_SWARM_BOT_LIVE") == "1" and api_key:
+        try:
+            sync_profile_gateway_keys(home, api_key)
+        except Exception:
+            pass
+    server = make_server(
+        host,
+        port,
+        directory,
+        password,
+        secret_path.read_text(encoding="utf-8").strip().encode(),
+        os.environ.get("HERMES_SWARM_API_BASE", "http://127.0.0.1:8642"),
+        api_key,
+        catalog,
+        hermes_home=home,
+        token_store=Path(os.environ.get("HERMES_SWARM_TOKEN_STORE", "/srv/hermes/secrets/connection-tokens.bin")),
+        telegram_session_path=Path(os.environ.get("HERMES_SWARM_TELEGRAM_SESSION", "/srv/hermes/secrets/telegram-user.session")),
+    )
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
