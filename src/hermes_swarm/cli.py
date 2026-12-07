@@ -92,10 +92,12 @@ def main(argv: list[str] | None = None) -> int:
     ui_sub = ui.add_subparsers(dest="ui_command", required=True)
     estimate = ui_sub.add_parser("estimate", help="price a zip or folder without calling a model")
     estimate.add_argument("path")
+    estimate.add_argument("--model", default="deepseek-flash", help="deepseek-flash or deepseek-v4-pro")
     study = ui_sub.add_parser("run", help="run vision then the plan for a zip or folder")
     study.add_argument("path")
     study.add_argument("--output", default="")
     study.add_argument("--logged-in-from", default="")
+    study.add_argument("--model", default="deepseek-flash", help="deepseek-flash or deepseek-v4-pro")
 
     args = parser.parse_args(argv)
     try:
@@ -138,21 +140,47 @@ def main(argv: list[str] | None = None) -> int:
     return 2
 
 
+def _file_secret(name: str) -> str:
+    """Read a key from the process, then a mode-600 file. The value is never printed."""
+    current = os.environ.get(name, "").strip()
+    if current:
+        return current
+    home = Path(os.environ.get("HERMES_SWARM_HOME", "/srv/hermes"))
+    named = home / "secrets" / name.lower().replace("_", "-")
+    if named.is_file():
+        return named.read_text(encoding="utf-8").strip()
+    env_file = home / ".env"
+    if env_file.is_file():
+        prefix = name + "="
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            if line.startswith(prefix):
+                return line.split("=", 1)[1].strip().strip('"').strip("'")
+    return ""
+
+
 def _ui_reverse(args: argparse.Namespace) -> int:
     source = Path(args.path)
     jobs = list_images(source)
-    print(json.dumps(estimate_study(jobs), indent=2))
+    chosen = args.model
+    print(json.dumps(estimate_study(jobs, reason_model=chosen), indent=2))
     if args.ui_command == "estimate":
         return 0
     destination = Path(args.output) if args.output else source.parent / "ui-reverse-out" / source.stem
     result = run_study(
         source,
         destination,
-        gemini_key=os.environ.get("GEMINI_API_KEY", ""),
-        deepseek_key=os.environ.get("DEEPSEEK_API_KEY", ""),
+        gemini_key=_file_secret("GEMINI_API_KEY"),
+        deepseek_key=_file_secret("DEEPSEEK_API_KEY"),
         logged_in_from=args.logged_in_from,
+        reason_model=chosen,
     )
-    print(json.dumps({"build": result["build"], "screens": result["screens"], "skipped": result["skipped"]}, indent=2))
+    print(json.dumps({
+        "build": result["build"],
+        "screens": result["screens"],
+        "skipped": result["skipped"],
+        "reason_model": result["reason_model"],
+        "vision_model": result["vision_model"],
+    }, indent=2))
     return 0
 
 

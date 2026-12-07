@@ -78,8 +78,27 @@ def image_tokens(width: int, height: int) -> int:
     return tiles * TILE_TOKENS
 
 
-def estimate_study(jobs: list[ImageJob], *, notes_tokens: int = ASSUMED_NOTE_TOKENS, moment: datetime | None = None) -> dict[str, object]:
+def text_model(name: str) -> str:
+    """Flash is the default writer. V4 Pro is the stronger writer. Vision stays Gemini."""
+    from hermes_swarm.inference.deepseek import ECONOMY_MODEL as FLASH
+    from hermes_swarm.inference.deepseek import STRONG_MODEL as PRO
+    from hermes_swarm.inference.deepseek import family
+
+    chosen = (name or FLASH).strip()
+    if family(chosen) is None or chosen not in {FLASH, PRO}:
+        raise UiReverseError("text model must be deepseek-flash or deepseek-v4-pro")
+    return chosen
+
+
+def estimate_study(
+    jobs: list[ImageJob],
+    *,
+    notes_tokens: int = ASSUMED_NOTE_TOKENS,
+    moment: datetime | None = None,
+    reason_model: str = ECONOMY_MODEL,
+) -> dict[str, object]:
     """Price a zip before any model call. Free-tier vision is zero."""
+    chosen = text_model(reason_model)
     vision_in = 0
     for job in jobs:
         vision_in += image_tokens(job.width, job.height) + ASSUMED_PROMPT_TOKENS
@@ -87,8 +106,7 @@ def estimate_study(jobs: list[ImageJob], *, notes_tokens: int = ASSUMED_NOTE_TOK
     reason_in = (ASSUMED_VISION_OUTPUT_TOKENS * len(jobs)) + notes_tokens
     when = moment or datetime.now(timezone.utc)
     peak = is_peak(when)
-    miss = Decimal("0.3") if peak else Decimal("0.15")
-    output = Decimal("1.2") if peak else Decimal("0.6")
+    miss, output = _text_rates(chosen, peak)
     reason = (Decimal(reason_in) * miss + Decimal(ASSUMED_BUILD_OUTPUT_TOKENS) * output) / Decimal(1_000_000)
     vision_paid = (
         Decimal(vision_in) * VISION_INPUT_PER_MILLION + Decimal(vision_out) * VISION_OUTPUT_PER_MILLION
@@ -100,7 +118,7 @@ def estimate_study(jobs: list[ImageJob], *, notes_tokens: int = ASSUMED_NOTE_TOK
         "vision_output_tokens_assumed": vision_out,
         "vision_usd_free_tier": "0",
         "vision_usd_if_billed": _money(vision_paid),
-        "reason_model": ECONOMY_MODEL,
+        "reason_model": chosen,
         "reason_input_tokens_assumed": reason_in,
         "reason_output_tokens_assumed": ASSUMED_BUILD_OUTPUT_TOKENS,
         "reason_window": "peak" if peak else "off-peak",
@@ -122,6 +140,7 @@ def run_study(
     logged_in_from: str = "",
     opener: Callable | None = None,
     reasoner: Callable[[str], str] | None = None,
+    reason_model: str = ECONOMY_MODEL,
 ) -> dict[str, object]:
     """Describe each screenshot, then write BUILD.md. Secrets are not kept."""
     jobs = list_images(path)
@@ -155,15 +174,16 @@ def run_study(
             encoding="utf-8",
         )
     prompt = _build_prompt(kept, skipped, notes, logged_in_from)
+    chosen = text_model(reason_model)
     if reasoner is None:
-        text = _deepseek_build(prompt, deepseek_key)
+        text = _deepseek_build(prompt, deepseek_key, chosen)
     else:
         text = reasoner(prompt)
     if not text.strip():
         raise UiReverseError("the plan came back empty")
     build_path = output / "BUILD.md"
     build_path.write_text(text.strip() + "\n", encoding="utf-8")
-    return {"build": str(build_path), "screens": len(kept), "skipped": skipped}
+    return {"build": str(build_path), "screens": len(kept), "skipped": skipped, "reason_model": chosen, "vision_model": VISION_MODEL}
 
 
 def describe_image(job: ImageJob, ordem: int, api_key: str, opener: Callable | None) -> dict[str, Any]:
@@ -202,7 +222,17 @@ def describe_request_url(api_key: str) -> str:
     return VISION_URL
 
 
-def _deepseek_build(prompt: str, api_key: str) -> str:
+def _text_rates(model: str, peak: bool) -> tuple[Decimal, Decimal]:
+    """Cache-miss input and output, USD per million tokens, from the published table."""
+    from hermes_swarm.inference.deepseek import _OFF_PEAK, _PEAK, family
+
+    kind = family(model)
+    table = _PEAK if peak else _OFF_PEAK
+    _hit, miss, output = table[kind or "flash"]
+    return miss, output
+
+
+def _deepseek_build(prompt: str, api_key: str, model: str) -> str:
     client = OpenAIChatClient(
         provider="deepseek",
         base_url=DEEPSEEK_BASE_URL + "/v1",
@@ -210,7 +240,7 @@ def _deepseek_build(prompt: str, api_key: str) -> str:
         cost_for=estimate_cost,
     )
     completion = client.complete(
-        model=ECONOMY_MODEL,
+        model=model,
         messages=[
             {"role": "system", "content": "Você escreve BUILD.md curto, em português do Brasil. Não copie senha, cartão ou asset."},
             {"role": "user", "content": prompt},
