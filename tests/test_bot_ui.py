@@ -222,14 +222,14 @@ def test_ui_login_model_toggle_and_loopback(tmp_path: Path):
     assert "Hermes Swarm Bot" not in page
     assert "Conexões" in page
     assert "DeepSeek V4 Flash" in page
-    assert "Gerar BUILD.md" in page
+    assert "Gerar BUILD.md" not in page
     assert "Anexar arquivo" in page
     assert "visão Gemini" in page
     assert "Toolsets" in page
     assert "Memória" in page
     assert "Cron" in page
-    assert "solte fotos ou zip aqui" in page
-    assert "Gemini 3.8 Flash" in page
+    assert "solte fotos ou zip aqui" not in page
+    assert "send-status" in page
     assert "swarm-build" in page
     assert "app.js?v=" in page
     assert "use-flash" not in page
@@ -457,6 +457,12 @@ def test_panel_list_comes_from_installed_profiles(tmp_path: Path):
     assert retired == ["field-notes"]
     assert "field-notes" not in [item["id"] for item in directory.list_public()]
     assert discover_agents(home)["ui-reverse"].name == "UI Reverse"
+    assert discover_agents(home)["general"].name == "🧠⚡CADU"
+    (home / "profiles" / "general").mkdir(parents=True)
+    (home / "profiles" / "general" / "SOUL.md").write_text("# Mesa\n\nOrquestra.\n", encoding="utf-8")
+    assert discover_agents(home)["general"].name == "Mesa"
+    (home / "profiles" / "general" / "SOUL.md").write_text("# Cadu\n\nOrquestra.\n", encoding="utf-8")
+    assert discover_agents(home)["general"].name == "🧠⚡CADU"
 
 
 def test_telegram_command_is_not_replayed_then_creates(tmp_path: Path):
@@ -534,3 +540,102 @@ def test_topic_route_shape():
     routes = topic_routes("-100200", {"general": Agent("general", "General", "d", "i", avatar_seed="general", topic_id="1")}, ("7",))
     assert routes[0]["thread_id"] == "1"
     assert routes[1]["chat_id"] == "7"
+
+
+def test_staged_zip_is_unpacked_before_the_model_replies(tmp_path: Path, monkeypatch):
+    import io
+    import zipfile
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    monkeypatch.setattr("hermes_swarm.cli._file_secret", lambda _name: "")
+    seen: dict[str, bytes] = {}
+
+    class Gateway(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args) -> None:
+            return
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or "0")
+            raw = self.rfile.read(length)
+            if self.path.endswith("/v1/chat/completions"):
+                seen["body"] = raw
+                payload = b'{"choices":[{"message":{"role":"assistant","content":"li os arquivos"}}]}'
+                self.send_response(200)
+            else:
+                payload = b'{"object":"hermes.session"}'
+                self.send_response(201)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    gateway = ThreadingHTTPServer(("127.0.0.1", 0), Gateway)
+    threading.Thread(target=gateway.serve_forever, daemon=True).start()
+    home = tmp_path / "hermes"
+    directory = AgentDirectory(tmp_path / "agents.json", tmp_path / "sessions.json", hermes_home=home)
+    server = make_server(
+        "127.0.0.1",
+        0,
+        directory,
+        "ui-pass",
+        b"session-secret",
+        f"http://127.0.0.1:{gateway.server_address[1]}",
+        "panel-gateway-key",
+        hermes_home=home,
+    )
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    login = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/login",
+        data=json.dumps({"username": "diogo", "password": "ui-pass"}).encode(),
+        method="POST",
+    )
+    with urllib.request.urlopen(login, timeout=5) as response:
+        cookie = (response.headers.get("Set-Cookie") or "").split(";", 1)[0]
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr("spec.md", "# spec\n\nDataForSEO\n")
+        for index in range(40):
+            zipped.writestr(f"tela-{index:02d}.png", b"\x89PNG-screen")
+    boundary = "----staged"
+    body = (
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"session\"\r\n\r\npanel:general\r\n".encode()
+        + f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"telas.zip\"\r\nContent-Type: application/zip\r\n\r\n".encode()
+        + archive.getvalue()
+        + f"\r\n--{boundary}--\r\n".encode()
+    )
+    upload = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/attachments",
+        data=body,
+        method="POST",
+        headers={"Cookie": cookie, "Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+    with urllib.request.urlopen(upload, timeout=10) as response:
+        staged = json.loads(response.read().decode())
+    assert staged["images"] == 40
+    assert any(item["name"].endswith("spec.md") for item in staged["files"])
+    stored = list((home / "attachments").rglob("spec.md"))
+    assert stored and stored[0].is_file()
+    assert len(list((home / "attachments").rglob("*.png"))) == 40
+    chat = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/chat",
+        data=json.dumps({
+            "agent": "general",
+            "message": "leia o zip",
+            "session": "panel:general",
+            "staged": staged["id"],
+            "progress": "a" * 32,
+        }).encode(),
+        method="POST",
+        headers={"Cookie": cookie, "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(chat, timeout=20) as response:
+        reply = json.loads(response.read().decode())
+    assert "Arquivos gravados" in reply["reply"]
+    assert "spec.md" in reply["reply"]
+    assert b"spec.md" in seen["body"]
+    assert b"/opt/data/attachments/" in seen["body"]
+    progress = json.loads((home / "swarm-bot" / "progress" / f"{'a' * 32}.json").read_text(encoding="utf-8"))
+    assert progress["phase"]
+    server.shutdown()
+    gateway.shutdown()

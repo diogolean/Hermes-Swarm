@@ -136,44 +136,6 @@
           <button type="submit">Add</button>
         </form>
       </section>
-      <form id="ui-reverse" class="composer ui-reverse" hidden>
-        <div id="ui-drop" class="drop-zone">solte fotos ou zip aqui</div>
-        <p id="ui-files" class="status"></p>
-        <label class="clip">
-          <span class="icon-button" aria-hidden="true">📎</span>
-          Fotos ou zip
-          <input id="ui-reverse-files" type="file" accept=".zip,image/png,image/jpeg,image/webp" multiple>
-        </label>
-        <label>Descrição de cada tela
-          <select id="ui-vision">
-            <option value="gemini-3.5-flash-lite" selected>Gemini 3.5 Flash-Lite</option>
-            <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
-          </select>
-        </label>
-        <label>Revisão do fluxo
-          <select id="ui-review">
-            <option value="gemini-3.8-flash" selected>Gemini 3.8 Flash</option>
-            <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite</option>
-          </select>
-        </label>
-        <label>Texto do BUILD.md
-          <select id="ui-writer">
-            <option value="deepseek-v4-pro" selected>DeepSeek V4 Pro</option>
-            <option value="deepseek-flash">DeepSeek V4 Flash</option>
-          </select>
-        </label>
-        <label>Raciocínio
-          <select id="ui-effort">
-            <option value="low">low</option>
-            <option value="high" selected>high</option>
-            <option value="max">max</option>
-          </select>
-        </label>
-        <button type="submit">Gerar BUILD.md</button>
-        <p class="status">Este anexo é do estudo. A ferramenta file do agente não liga nem desliga este formulário. O chat, abaixo, aceita arrastar em qualquer agente.</p>
-        <a id="ui-reverse-download" hidden download="BUILD.md">Baixar BUILD.md</a>
-        <p id="ui-reverse-status" class="status"></p>
-      </form>
       <section id="settings" class="connections" hidden>
         <h2>Configurações</h2>
         <p class="hint">Arquivos nativos do perfil <strong id="cfg-agent">deste agente</strong>. Não há uma segunda lista.</p>
@@ -197,7 +159,7 @@
         <section class="connection">
           <h3>Modelos e provedores</h3>
           <ul id="cfg-models"></ul>
-          <p class="hint">/flash = DeepSeek V4 Flash, /v4 = DeepSeek V4 Pro, /modelo &lt;id&gt;. Imagem, vídeo e PDF longo passam pela visão Gemini antes do modelo do topo. A chave fica em Conexões.</p>
+          <p class="hint">Imagem, vídeo e PDF longo passam pela visão Gemini.</p>
         </section>
         <section class="connection">
           <h3>Toolsets</h3>
@@ -218,6 +180,10 @@
         </section>
         <p id="cfg-error" class="error"></p>
       </section>
+      <div id="send-status" class="send-status" hidden>
+        <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span id="send-status-text"></span>
+      </div>
       <form id="composer" class="composer">
         <div class="input-shell">
           <ul id="attach-list" class="attach-list"></ul>
@@ -225,7 +191,7 @@
             <button id="attach-button" class="clip" type="button" aria-label="Anexar arquivo">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 8-6.5 6.5a2.5 2.5 0 0 1-3.5-3.5L13 4.5a4 4 0 0 1 5.7 5.7L11.5 17.5a5.5 5.5 0 0 1-7.8-7.8L11 2.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
-            <textarea id="message" rows="1" placeholder="Mensagem"></textarea>
+            <textarea id="message" rows="3" placeholder="Mensagem"></textarea>
             <button id="send" class="send" type="submit" aria-label="Enviar">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V6M7 11l5-5 5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>

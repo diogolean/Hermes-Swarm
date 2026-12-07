@@ -767,10 +767,14 @@ def _strings(value: object) -> list[str]:
 def _context_notes(path: Path) -> str:
     folder = path if path.is_dir() else path.parent
     chunks: list[str] = []
-    for name in ("notas-para-build.txt", "dataforseo-ux-map.md"):
-        file = folder / name
-        if file.is_file():
-            chunks.append(f"## {name}\n" + file.read_text(encoding="utf-8", errors="replace")[:20000])
+    seen: set[str] = set()
+    named = [folder / name for name in ("notas-para-build.txt", "dataforseo-ux-map.md")]
+    extras = sorted(folder.glob("*.md")) + sorted(folder.glob("*.txt"))
+    for file in named + extras:
+        if not file.is_file() or file.name in seen:
+            continue
+        seen.add(file.name)
+        chunks.append(f"## {file.name}\n" + file.read_text(encoding="utf-8", errors="replace")[:20000])
     return "\n\n".join(chunks)
 
 

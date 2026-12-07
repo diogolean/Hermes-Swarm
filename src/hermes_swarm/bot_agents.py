@@ -70,7 +70,7 @@ def builtin_agents() -> list[Agent]:
     return [
         Agent(
             id=name,
-            name="Cadu" if name == "general" else name.title(),
+            name="🧠⚡CADU" if name == "general" else name.title(),
             description=blurb,
             instructions=(
                 "Você é o Cadu, da Cadu AI, o orquestrador. Coordena os outros agentes e pode sugerir qual deles faz o trabalho. Ainda não delega sozinho. " + blurb
@@ -96,12 +96,21 @@ def _avatar_seed(path: Path, fallback: str) -> str:
 
 
 def profile_title(profile_id: str, heading: str = "") -> str:
-    """Human title for a Hermes profile. The id stays the registry key."""
-    special = {"ui-reverse": "UI Reverse", "general": "Cadu"}
-    if profile_id in special:
-        return special[profile_id]
+    """Human title for a Hermes profile. The id stays the registry key.
+
+    The orchestrator can be renamed like any other agent. The old title Cadu
+    and an empty heading both show as 🧠⚡CADU until someone saves a new name.
+    """
     clean = heading.strip()
-    if clean and clean.lower() not in {profile_id, profile_id.replace("-", " ")} and len(clean) <= 48:
+    folded = clean.casefold()
+    generic = {profile_id.casefold(), profile_id.replace("-", " ").casefold()}
+    if profile_id == "general":
+        if clean and folded not in generic | {"cadu", "cadu ai"} and len(clean) <= 48:
+            return clean
+        return "🧠⚡CADU"
+    if profile_id == "ui-reverse" and (not clean or folded in generic):
+        return "UI Reverse"
+    if clean and folded not in generic and len(clean) <= 48:
         return clean
     return profile_id.replace("-", " ").title()
 
@@ -147,7 +156,7 @@ def discover_agents(home: Path) -> dict[str, Agent]:
     heading, description, instructions = _profile_text(source)
     agents["general"] = Agent(
         id="general",
-        name="Cadu",
+        name=profile_title("general", heading),
         description=description or "Everyday questions and coordination.",
         instructions=instructions,
         avatar_seed=_avatar_seed(source, "general"),
@@ -270,9 +279,11 @@ def cadu_mark() -> str:
 
 
 def orchestrator_roster(agents: Mapping[str, Agent]) -> str:
-    """Names and descriptions from the one agent list. Cadu does not invent agents."""
+    """Names and descriptions from the one agent list. The orchestrator does not invent agents."""
+    current = agents.get("general")
+    title = current.name if current is not None and current.name.strip() else "🧠⚡CADU"
     lines = [
-        "Você é o Cadu, orquestrador da Cadu AI. Agentes deste host, lidos agora da lista única. "
+        f"Você é {title}, orquestrador da Cadu AI. Agentes deste host, lidos agora da lista única. "
         "Pode sugerir qual deles faz o trabalho. Ainda não delega sozinho. Não invente agentes."
     ]
     for agent in agents.values():

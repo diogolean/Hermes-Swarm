@@ -729,6 +729,9 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/transcript":
             self._guard(self._transcript)
             return
+        if path == "/api/chat/progress":
+            self._guard(self._chat_progress)
+            return
         if path == "/api/connections":
             self._guard(lambda: self._json(200, self._connections_view()))
             return
@@ -796,6 +799,9 @@ class BotHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/chat":
                 self._chat()
+                return
+            if path == "/api/attachments":
+                self._stage_upload()
                 return
             if path == "/api/ui-reverse":
                 self._ui_reverse_upload()
@@ -1151,7 +1157,7 @@ class BotHandler(BaseHTTPRequestHandler):
             raise BotUIError(text.strip() or "provider key is missing") from None
         self._json(200, {"ok": True, "status": "chave guardada"})
 
-    def _read_chat_body(self) -> tuple[str, str, str, list[tuple[str, bytes]]]:
+    def _read_chat_body(self) -> tuple[str, str, str, list[tuple[str, bytes]], str, str]:
         from hermes_swarm.attachments import parse_chat_upload
 
         content_type = self.headers.get("Content-Type") or ""
@@ -1165,6 +1171,8 @@ class BotHandler(BaseHTTPRequestHandler):
                 str(fields.get("message") or "").strip(),
                 str(fields.get("session") or ""),
                 files,
+                "",
+                str(fields.get("progress") or ""),
             )
         body = self._read_json()
         return (
@@ -1172,9 +1180,73 @@ class BotHandler(BaseHTTPRequestHandler):
             str(body.get("message") or "").strip(),
             str(body.get("session") or ""),
             [],
+            str(body.get("staged") or ""),
+            str(body.get("progress") or ""),
         )
 
-    def _with_files(self, message: str, files: list[tuple[str, bytes]], provider: str, model: str, session: str) -> tuple[str, list, dict]:
+    def _stage_upload(self) -> None:
+        from hermes_swarm.attachments import AttachmentError, parse_chat_upload, stage_files
+        from hermes_swarm.bot_host import profile_owner
+
+        content_type = self.headers.get("Content-Type") or ""
+        length = int(self.headers.get("Content-Length") or "0")
+        if length <= 0 or length > 20_000_000:
+            raise BotUIError("upload is empty or too large")
+        _fields, files = parse_chat_upload(content_type, self.rfile.read(length))
+        if not files:
+            raise BotUIError("os anexos não foram gravados")
+        home = self._study_home()
+        session = str(_fields.get("session") or "panel")
+        try:
+            saved = stage_files(home, session, files, profile_owner(home))
+        except AttachmentError as exc:
+            raise BotUIError(str(exc)) from None
+        self._json(200, saved)
+
+    def _chat_progress(self) -> None:
+        token = (parse_qs(urlparse(self.path).query).get("id") or [""])[0]
+        if not re.fullmatch(r"[a-f0-9]{16,32}", token or ""):
+            self._json(200, {"phase": ""})
+            return
+        home = getattr(self, "hermes_home", None)
+        path = home / "swarm-bot" / "progress" / f"{token}.json" if home is not None else None
+        if path is None or not path.is_file():
+            self._json(200, {"phase": ""})
+            return
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            payload = {"phase": ""}
+        if not isinstance(payload, dict):
+            payload = {"phase": ""}
+        self._json(200, {key: payload.get(key) for key in ("phase", "elapsed", "model", "images", "read", "files")})
+
+    def _write_progress(self, token: str, phase: str, **fields) -> None:
+        if not re.fullmatch(r"[a-f0-9]{16,32}", token or ""):
+            return
+        home = getattr(self, "hermes_home", None)
+        if home is None:
+            return
+        clocks = getattr(self, "_progress_clock", None)
+        if clocks is None:
+            clocks = {}
+            self._progress_clock = clocks
+        clocks.setdefault(token, time.time())
+        path = home / "swarm-bot" / "progress" / f"{token}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "phase": phase,
+            "elapsed": round(time.time() - clocks[token], 1),
+            "model": str(fields.get("model") or ""),
+            "images": int(fields.get("images") or 0),
+            "read": int(fields.get("read") or 0),
+            "files": int(fields.get("files") or 0),
+        }
+        temporary = path.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(payload), encoding="utf-8")
+        os.replace(temporary, path)
+
+    def _with_files(self, message: str, files: list[tuple[str, bytes]], provider: str, model: str, session: str, prepared=None, on_progress=None) -> tuple[str, list, dict]:
         from hermes_swarm.attachments import IMAGE_MODEL, describe_image, model_sees_images, prepare_context
         from hermes_swarm.bot_host import profile_owner
 
@@ -1203,27 +1275,50 @@ class BotHandler(BaseHTTPRequestHandler):
             home=home,
             session=session,
             owner=profile_owner(home) if home is not None else None,
+            prepared=prepared,
+            on_progress=on_progress,
         )
 
     def _chat(self) -> None:
-        profile, message, session_key, files = self._read_chat_body()
+        from hermes_swarm.attachments import AttachmentError, citation, load_staged
+
+        profile, message, session_key, files, staged, progress = self._read_chat_body()
         session_key = session_key or profile or "panel"
-        if profile not in self.directory.agents or (not message and not files):
+        home = getattr(self, "hermes_home", None)
+        prepared = None
+        if staged:
+            if home is None:
+                raise BotUIError("os anexos não foram gravados")
+            try:
+                prepared = load_staged(home, staged)
+            except AttachmentError as exc:
+                raise BotUIError(str(exc)) from None
+        if profile not in self.directory.agents or (not message and not files and not prepared):
             raise BotUIError("agent and message are required")
-        record = self._study_record_reply(profile, message)
-        if record is not None:
-            self._json(200, record)
-            return
+        if not files and not prepared:
+            record = self._study_record_reply(profile, message)
+            if record is not None:
+                self._json(200, record)
+                return
         model = self.directory.active_model(session_key)
-        if os.environ.get("HERMES_SWARM_BOT_DEMO") == "1" and not files:
+        if os.environ.get("HERMES_SWARM_BOT_DEMO") == "1" and not files and not prepared:
             self._json(200, {"model": model, "reply": f"pong\n\n```python\nprint({profile!r})\n```"})
             return
         provider = self._chat_provider(model)
         images: list = []
         vision = {"seal": "", "error": "", "read": 0, "images": 0, "models": []}
-        if files:
-            message, images, vision = self._with_files(message, files, provider, model, session_key)
-        home = getattr(self, "hermes_home", None)
+        if files or prepared:
+            def report(event: dict) -> None:
+                fields = dict(event)
+                phase = str(fields.pop("phase", None) or "reading")
+                self._write_progress(progress, phase, **fields)
+
+            message, images, vision = self._with_files(
+                message, files, provider, model, session_key, prepared=prepared, on_progress=report,
+            )
+        self._write_progress(progress, "thinking", model=model, images=vision.get("images") or 0, files=len(prepared or files))
+        stop = threading.Event()
+        threading.Thread(target=self._phase_timer, args=(progress, model, stop, vision.get("images") or 0, len(prepared or files)), daemon=True).start()
         prefix = ""
         if vision.get("error"):
             prefix = "Visão Gemini: " + str(vision["error"])
@@ -1249,6 +1344,15 @@ class BotHandler(BaseHTTPRequestHandler):
                 self._json(502, {"error": str(exc), "model": model})
                 return
             raise
+        finally:
+            stop.set()
+        if prepared:
+            line = citation(prepared)
+            if line and line not in (result.get("reply") or ""):
+                result["reply"] = ((result.get("reply") or "").rstrip() + "\n\n" + line).strip()
+            if profile == "ui-reverse":
+                self._start_study_from_files(prepared)
+        self._write_progress(progress, "typing", model=model, images=vision.get("images") or 0, files=len(prepared or []))
         result["vision"] = {
             "seal": vision.get("seal") or "",
             "error": vision.get("error") or "",
@@ -1257,6 +1361,80 @@ class BotHandler(BaseHTTPRequestHandler):
             "models": vision.get("models") or [],
         }
         self._json(200, result)
+
+    def _phase_timer(self, token: str, model: str, stop: threading.Event, images: int, files: int) -> None:
+        for phase in ("analyzing", "evaluating", "typing"):
+            if stop.wait(3):
+                return
+            self._write_progress(token, phase, model=model, images=images, files=files)
+
+    def _start_study_from_files(self, prepared: list) -> None:
+        """UI Reverse writes BUILD.md from the images that just arrived with the chat."""
+        images = []
+        notes = []
+        for name, _data, host, _container in prepared:
+            suffix = Path(name).suffix.lower()
+            if not host:
+                continue
+            if suffix in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}:
+                images.append((name, host))
+            elif suffix in {".md", ".txt"}:
+                notes.append((name, host))
+        if not images:
+            return
+        state = self.study_state
+        if state.get("state") == "running":
+            return
+        home = self._study_home()
+        inbox = home / "ui-reverse" / "inbox" / f"panel-{time.strftime('%Y%m%d%H%M%S')}"
+        inbox.mkdir(parents=True, exist_ok=True)
+        for name, host in images + notes:
+            target = inbox / Path(name).name
+            if not target.exists():
+                shutil.copyfile(host, target)
+        options = self._study_options()
+        model = options["reason_model"]
+        output = home / "ui-reverse" / "out" / "panel-latest"
+        state.clear()
+        state.update(
+            {
+                "state": "running",
+                "reason_model": model,
+                "vision_model": options["vision_model"],
+                "review_model": options["review_model"],
+                "reasoning_effort": options["reasoning_effort"],
+            }
+        )
+
+        def job() -> None:
+            try:
+                result = self._run_uploaded_study(inbox, output, model, options)
+                ledger = result.get("ledger") if isinstance(result.get("ledger"), dict) else None
+                if ledger is not None:
+                    save_last_ledger(home, ledger)
+                summary = str(result.get("summary") or "")
+                state.update(
+                    {
+                        "state": "ready",
+                        "screens": result.get("screens", 0),
+                        "skipped": result.get("skipped") or [],
+                        "reason_model": result.get("reason_model") or model,
+                        "vision_model": result.get("vision_model") or options["vision_model"],
+                        "review_model": result.get("review_model") or options["review_model"],
+                        "reasoning_effort": result.get("reasoning_effort") or options["reasoning_effort"],
+                        "summary": summary,
+                    }
+                )
+                if summary:
+                    self._remember_study(summary)
+            except Exception as exc:
+                text = str(exc)
+                key = getattr(self, "api_key", "") or ""
+                if key and key in text:
+                    text = "study failed"
+                state.update({"state": "error", "error": text[:240]})
+
+        threading.Thread(target=job, daemon=True).start()
 
     def _study_record_reply(self, profile: str, message: str) -> dict[str, str] | None:
         """File and model questions on UI Reverse are read from the study record."""

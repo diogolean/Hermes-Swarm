@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 import urllib.error
+import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from email import message_from_bytes
@@ -143,6 +144,77 @@ def parse_chat_upload(content_type: str, body: bytes) -> tuple[dict[str, str], l
     return fields, files
 
 
+def stage_files(home: Path, session: str, files: list[tuple[str, bytes]], owner: tuple[int, int] | None) -> dict:
+    """Save every file before the model is called. The browser only receives container paths."""
+    expanded = _expand(files)
+    if not expanded:
+        raise AttachmentError("arquivo vazio")
+    stored = _store(home, session, expanded, owner)
+    token = uuid.uuid4().hex
+    manifest = {
+        "id": token,
+        "session": session,
+        "files": [
+            {"name": name, "size": len(data), "host": host, "path": container, "kind": _kind(name)}
+            for name, data, host, container in stored
+        ],
+    }
+    path = home / "swarm-bot" / "staged" / f"{token}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    path.chmod(0o644)
+    public = [{"name": item["name"], "size": item["size"], "path": item["path"], "kind": item["kind"]} for item in manifest["files"]]
+    return {"id": token, "files": public, "images": sum(1 for item in public if item["kind"] == "image")}
+
+
+def load_staged(home: Path, token: str) -> list[tuple[str, bytes, str, str]]:
+    if not re.fullmatch(r"[a-f0-9]{32}", token or ""):
+        raise AttachmentError("anexo inválido")
+    path = home / "swarm-bot" / "staged" / f"{token}.json"
+    if not path.is_file():
+        raise AttachmentError("os anexos não foram gravados")
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise AttachmentError("os anexos não foram gravados") from exc
+    root = (home / "attachments").resolve()
+    prepared: list[tuple[str, bytes, str, str]] = []
+    for item in raw.get("files") or []:
+        if not isinstance(item, dict):
+            continue
+        host = Path(str(item.get("host") or ""))
+        try:
+            resolved = host.resolve()
+        except OSError as exc:
+            raise AttachmentError("os anexos não foram gravados") from exc
+        if not host.is_file() or root not in resolved.parents:
+            raise AttachmentError("os anexos não foram gravados")
+        prepared.append((str(item.get("name") or host.name), host.read_bytes(), str(host), str(item.get("path") or "")))
+    if not prepared:
+        raise AttachmentError("os anexos não foram gravados")
+    return prepared
+
+
+def citation(prepared: list[tuple[str, bytes, str, str]]) -> str:
+    """One line the reply always carries, so a saved file cannot be denied."""
+    if not prepared:
+        return ""
+    names = [Path(item[0]).name for item in prepared]
+    texts = [name for name in names if Path(name).suffix.lower() in TEXT_SUFFIXES | {".pdf"}]
+    shown = texts + [name for name in names if name not in texts][:4]
+    extra = len(names) - len(shown)
+    label = ", ".join(shown)
+    if extra > 0:
+        label += f" e mais {extra}"
+    folder = ""
+    for item in prepared:
+        if item[3]:
+            folder = str(Path(item[3]).parent)
+            break
+    where = f" em {folder}" if folder else ""
+    return f"Arquivos gravados{where}: {label}."
+
+
 def prepare_context(
     message: str,
     files: list[tuple[str, bytes]],
@@ -152,6 +224,8 @@ def prepare_context(
     home: Path | None = None,
     session: str = "panel",
     owner: tuple[int, int] | None = None,
+    prepared: list[tuple[str, bytes, str, str]] | None = None,
+    on_progress=None,
 ) -> tuple[str, list[tuple[str, str, bytes]], dict]:
     """Text the model reads, image bytes for a vision model, and the Gemini ledger.
 
@@ -159,8 +233,11 @@ def prepare_context(
     returned so the Hermes gateway can attach them as image_url. ``sees`` stays
     in the signature for older callers and no longer drops those bytes.
     """
-    expanded = _expand(files)
-    stored = _store(home, session, expanded, owner) if home is not None else [(name, data, "", "") for name, data in expanded]
+    if prepared is None:
+        expanded = _expand(files)
+        stored = _store(home, session, expanded, owner) if home is not None else [(name, data, "", "") for name, data in expanded]
+    else:
+        stored = prepared
     notes: list[str] = []
     images: list[tuple[str, str, bytes]] = []
     vision: dict = {"read": 0, "images": 0, "models": [], "errors": [], "seal": "", "error": ""}
@@ -193,6 +270,8 @@ def prepare_context(
             notes.append(_located(name, where, "áudio gravado. A visão não transcreve áudio."))
         else:
             notes.append(_located(name, where, "arquivo gravado. Este tipo não é lido pelo Gemini."))
+    if image_jobs and on_progress:
+        on_progress({"phase": "reading", "images": len(image_jobs), "read": 0, "files": len(stored), "model": IMAGE_MODEL})
     if image_jobs:
         workers = min(4, len(image_jobs))
         with ThreadPoolExecutor(max_workers=workers) as pool:
