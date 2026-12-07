@@ -70,6 +70,20 @@ def resolve_chat_target(home: Path | None, agent: Agent) -> tuple[str, str]:
     return profile, f"swarm-{agent.id}"
 
 
+def latest_preview(home: Path | None, agent: Agent, limit: int = 140) -> str:
+    """First words of the newest panel or Telegram message for this agent."""
+    if home is None:
+        return ""
+    _profile, session_id = resolve_chat_target(home, agent)
+    lines = read_transcript(db_for_profile(home, _profile), session_id, limit=1)
+    if not lines:
+        return ""
+    text = " ".join(lines[-1]["text"].split())
+    if len(text) > limit:
+        text = text[: limit - 1].rstrip() + "…"
+    return text
+
+
 def read_transcript(db: Path, session_id: str, limit: int = 80) -> list[dict[str, str]]:
     if not session_id or not db.is_file():
         return []

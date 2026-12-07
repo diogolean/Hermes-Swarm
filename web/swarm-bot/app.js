@@ -56,16 +56,28 @@ async function loadTranscript() {
   state.hermesSession = data.session || "";
 }
 
+function seenMap() {
+  return readBox("cadu-seen");
+}
+
 function orderedAgents() {
-  return [...state.agents].sort((a, b) => (a.id === "general" ? -1 : b.id === "general" ? 1 : a.name.localeCompare(b.name)));
+  const query = ($("agent-filter") && $("agent-filter").value || "").trim().toLowerCase();
+  return [...state.agents]
+    .sort((a, b) => (a.id === "general" ? -1 : b.id === "general" ? 1 : a.name.localeCompare(b.name)))
+    .filter((agent) => !query || `${agent.name} ${agent.preview || ""}`.toLowerCase().includes(query));
 }
 
 function drawAgents() {
-  $("agents").innerHTML = orderedAgents().map((agent) => `
+  const seen = seenMap();
+  $("agents").innerHTML = orderedAgents().map((agent) => {
+    const preview = agent.preview || "";
+    const unread = agent.id !== state.current && Object.prototype.hasOwnProperty.call(seen, agent.id) && seen[agent.id] !== preview;
+    return `
     <li class="agent-row" data-id="${agent.id}">
       <button class="agent agent-card ${agent.id === "general" ? "is-orchestrator" : ""} ${agent.id === state.current ? "is-active" : ""} ${agent.archived ? "is-archived" : ""}" data-id="${agent.id}" type="button">
         <span class="avatar">${agent.avatar}</span>
-        <span><strong>${escapeHtml(agent.name)}</strong></span>
+        <span class="agent-copy"><strong>${escapeHtml(agent.name)}</strong>${preview ? `<span class="preview">${escapeHtml(preview)}</span>` : ""}</span>
+        ${unread ? '<span class="unread-dot" aria-label="não lida"></span>' : ""}
       </button>
       <button class="agent-more" type="button" aria-label="Mais opções de ${escapeHtml(agent.name)}">⋯</button>
       <div class="agent-menu" hidden>
@@ -74,7 +86,8 @@ function drawAgents() {
         <button type="button" data-menu="icon">Enviar ícone</button>
         ${agent.id === "general" ? "" : '<button type="button" data-menu="archive">Arquivar</button><button type="button" data-menu="delete">Deletar</button>'}
       </div>
-    </li>`).join("");
+    </li>`;
+  }).join("");
   for (const button of document.querySelectorAll(".agent")) {
     button.addEventListener("click", (event) => {
       const row = button.closest(".agent-row");
@@ -409,6 +422,9 @@ async function selectAgent(id) {
   const agent = currentAgent();
   $("agent-name").textContent = agent ? agent.name : id;
   $("agent-desc").textContent = agent ? agent.description : "";
+  const seen = seenMap();
+  seen[id] = agent ? agent.preview || "" : "";
+  localStorage.setItem("cadu-seen", JSON.stringify(seen));
   drawAgents();
   fillEditor();
   await loadTranscript();
@@ -1104,16 +1120,44 @@ function applySidebar() {
   if (drawer.width) $("editor-drawer").style.width = `${Math.min(640, Math.max(280, Number(drawer.width)))}px`;
 }
 applySidebar();
+function toggleAddMenu(anchor) {
+  const menu = $("add-menu");
+  const same = !menu.hidden && menu.dataset.anchor === anchor.id;
+  if (same) {
+    menu.hidden = true;
+    return;
+  }
+  menu.hidden = false;
+  menu.dataset.anchor = anchor.id;
+  const rect = anchor.getBoundingClientRect();
+  const height = menu.offsetHeight;
+  const top = rect.bottom + height + 12 > window.innerHeight ? rect.top - height - 8 : rect.bottom + 8;
+  menu.style.top = `${Math.max(8, top)}px`;
+  menu.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - menu.offsetWidth - 8))}px`;
+}
 $("sidebar-add").addEventListener("click", (event) => {
   event.stopPropagation();
-  const menu = $("add-menu");
-  const rect = event.currentTarget.getBoundingClientRect();
-  menu.style.left = `${Math.max(8, rect.left)}px`;
-  menu.style.top = `${Math.max(8, rect.top - 52)}px`;
-  menu.hidden = !menu.hidden;
+  toggleAddMenu(event.currentTarget);
 });
+$("sidebar-add-top").addEventListener("click", (event) => {
+  event.stopPropagation();
+  toggleAddMenu(event.currentTarget);
+});
+$("agent-search").addEventListener("click", () => {
+  const wrap = $("agent-filter-wrap");
+  wrap.hidden = !wrap.hidden;
+  $("agent-search").setAttribute("aria-pressed", wrap.hidden ? "false" : "true");
+  if (wrap.hidden) {
+    $("agent-filter").value = "";
+    drawAgents();
+  } else {
+    $("agent-filter").focus();
+  }
+});
+$("agent-filter").addEventListener("input", () => drawAgents());
 document.addEventListener("click", (event) => {
-  if (!$("add-menu").contains(event.target) && event.target !== $("sidebar-add")) $("add-menu").hidden = true;
+  const inside = $("add-menu").contains(event.target) || event.target === $("sidebar-add") || event.target === $("sidebar-add-top") || event.target.closest("#sidebar-add, #sidebar-add-top");
+  if (!inside) $("add-menu").hidden = true;
 });
 $("sidebar-collapse").addEventListener("click", () => {
   const saved = readBox(sidebarKey);

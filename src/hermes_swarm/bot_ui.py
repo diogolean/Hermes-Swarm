@@ -408,6 +408,9 @@ class AgentDirectory:
             row["avatar"] = (
                 f"<img class='agent-icon' src='/avatars/{path.name}?v={int(path.stat().st_mtime)}' alt=''>"
             )
+        from hermes_swarm.hermes_transcript import latest_preview
+
+        row["preview"] = latest_preview(self.hermes_home, agent)
         return row
 
     def save_avatar(self, agent_id: str, filename: str, payload: bytes) -> Path:

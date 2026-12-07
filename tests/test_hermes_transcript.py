@@ -60,6 +60,25 @@ def test_topic_map_fills_general_and_named_agents():
     assert not apply_topic_map(agents, {"General": "1"})
 
 
+def test_sidebar_preview_is_the_last_message(tmp_path: Path):
+    from hermes_swarm.hermes_transcript import latest_preview
+
+    _db(tmp_path / "state.db")
+    connection = sqlite3.connect(tmp_path / "state.db")
+    connection.execute(
+        "insert into messages (session_id, role, content, timestamp, active) values ('tg-general', 'assistant', 'linha um\ncontinua aqui no histórico', 2, 1)"
+    )
+    connection.commit()
+    connection.close()
+    agent = Agent(id="general", name="Cadu", description="não usar esta descrição", instructions="", topic_id="1")
+    preview = latest_preview(tmp_path, agent)
+    assert preview == "linha um continua aqui no histórico"
+    assert "descrição" not in preview
+    directory = AgentDirectory(tmp_path / "agents.json", tmp_path / "sessions.json", hermes_home=tmp_path)
+    directory.agents["general"].topic_id = "1"
+    assert directory.present(directory.agents["general"])["preview"] == preview
+
+
 def test_panel_uses_the_telegram_topic_session(tmp_path: Path):
     _db(tmp_path / "state.db")
     agent = Agent(id="general", name="General", description="", instructions="", topic_id="1")
