@@ -14,9 +14,11 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import urllib.error
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from email import message_from_bytes
 from email.policy import default
 from pathlib import Path
@@ -163,6 +165,7 @@ def prepare_context(
     images: list[tuple[str, str, bytes]] = []
     vision: dict = {"read": 0, "images": 0, "models": [], "errors": [], "seal": "", "error": ""}
     image_reads = 0
+    image_jobs: list[tuple[str, bytes, str]] = []
     for name, data, host_path, container_path in stored:
         kind = _kind(name)
         where = container_path or host_path
@@ -172,7 +175,7 @@ def prepare_context(
                 continue
             image_reads += 1
             images.append((Path(name).name, mime_for(name), data))
-            notes.append(_vision_note(name, data, where, IMAGE_MODEL, describe, vision))
+            image_jobs.append((name, data, where))
             continue
         if kind == "video":
             notes.append(_video_note(name, data, where, describe, vision))
@@ -190,6 +193,10 @@ def prepare_context(
             notes.append(_located(name, where, "áudio gravado. A visão não transcreve áudio."))
         else:
             notes.append(_located(name, where, "arquivo gravado. Este tipo não é lido pelo Gemini."))
+    if image_jobs:
+        workers = min(4, len(image_jobs))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            notes.extend(pool.map(lambda job: _vision_note(job[0], job[1], job[2], IMAGE_MODEL, describe, vision), image_jobs))
     if vision["images"] > MAX_IMAGES:
         notes.append(f"{vision['images'] - MAX_IMAGES} imagens ficaram no disco e não foram lidas neste turno.")
     vision["seal"] = _seal(vision)
@@ -396,19 +403,25 @@ def _call_describe(describe, name: str, data: bytes, model: str) -> str:
         return str(describe(name, data))
 
 
+_VISION_LOCK = threading.Lock()
+
+
 def _vision_note(name: str, data: bytes, where: str, model: str, describe, vision: dict) -> str:
     try:
         reading = _call_describe(describe, name, data, model).strip()
     except Exception as exc:
         detail = str(exc).strip()[:200] or type(exc).__name__
-        vision["errors"].append(f"{Path(name).name}: {detail}")
+        with _VISION_LOCK:
+            vision["errors"].append(f"{Path(name).name}: {detail}")
         return _located(name, where, f"A visão Gemini falhou ({model}): {detail}. O conteúdo não foi lido.")
     if not reading:
-        vision["errors"].append(f"{Path(name).name}: visão vazia")
+        with _VISION_LOCK:
+            vision["errors"].append(f"{Path(name).name}: visão vazia")
         return _located(name, where, f"A visão Gemini falhou ({model}): resposta vazia. O conteúdo não foi lido.")
-    vision["read"] += 1
-    if model not in vision["models"]:
-        vision["models"].append(model)
+    with _VISION_LOCK:
+        vision["read"] += 1
+        if model not in vision["models"]:
+            vision["models"].append(model)
     return _located(name, where, f"Leitura Gemini {model}: {reading}")
 
 
