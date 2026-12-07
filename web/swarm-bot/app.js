@@ -115,6 +115,8 @@ async function drawConnections() {
       <p>${escapeHtml(item.target)}</p>
     </article>`).join("");
   $("connection-list").innerHTML = rows + custom;
+  $("google-client-status").textContent = data.google_client || "";
+  $("telegram-secret-status").textContent = data.telegram_secrets === "configured" ? "Guardado. Clique Connect e depois digite só o código." : "";
   const waiting = (data.connections || []).some((item) => item.status === "needs_login");
   $("telegram-login").hidden = !waiting;
   for (const button of $("connection-list").querySelectorAll("[data-preset]")) {
@@ -320,6 +322,41 @@ $("open-connections").addEventListener("click", async () => {
     $("connection-error").textContent = error.message;
   }
   $("sidebar").classList.remove("is-open");
+});
+$("google-client").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const file = $("google-client-file").files && $("google-client-file").files[0];
+  if (!file) return;
+  const client = await file.text();
+  try {
+    const data = await api("/api/connections/google-client", { method: "POST", body: JSON.stringify({ client }) });
+    $("google-client-status").textContent = data.status || "cliente configurado";
+    $("connection-error").textContent = "";
+    await drawConnections();
+  } catch (error) {
+    $("connection-error").textContent = error.message;
+  } finally {
+    $("google-client-file").value = "";
+  }
+});
+$("telegram-secrets").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const payload = {
+    api_id: $("telegram-api-id").value,
+    api_hash: $("telegram-api-hash").value,
+    phone: $("telegram-phone").value,
+  };
+  try {
+    await api("/api/connections/telegram-secrets", { method: "POST", body: JSON.stringify(payload) });
+    $("connection-error").textContent = "";
+    await drawConnections();
+  } catch (error) {
+    $("connection-error").textContent = error.message;
+  } finally {
+    $("telegram-api-id").value = "";
+    $("telegram-api-hash").value = "";
+    $("telegram-phone").value = "";
+  }
 });
 $("google-paste").addEventListener("submit", async (event) => {
   event.preventDefault();

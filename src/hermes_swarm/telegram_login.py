@@ -13,6 +13,28 @@ from typing import Callable
 from hermes_swarm.connections import ConnectionError
 
 
+def save_telegram_credentials(path: Path, api_id: str, api_hash: str, phone: str) -> None:
+    """Write the three login values. The file is mode 600 and is not returned."""
+    ident = api_id.strip()
+    digest = api_hash.strip()
+    number = phone.strip()
+    if not ident or not digest or not number:
+        raise ConnectionError("missing TELEGRAM_API_ID, TELEGRAM_API_HASH, TELEGRAM_PHONE")
+    if not ident.isdigit() or not 4 <= len(ident) <= 12:
+        raise ConnectionError("telegram login failed")
+    if len(digest) > 64 or any(char in digest for char in "\n\r\x00 "):
+        raise ConnectionError("telegram login failed")
+    local = number[1:] if number.startswith("+") else number
+    if len(number) > 20 or not local.isdigit() or any(char in number for char in "\n\r\x00 "):
+        raise ConnectionError("telegram login failed")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        f"TELEGRAM_API_ID={ident}\nTELEGRAM_API_HASH={digest}\nTELEGRAM_PHONE={number}\n",
+        encoding="utf-8",
+    )
+    os.chmod(path, 0o600)
+
+
 def store_user_session(path: Path, session: str) -> None:
     text = session.strip()
     if len(text) < 8 or any(char in text for char in "\n\r"):

@@ -50,6 +50,20 @@
       <section id="connections" class="connections" hidden>
         <h2 class="gold">Conexões</h2>
         <p class="hint">Google, Telegram pessoal e GitHub são nativos. Notion, Slack e Linear conectam por OAuth automático. Enviar, apagar e publicar pedem a sua aprovação.</p>
+        <form id="google-client" class="connection-form">
+          <label>Cliente OAuth do Google (tipo Computador)
+            <input id="google-client-file" type="file" accept="application/json,.json" required>
+          </label>
+          <button class="is-primary" type="submit">Guardar cliente</button>
+          <p id="google-client-status" class="status"></p>
+        </form>
+        <form id="telegram-secrets" class="connection-form">
+          <label>API ID <input id="telegram-api-id" type="password" autocomplete="off" inputmode="numeric" required></label>
+          <label>API hash <input id="telegram-api-hash" type="password" autocomplete="off" required></label>
+          <label>Telefone <input id="telegram-phone" type="password" autocomplete="off" required></label>
+          <button class="is-primary" type="submit">Guardar Telegram</button>
+          <p id="telegram-secret-status" class="status"></p>
+        </form>
         <form id="google-paste" hidden>
           <label>Endereço do Google <input id="google-redirect" autocomplete="off" placeholder="http://127.0.0.1:53682/oauth/google/callback?..."></label>
           <button class="is-primary" type="submit">Concluir</button>

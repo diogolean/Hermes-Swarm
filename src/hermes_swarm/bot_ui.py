@@ -420,7 +420,7 @@ class BotHandler(BaseHTTPRequestHandler):
             self._guard(self._transcript)
             return
         if path == "/api/connections":
-            self._guard(lambda: self._json(200, self._catalog().public()))
+            self._guard(lambda: self._json(200, self._connections_view()))
             return
         if path == "/manifest.webmanifest":
             self._file("manifest.webmanifest", "application/manifest+json")
@@ -469,6 +469,12 @@ class BotHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/connections":
                 self._add_connection()
+                return
+            if path == "/api/connections/google-client":
+                self._save_google_client()
+                return
+            if path == "/api/connections/telegram-secrets":
+                self._save_telegram_secrets()
                 return
             if self._connection_action(path):
                 return
@@ -562,6 +568,46 @@ class BotHandler(BaseHTTPRequestHandler):
         bind_thread(db, session_id, agent.id, self.directory.chat_id, agent.topic_id)
         append_turn(db, session_id, message, reply)
 
+    def _connections_view(self) -> dict:
+        payload = self._catalog().public()
+        google_ready = self._google_client_path().is_file()
+        telegram_path = self._telegram_secret_path()
+        telegram_ready = all(secret_from_env_file(name, telegram_path) for name in ("TELEGRAM_API_ID", "TELEGRAM_API_HASH", "TELEGRAM_PHONE"))
+        payload["google_client"] = "cliente configurado" if google_ready else ""
+        payload["telegram_secrets"] = "configured" if telegram_ready else ""
+        for item in payload["connections"]:
+            if google_ready and item.get("provider") == "google":
+                item["missing"] = [name for name in item.get("missing") or [] if not str(name).startswith("GOOGLE_")]
+                if item.get("status") == "needs_secret" and not item["missing"]:
+                    item["status"] = "saved" if item.get("enabled") else "disabled"
+            if telegram_ready and item.get("provider") == "telegram":
+                item["missing"] = [name for name in item.get("missing") or [] if not str(name).startswith("TELEGRAM_")]
+                if item.get("status") == "needs_secret" and not item["missing"]:
+                    item["status"] = "needs_login"
+        return payload
+
+    def _save_google_client(self) -> None:
+        from hermes_swarm.google_connect import save_google_client
+
+        body = self._read_json()
+        raw = body.get("client")
+        if not isinstance(raw, str) or not raw.strip():
+            raise ConnectionError("google oauth client is not configured")
+        save_google_client(self._google_client_path(), raw)
+        self._json(200, {"ok": True, "status": "cliente configurado"})
+
+    def _save_telegram_secrets(self) -> None:
+        from hermes_swarm.telegram_login import save_telegram_credentials
+
+        body = self._read_json()
+        save_telegram_credentials(
+            self._telegram_secret_path(),
+            str(body.get("api_id") or ""),
+            str(body.get("api_hash") or ""),
+            str(body.get("phone") or ""),
+        )
+        self._json(200, {"ok": True})
+
     def _catalog(self) -> Catalog:
         if self.catalog is None:
             raise BotUIError("connections are not configured")
@@ -624,11 +670,29 @@ class BotHandler(BaseHTTPRequestHandler):
         reader = getattr(self, "secret_values", None)
         if reader is not None:
             return str(reader(name) or "").strip()
+        home = self._home()
+        from_panel = secret_from_env_file(name, home / "secrets" / "telegram-user.env")
+        if from_panel:
+            return from_panel
         found = os.environ.get(name, "").strip()
         if found:
             return found
-        home = getattr(self, "hermes_home", None) or Path(os.environ.get("HERMES_SWARM_HOME", "/srv/hermes"))
-        return secret_from_env_file(name, Path(home) / ".env")
+        return secret_from_env_file(name, home / ".env")
+
+    def _home(self) -> Path:
+        home = getattr(self, "hermes_home", None)
+        return Path(home) if home is not None else Path(os.environ.get("HERMES_SWARM_HOME", "/srv/hermes"))
+
+    def _google_client_path(self) -> Path:
+        override = os.environ.get("HERMES_SWARM_GOOGLE_CLIENT", "").strip()
+        if override:
+            return Path(override)
+        from hermes_swarm.google_connect import client_file
+
+        return client_file(self._home())
+
+    def _telegram_secret_path(self) -> Path:
+        return self._home() / "secrets" / "telegram-user.env"
 
     def _tokens(self):
         path = getattr(self, "token_store", None)
@@ -649,8 +713,7 @@ class BotHandler(BaseHTTPRequestHandler):
         if conn.provider == "google":
             from hermes_swarm.google_connect import load_google_client
 
-            client_file = Path(os.environ.get("HERMES_SWARM_GOOGLE_CLIENT", "/srv/hermes/secrets/google-client.json"))
-            client_id, client_secret = load_google_client(client_file, self._value)
+            client_id, client_secret = load_google_client(self._google_client_path(), self._value)
             if not client_id or not client_secret:
                 raise ConnectionError("missing GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET")
             verifier, challenge = pkce_pair()
@@ -706,7 +769,12 @@ class BotHandler(BaseHTTPRequestHandler):
         pending = self._tokens().get("google:" + state) or {}
         client_id = str(pending.get("client_id") or "")
         verifier = str(pending.get("verifier") or "")
-        secret = self._value("GOOGLE_OAUTH_CLIENT_SECRET")
+        from hermes_swarm.google_connect import load_google_client
+
+        file_id, file_secret = load_google_client(self._google_client_path(), lambda _name: "")
+        secret = file_secret or self._value("GOOGLE_OAUTH_CLIENT_SECRET")
+        if file_id and client_id and file_id != client_id:
+            raise ConnectionError("google oauth failed")
         connection = str(pending.get("connection") or "")
         tokens = exchange_code(client_id, secret, code, verifier, getattr(self, "urlopen", urllib.request.urlopen))
         if connection:
@@ -732,6 +800,14 @@ class BotHandler(BaseHTTPRequestHandler):
             page = "Não foi possível concluir o Google."
         if secret_text := self._value("GOOGLE_OAUTH_CLIENT_SECRET"):
             page = page.replace(secret_text, "")
+        try:
+            from hermes_swarm.google_connect import load_google_client
+
+            _, file_secret = load_google_client(self._google_client_path(), lambda _name: "")
+        except Exception:
+            file_secret = ""
+        if file_secret:
+            page = page.replace(file_secret, "")
         self._send(200, f"<p>{page}</p>".encode(), "text/html; charset=utf-8")
 
     def _google_paste(self, ident: str, body: dict) -> None:

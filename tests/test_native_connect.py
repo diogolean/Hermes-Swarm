@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -157,6 +158,107 @@ def test_desktop_paste_accepts_only_the_loopback_redirect(tmp_path: Path):
             body = response.read().decode()
         assert body == '{"ok": true}'
         assert code not in body
+    finally:
+        server.shutdown()
+
+
+def test_panel_setup_stores_google_and_telegram_without_echoing_them(tmp_path: Path):
+    google_value = "dummy-client-secret"
+    client_id = "dummy-client-id.apps.googleusercontent.com"
+    telegram_value = "dummy-hash-value"
+    phone_value = "+15550001111"
+    home = tmp_path / "home"
+    catalog = Catalog(tmp_path / "connections.json")
+    server = make_server(
+        "127.0.0.1",
+        0,
+        AgentDirectory(tmp_path / "agents.json", tmp_path / "sessions.json"),
+        "ui-pass",
+        b"session-secret",
+        "http://127.0.0.1:9",
+        "",
+        catalog,
+        hermes_home=home,
+        token_store=tmp_path / "tokens.bin",
+    )
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    try:
+        login = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/login",
+            data=json.dumps({"username": "diogo", "password": "ui-pass"}).encode(),
+            method="POST",
+        )
+        with urllib.request.urlopen(login) as response:
+            cookie = (response.headers.get("Set-Cookie") or "").split(";", 1)[0]
+        headers = {"Cookie": cookie, "Content-Type": "application/json"}
+        uploaded = json.dumps({"installed": {"client_id": client_id, "client_secret": google_value}})
+        save = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/connections/google-client",
+            data=json.dumps({"client": uploaded}).encode(),
+            method="POST",
+            headers=headers,
+        )
+        with urllib.request.urlopen(save) as response:
+            body = response.read().decode()
+        assert body == '{"ok": true, "status": "cliente configurado"}'
+        assert google_value not in body
+        assert client_id not in body
+        stored = home / "secrets" / "google-client.json"
+        assert oct(stored.stat().st_mode & 0o777) == "0o600"
+        assert google_value in stored.read_text(encoding="utf-8")
+        web_client = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/connections/google-client",
+            data=json.dumps({"client": json.dumps({"web": {"client_id": "web-id", "client_secret": google_value}})}).encode(),
+            method="POST",
+            headers=headers,
+        )
+        try:
+            urllib.request.urlopen(web_client)
+            raise AssertionError("web client was accepted")
+        except urllib.error.HTTPError as error:
+            refused = error.read().decode()
+        assert google_value not in refused
+        add = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/connections",
+            data=json.dumps({"preset": "gmail"}).encode(),
+            method="POST",
+            headers=headers,
+        )
+        with urllib.request.urlopen(add) as response:
+            added = response.read().decode()
+        assert google_value not in added
+        connect = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/connections/gmail/connect",
+            data=json.dumps({"agent": "general"}).encode(),
+            method="POST",
+            headers=headers,
+        )
+        with urllib.request.urlopen(connect) as response:
+            started = json.loads(response.read().decode())
+        assert started["desktop"] is True
+        assert "127.0.0.1:53682" in unquote(started["authorize_url"])
+        assert google_value not in started["authorize_url"]
+        telegram = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/connections/telegram-secrets",
+            data=json.dumps({"api_id": "123456", "api_hash": telegram_value, "phone": phone_value}).encode(),
+            method="POST",
+            headers=headers,
+        )
+        with urllib.request.urlopen(telegram) as response:
+            saved_body = response.read().decode()
+        assert saved_body == '{"ok": true}'
+        assert telegram_value not in saved_body
+        assert phone_value not in saved_body
+        secret_file = home / "secrets" / "telegram-user.env"
+        assert oct(secret_file.stat().st_mode & 0o777) == "0o600"
+        listing = urllib.request.Request(f"http://127.0.0.1:{port}/api/connections", headers={"Cookie": cookie})
+        with urllib.request.urlopen(listing) as response:
+            catalog_body = response.read().decode()
+        assert "cliente configurado" in catalog_body
+        assert '"telegram_secrets": "configured"' in catalog_body
+        for hidden in (google_value, client_id, telegram_value, phone_value):
+            assert hidden not in catalog_body
     finally:
         server.shutdown()
 

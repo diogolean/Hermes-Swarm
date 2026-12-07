@@ -112,7 +112,7 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
   padding: 8px 12px;
   background: var(--surface-2);
 }
-.connection button.is-primary {
+.connection button.is-primary, .connection-form button.is-primary {
   border: 0;
   background: linear-gradient(180deg, #2fe0e8, var(--teal-deep));
   color: #041416;

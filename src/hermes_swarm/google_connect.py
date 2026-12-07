@@ -76,6 +76,31 @@ def loopback_grant(redirected: str) -> tuple[str, str]:
     return code, state
 
 
+def client_file(home: Path) -> Path:
+    return home / "secrets" / "google-client.json"
+
+
+def save_google_client(path: Path, raw: str) -> None:
+    """Store a Desktop client JSON. The caller does not return or log it."""
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ConnectionError("google oauth client is not configured") from exc
+    block = payload.get("installed") if isinstance(payload, dict) else None
+    if not isinstance(block, dict):
+        raise ConnectionError("google oauth client is not configured")
+    client_id = str(block.get("client_id") or "").strip()
+    client_secret = str(block.get("client_secret") or "").strip()
+    if not client_id or not client_secret or any(char in client_id + client_secret for char in "\n\r"):
+        raise ConnectionError("google oauth client is not configured")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"installed": {"client_id": client_id, "client_secret": client_secret}}) + "\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o600)
+
+
 def load_google_client(client_file: Path, values) -> tuple[str, str]:
     """Desktop client from the downloaded JSON, or from the two secret names."""
     if client_file.is_file():
