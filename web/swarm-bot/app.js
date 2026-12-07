@@ -1,5 +1,12 @@
 const tools = ["web", "memory", "todo", "clarify", "file", "terminal", "vision"];
-const state = { agents: [], current: "general", model: "deepseek-flash", creating: false, transcript: [] };
+const state = { agents: [], current: "general", model: "deepseek-flash", creating: false, transcript: [], catalog: { models: [], favorites: [] } };
+const KNOWN_MODELS = {
+  "deepseek-flash": "DeepSeek V4 Flash",
+  "deepseek-v4-pro": "DeepSeek V4 Pro",
+  "gemini-2.5-flash": "Gemini 2.5 Flash",
+  "gemini-2.5-flash-lite": "Gemini 2.5 Flash-Lite",
+  "gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite",
+};
 
 const $ = (id) => document.getElementById(id);
 
@@ -62,7 +69,7 @@ function drawTranscript() {
   const items = history();
   $("transcript").innerHTML = items.map((item) => `
     <article class="bubble ${item.role}">${item.role === "assistant" ? renderMarkdown(item.text) : escapeHtml(item.text)}</article>
-  `).join("") || `<article class="bubble">This chat is the Hermes session for ${escapeHtml(state.current)}. Flash is the default.</article>`;
+  `).join("") || `<article class="bubble">This chat is the Hermes session for ${escapeHtml(state.current)}. DeepSeek V4 Flash (deepseek-flash) is the default.</article>`;
   $("transcript").scrollTop = $("transcript").scrollHeight;
 }
 
@@ -84,6 +91,8 @@ function showChat() {
   $("connections").hidden = true;
   $("transcript").hidden = false;
   $("composer").hidden = false;
+  const reverse = $("ui-reverse");
+  if (reverse) reverse.hidden = state.current !== "ui-reverse";
 }
 
 async function drawConnections() {
@@ -184,11 +193,82 @@ async function drawConnections() {
   }
 }
 
+function labelOf(model) {
+  const rows = (state.catalog.models || []).concat(state.catalog.favorites || []);
+  const row = rows.find((item) => item.id === model);
+  return (row && row.label) || KNOWN_MODELS[model] || model;
+}
+
+function providerOf(model) {
+  const row = (state.catalog.models || []).find((item) => item.id === model);
+  return row ? row.provider : "";
+}
+
+function studyWriter() {
+  return state.model === "deepseek-v4-pro" || state.model === "deepseek-flash" ? state.model : "deepseek-flash";
+}
+
 function showModel(model) {
   state.model = model;
-  $("model-line").textContent = `Active model: ${model}`;
-  $("use-flash").classList.toggle("is-active", model === "deepseek-flash");
-  $("use-v4").classList.toggle("is-active", model === "deepseek-v4-pro");
+  $("model-line").textContent = `Modelo: ${labelOf(model)} (${model}). /flash = DeepSeek V4 Flash, /v4 = DeepSeek V4 Pro, /modelo <id>.`;
+  const box = $("favorites");
+  if (!box) return;
+  for (const button of box.querySelectorAll("button")) {
+    button.classList.toggle("is-active", button.dataset.model === model);
+  }
+}
+
+function drawModelResults(query) {
+  const list = $("model-results");
+  const needle = query.trim().toLowerCase();
+  const rows = (state.catalog.models || []).filter((item) => {
+    if (!needle) return true;
+    return `${item.label} ${item.id} ${item.provider || ""}`.toLowerCase().includes(needle);
+  }).slice(0, 30);
+  list.innerHTML = "";
+  if (!needle) {
+    list.hidden = true;
+    return;
+  }
+  for (const item of rows) {
+    const entry = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "model-choice";
+    button.textContent = `${item.label} (${item.id})`;
+    button.addEventListener("click", () => {
+      $("model-query").value = "";
+      list.hidden = true;
+      setModel(item.id, item.provider || "");
+    });
+    entry.appendChild(button);
+    list.appendChild(entry);
+  }
+  list.hidden = rows.length === 0;
+}
+
+async function loadCatalog() {
+  try {
+    const data = await api("/api/models");
+    state.catalog = data;
+    const box = $("favorites");
+    box.innerHTML = "";
+    for (const item of (data.favorites || []).slice(0, 6)) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "model-choice";
+      button.dataset.model = item.id;
+      button.textContent = item.label;
+      button.addEventListener("click", () => setModel(item.id, providerOf(item.id)));
+      box.appendChild(button);
+    }
+    const lines = (data.providers || []).map((item) => `${item.label}: ${item.status}`);
+    const status = $("provider-status");
+    if (status && !status.dataset.saved) status.textContent = lines.join(" · ");
+    showModel(state.model);
+  } catch (error) {
+    $("model-line").textContent = error.message;
+  }
 }
 
 async function selectAgent(id) {
@@ -204,11 +284,16 @@ async function selectAgent(id) {
   drawTranscript();
   const data = await api(`/api/model?session=${encodeURIComponent(sessionKey())}`);
   showModel(data.model);
+  const reverse = $("ui-reverse");
+  if (reverse) reverse.hidden = id !== "ui-reverse";
   $("sidebar").classList.remove("is-open");
 }
 
-async function setModel(model) {
-  const data = await api("/api/model", { method: "POST", body: JSON.stringify({ session: sessionKey(), model }) });
+async function setModel(model, provider) {
+  const data = await api("/api/model", {
+    method: "POST",
+    body: JSON.stringify({ session: sessionKey(), model, provider: provider || providerOf(model) }),
+  });
   showModel(data.model);
 }
 
@@ -221,6 +306,7 @@ async function boot() {
   state.agents = data.agents;
   if (!state.agents.length) return;
   await selectAgent(state.agents[0].id);
+  await loadCatalog();
   const tasks = await api("/api/tasks");
   const pending = [...(tasks.approvals || []), ...(tasks.tasks || [])];
   $("tasks").innerHTML = pending.length
@@ -265,8 +351,56 @@ $("composer").addEventListener("submit", async (event) => {
   drawTranscript();
 });
 
-$("use-flash").addEventListener("click", () => setModel("deepseek-flash"));
-$("use-v4").addEventListener("click", () => setModel("deepseek-v4-pro"));
+$("ui-reverse").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = $("ui-reverse-files");
+  if (!input.files.length) return;
+  const body = new FormData();
+  for (const file of input.files) body.append("file", file, file.name);
+  const writer = studyWriter();
+  $("ui-reverse-status").textContent = `A ler as telas. O texto é ${labelOf(writer)}. A visão é Gemini 3.5 Flash-Lite.`;
+  $("ui-reverse-download").hidden = true;
+  const response = await fetch(`/api/ui-reverse?model=${encodeURIComponent(writer)}`, { method: "POST", body, credentials: "same-origin" });
+  const started = await response.json().catch(() => ({}));
+  if (!response.ok && response.status !== 202) {
+    $("ui-reverse-status").textContent = started.error || "falhou";
+    return;
+  }
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    const status = await api("/api/ui-reverse");
+    if (status.state === "ready") {
+      $("ui-reverse-status").textContent = `Pronto. ${status.screens} telas. Texto: ${labelOf(status.reason_model)}. Visão: ${labelOf(status.vision_model)}.`;
+      const link = $("ui-reverse-download");
+      link.href = status.download;
+      link.hidden = false;
+      return;
+    }
+    if (status.state === "error") {
+      $("ui-reverse-status").textContent = status.error || "falhou";
+      return;
+    }
+  }
+  $("ui-reverse-status").textContent = "Ainda gerando. Abra o agente de novo daqui a pouco e baixe o BUILD.md.";
+});
+
+$("model-query").addEventListener("input", () => drawModelResults($("model-query").value));
+$("provider-key").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const provider = $("provider-name").value;
+  const key = $("provider-secret").value;
+  try {
+    const data = await api("/api/connections/provider-key", { method: "POST", body: JSON.stringify({ provider, key }) });
+    $("provider-status").dataset.saved = "1";
+    $("provider-status").textContent = data.status || "chave guardada";
+    $("connection-error").textContent = "";
+    await loadCatalog();
+  } catch (error) {
+    $("connection-error").textContent = error.message;
+  } finally {
+    $("provider-secret").value = "";
+  }
+});
 $("new-agent").addEventListener("click", () => {
   state.creating = true;
   fillEditor();
@@ -312,6 +446,7 @@ $("regen").addEventListener("click", async () => {
 $("open-connections").addEventListener("click", async () => {
   $("transcript").hidden = true;
   $("composer").hidden = true;
+  $("ui-reverse").hidden = true;
   $("connections").hidden = false;
   $("agent-name").textContent = "Conexões";
   $("agent-desc").textContent = "MCP, presets, and REST tokens";

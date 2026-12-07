@@ -116,7 +116,7 @@ def test_run_writes_json_and_hides_a_card(tmp_path: Path):
     assert second == {"arquivo": "teste-02-survey.png", "ordem": 2, "pular": True, "motivo": "segredo visivel"}
     estimate = estimate_study(list_images(folder))
     assert estimate["vision_usd_free_tier"] == "0"
-    assert estimate["vision_model"] == "gemini-2.5-flash-lite"
+    assert estimate["vision_model"] == "gemini-3.5-flash-lite"
 
 
 def test_missing_gemini_key_does_not_call_the_network(tmp_path: Path):
@@ -130,3 +130,14 @@ def test_missing_gemini_key_does_not_call_the_network(tmp_path: Path):
 
     with pytest.raises(UiReverseError, match="GEMINI_API_KEY"):
         run_study(folder, tmp_path / "out", gemini_key="", deepseek_key="x", opener=opener)
+
+
+def test_file_secret_reads_the_hermes_env_bundle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setenv("HERMES_SWARM_HOME", str(tmp_path))
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    (secrets / "hermes.env").write_text("DEEPSEEK_API_KEY=desk-value\n", encoding="utf-8")
+    from hermes_swarm.cli import _file_secret
+
+    assert _file_secret("DEEPSEEK_API_KEY") == "desk-value"

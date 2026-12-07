@@ -39,9 +39,12 @@
           <h2 id="agent-name">General</h2>
           <p id="agent-desc"></p>
         </div>
-        <div class="model-switch" role="group" aria-label="Model">
-          <button id="use-flash" type="button" class="model-choice is-active">Flash</button>
-          <button id="use-v4" type="button" class="model-choice model-v4">V4 Pro</button>
+        <div class="model-switch">
+          <div id="favorites" class="favorites" role="group" aria-label="Modelos favoritos"></div>
+          <label class="model-search">Modelo
+            <input id="model-query" type="search" placeholder="Buscar provedor ou modelo" autocomplete="off">
+          </label>
+          <ul id="model-results" class="model-results" hidden></ul>
         </div>
         <button id="open-panel" class="icon-button" type="button" aria-label="Agent details">✎</button>
       </header>
@@ -63,6 +66,21 @@
           <label>Telefone <input id="telegram-phone" type="password" autocomplete="off" required></label>
           <button class="is-primary" type="submit">Guardar Telegram</button>
           <p id="telegram-secret-status" class="status"></p>
+        </form>
+        <form id="provider-key" class="connection-form">
+          <label>Provedor de modelo
+            <select id="provider-name">
+              <option value="deepseek">DeepSeek</option>
+              <option value="gemini">Google Gemini</option>
+              <option value="openai">OpenAI</option>
+              <option value="deepinfra">DeepInfra</option>
+              <option value="together">Together.ai</option>
+              <option value="fal">fal.ai (imagem, vídeo e áudio)</option>
+            </select>
+          </label>
+          <label>Chave <input id="provider-secret" type="password" autocomplete="off" required></label>
+          <button class="is-primary" type="submit">Guardar chave</button>
+          <p id="provider-status" class="status"></p>
         </form>
         <form id="google-paste" hidden>
           <label>Endereço do Google <input id="google-redirect" autocomplete="off" placeholder="http://127.0.0.1:53682/oauth/google/callback?..."></label>
@@ -89,6 +107,14 @@
           <button type="submit">Add</button>
         </form>
       </section>
+      <form id="ui-reverse" class="composer ui-reverse" hidden>
+        <label>Fotos ou zip
+          <input id="ui-reverse-files" type="file" accept=".zip,image/png,image/jpeg,image/webp" multiple>
+        </label>
+        <button type="submit">Gerar BUILD.md</button>
+        <a id="ui-reverse-download" hidden download="BUILD.md">Baixar BUILD.md</a>
+        <p id="ui-reverse-status" class="status"></p>
+      </form>
       <form id="composer" class="composer">
         <textarea id="message" rows="1" placeholder="Message this agent" required></textarea>
         <button type="submit">Send</button>
@@ -105,7 +131,7 @@
         <label>Name <input id="field-name" required></label>
         <label>Description <textarea id="field-desc" rows="2"></textarea></label>
         <label>Instructions <textarea id="field-soul" rows="5"></textarea></label>
-        <p class="hint">Saved default is deepseek-flash. V4 Pro is the chat toggle only.</p>
+        <p class="hint">O padrão gravado é DeepSeek V4 Flash (deepseek-flash). A escolha do topo vale só neste agente.</p>
         <fieldset>
           <legend>Tools</legend>
           <div id="tools"></div>

@@ -76,8 +76,13 @@ button[type="submit"], .new-agent {
 .chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; overflow: hidden; }
 .chat-bar { display: flex; gap: 12px; align-items: center; padding: 14px 16px; border-bottom: 1px solid var(--line); }
 .chat-bar h2 { font-size: 1.15rem; }
-.model-switch { display: flex; gap: 6px; margin-left: auto; }
+.model-switch { display: flex; gap: 6px; margin-left: auto; align-items: center; flex-wrap: wrap; position: relative; }
+.favorites { display: flex; gap: 6px; flex-wrap: wrap; }
 .model-choice.is-active { background: var(--teal); color: #041416; border-color: transparent; }
+.model-search { display: flex; flex-direction: column; font-size: 12px; color: var(--muted); }
+.model-search input { min-width: 180px; }
+.model-results { position: absolute; right: 0; top: 100%; z-index: 4; margin: 4px 0 0; padding: 4px; list-style: none; background: #102226; border: 1px solid var(--line); max-height: 240px; overflow: auto; min-width: 240px; }
+.model-results button { width: 100%; text-align: left; }
 .model-v4 {
   background-image: linear-gradient(120deg, #fff1c2 0%, var(--gold-a) 38%, var(--gold-b) 100%);
   color: #1a1203;
@@ -95,7 +100,9 @@ button[type="submit"], .new-agent {
 .bubble.user { margin-left: auto; background: #12383b; border-color: #1d5559; }
 .bubble pre, .bubble code { font-family: ui-monospace, monospace; }
 .bubble pre { overflow: auto; background: #07090b; padding: 10px; border-radius: 10px; border: 1px solid var(--line); }
-.composer { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line); }
+.composer { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line); align-items: center; }
+.ui-reverse { flex-wrap: wrap; }
+.ui-reverse .status { color: var(--gold-a); font-size: 0.85rem; }
 .composer textarea { resize: none; min-height: 48px; }
 .error { color: var(--danger); min-height: 1.2em; }
 .row { display: flex; gap: 8px; }

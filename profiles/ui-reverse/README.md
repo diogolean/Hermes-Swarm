@@ -16,7 +16,7 @@ hermes-swarm ui-reverse estimate <zip-or-folder>
 hermes-swarm ui-reverse run <zip-or-folder> --output <dir> --logged-in-from <filename>
 ```
 
-`estimate` prices the zip and does not call a model. `run` describes each screenshot with Gemini Flash-Lite, then asks DeepSeek for the plan. `--logged-in-from` is the filename where the logged-in product starts.
+`estimate` prices the zip and does not call a model. `run` describes each screenshot with Gemini 3.5 Flash-Lite (`gemini-3.5-flash-lite`), then asks DeepSeek for the plan. `--logged-in-from` is the filename where the logged-in product starts.
 
 ## Skills
 

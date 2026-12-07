@@ -1,6 +1,6 @@
 """Screenshot study for the UI reverse-engineering profile.
 
-Vision is Gemini Flash-Lite on the free tier. DeepSeek writes BUILD.md from
+Vision is Gemini 3.5 Flash-Lite on the free tier. DeepSeek writes BUILD.md from
 the JSON descriptions. The client never puts an API key in a URL or an error.
 """
 
@@ -16,6 +16,7 @@ import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
+import urllib.error
 from pathlib import Path
 from typing import Any, Callable
 from urllib.request import Request
@@ -23,7 +24,7 @@ from urllib.request import Request
 from hermes_swarm.inference.deepseek import DEEPSEEK_BASE_URL, ECONOMY_MODEL, estimate_cost, is_peak
 from hermes_swarm.inference.openai_chat import OpenAIChatClient
 
-VISION_MODEL = "gemini-2.5-flash-lite"
+VISION_MODEL = "gemini-3.5-flash-lite"
 VISION_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{VISION_MODEL}:generateContent"
 GEMINI_KEY = "GEMINI_API_KEY"
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
@@ -31,10 +32,11 @@ ASSUMED_PROMPT_TOKENS = 400
 ASSUMED_VISION_OUTPUT_TOKENS = 800
 ASSUMED_BUILD_OUTPUT_TOKENS = 2500
 ASSUMED_NOTE_TOKENS = 4000
-# Paid rates, used only as a ceiling. The free tier of this model is $0.
-# https://ai.google.dev/gemini-api/docs/pricing (gemini-2.5-flash-lite, 2026-12-06)
-VISION_INPUT_PER_MILLION = Decimal("0.10")
-VISION_OUTPUT_PER_MILLION = Decimal("0.40")
+# Paid standard rates, used only as a ceiling. The free tier of this model is $0.
+# https://ai.google.dev/gemini-api/docs/pricing (gemini-3.5-flash-lite, 2026-12-07)
+# gemini-2.5-flash-lite returns HTTP 404 for a new key: "no longer available to new users".
+VISION_INPUT_PER_MILLION = Decimal("0.30")
+VISION_OUTPUT_PER_MILLION = Decimal("2.50")
 # https://ai.google.dev/gemini-api/docs/image-understanding (2026-12-06)
 TILE_TOKENS = 258
 _CARD = re.compile(r"(?:\d[ -]?){13,19}")
@@ -79,14 +81,14 @@ def image_tokens(width: int, height: int) -> int:
 
 
 def text_model(name: str) -> str:
-    """Flash is the default writer. V4 Pro is the stronger writer. Vision stays Gemini."""
+    """DeepSeek V4 Flash is the default writer. DeepSeek V4 Pro is the stronger writer. Vision stays Gemini."""
     from hermes_swarm.inference.deepseek import ECONOMY_MODEL as FLASH
     from hermes_swarm.inference.deepseek import STRONG_MODEL as PRO
     from hermes_swarm.inference.deepseek import family
 
     chosen = (name or FLASH).strip()
     if family(chosen) is None or chosen not in {FLASH, PRO}:
-        raise UiReverseError("text model must be deepseek-flash or deepseek-v4-pro")
+        raise UiReverseError("o texto do BUILD.md usa DeepSeek V4 Flash (deepseek-flash) ou DeepSeek V4 Pro (deepseek-v4-pro)")
     return chosen
 
 
@@ -434,6 +436,18 @@ def _read_response(request: Request, opener: Callable, api_key: str) -> str:
             body = response.read()
     except UiReverseError:
         raise
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            raw = exc.read().decode("utf-8", "replace").replace(api_key, "")
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict) and isinstance(parsed.get("error"), dict):
+                detail = str(parsed["error"].get("message") or "")
+        except Exception:
+            detail = ""
+        host = request.full_url.split("/")[2]
+        text = f"{host} HTTP {exc.code} {detail}".replace(api_key, "")
+        raise UiReverseError(text[:200] or "vision request failed") from None
     except Exception as exc:
         text = str(exc).replace(api_key, "")
         raise UiReverseError(text[:120] or "vision request failed") from None

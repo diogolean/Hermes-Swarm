@@ -171,6 +171,8 @@ def test_ui_login_model_toggle_and_loopback(tmp_path: Path):
     assert status == 200
     assert "Hermes Swarm Bot" in page
     assert "Conexões" in page
+    assert "DeepSeek V4 Flash" in page
+    assert "use-flash" not in page
     with pytest.raises(BotUIError):
         make_server("0.0.0.0", 0, directory, "ui-pass", b"session-secret", "http://127.0.0.1:9", "")
     assert check_login("diogo", "ui-pass", "ui-pass")

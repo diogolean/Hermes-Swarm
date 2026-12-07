@@ -173,28 +173,45 @@ def parse_novoagente(text: str) -> tuple[str, str]:
 
 
 def parse_model_command(text: str) -> str | None:
-    """Return the model id for /v4 or /flash. Other text is not a switch."""
-    word = text.strip().split()[0].lower() if text.strip() else ""
+    """/flash and /v4 are DeepSeek shortcuts. /modelo takes the full model id."""
+    from hermes_swarm.model_catalog import valid_model_id
+
+    parts = text.strip().split()
+    if not parts:
+        return None
+    word = parts[0].lower()
     if word == "/v4":
         return PRO_MODEL
     if word == "/flash":
         return FLASH_MODEL
+    if word == "/modelo" and len(parts) >= 2 and valid_model_id(parts[1]):
+        return parts[1]
     return None
 
 
 def gateway_override(model: str) -> dict[str, str] | None:
     """Persisted gateway override. Flash clears it so the config default stays flash."""
+    from hermes_swarm.model_catalog import valid_model_id
+
     if model == FLASH_MODEL:
         return None
     if model == PRO_MODEL:
         return {"model": PRO_MODEL, "provider": "deepseek"}
+    if valid_model_id(model):
+        return None
     raise AgentError("unknown model")
 
 
 def model_reply(model: str) -> str:
-    if model not in MODELS:
+    from hermes_swarm.model_catalog import label_for, valid_model_id
+
+    if not valid_model_id(model):
         raise AgentError("unknown model")
-    return f"Active model: {model}. This topic only. Default stays {FLASH_MODEL}."
+    return (
+        f"Modelo deste tópico: {label_for(model)} ({model}). "
+        f"O padrão gravado continua {label_for(FLASH_MODEL)}. "
+        "/flash é DeepSeek V4 Flash e /v4 é DeepSeek V4 Pro."
+    )
 
 
 def normalize_tools(tools: list[str]) -> list[str]:
@@ -374,12 +391,16 @@ def topic_routes(chat_id: str, agents: Mapping[str, Agent], user_ids: tuple[str,
 
 
 def session_model(store: Mapping[str, str], session_key: str) -> str:
+    from hermes_swarm.model_catalog import valid_model_id
+
     model = store.get(session_key) or FLASH_MODEL
-    return model if model in MODELS else FLASH_MODEL
+    return model if valid_model_id(model) else FLASH_MODEL
 
 
 def set_session_model(store: dict[str, str], session_key: str, model: str) -> str:
-    if model not in MODELS:
+    from hermes_swarm.model_catalog import valid_model_id
+
+    if not valid_model_id(model):
         raise AgentError("unknown model")
     if not session_key.strip():
         raise AgentError("session key is required")

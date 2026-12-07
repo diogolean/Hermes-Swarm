@@ -149,6 +149,12 @@ def _file_secret(name: str) -> str:
     named = home / "secrets" / name.lower().replace("_", "-")
     if named.is_file():
         return named.read_text(encoding="utf-8").strip()
+    bundled = home / "secrets" / "hermes.env"
+    if bundled.is_file():
+        prefix = name + "="
+        for line in bundled.read_text(encoding="utf-8").splitlines():
+            if line.startswith(prefix):
+                return line.split("=", 1)[1].strip().strip('"').strip("'")
     env_file = home / ".env"
     if env_file.is_file():
         prefix = name + "="
