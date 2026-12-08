@@ -39,7 +39,7 @@ CHAT_SUFFIXES = IMAGE_CHAT | TEXT_SUFFIXES | VIDEO_SUFFIXES | AUDIO_SUFFIXES | {
 IMAGE_MODEL = "gemini-3.5-flash-lite"
 RICH_MODEL = "gemini-3.8-flash"
 # Panel chat: max still images sent to Gemini vision or native multimodal per turn.
-MAX_IMAGES = 80
+MAX_IMAGES = 120
 MAX_VIDEO_BYTES = 8_000_000
 LONG_PDF_BYTES = 80_000
 _MIME = {
