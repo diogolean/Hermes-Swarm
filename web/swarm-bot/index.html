@@ -65,14 +65,19 @@
         </button>
         <p id="agent-desc" hidden></p>
         <div class="model-switch">
-          <div id="model-tiers" class="model-tiers" aria-label="Model shortcuts"></div>
-          <button id="model-pill" class="model-pill" type="button" aria-haspopup="true" aria-expanded="false" title="/flash = DeepSeek V4 Flash, /v4 = DeepSeek V4 Pro, /model &lt;id&gt;">DeepSeek V4 Flash</button>
-          <div id="model-menu" class="model-menu" hidden>
-            <div id="favorites" class="favorites" role="group" aria-label="Favorite models"></div>
-            <input id="model-query" class="model-query" type="search" placeholder="Search provider or model" autocomplete="off">
-            <button id="model-show-all" type="button" class="model-choice">Show all models</button>
-            <button id="pin-favorite" type="button" class="model-choice">Pin</button>
-            <ul id="model-results" class="model-results" hidden></ul>
+          <button id="tier-toggle" class="tier-toggle" type="button" aria-expanded="false" hidden>Economy ↔ Advanced</button>
+          <div id="tier-panel" class="tier-panel" hidden>
+            <div id="model-tiers" class="model-tiers" aria-label="Economy and advanced models by provider"></div>
+          </div>
+          <div class="model-active-wrap">
+            <span class="model-active-label">Active</span>
+            <button id="model-pill" class="model-pill model-pill--active" type="button" aria-haspopup="true" aria-expanded="false" title="/flash = DeepSeek V4 Flash, /v4 = DeepSeek V4 Pro, /model &lt;id&gt;">DeepSeek V4 Flash</button>
+            <div id="model-menu" class="model-menu" hidden>
+              <input id="model-query" class="model-query" type="search" placeholder="Search model or provider" autocomplete="off">
+              <button id="model-show-all" type="button" class="model-choice model-menu-meta">Show all models</button>
+              <button id="pin-favorite" type="button" class="model-choice model-menu-meta">Pin current model</button>
+              <ul id="model-results" class="model-results"></ul>
+            </div>
           </div>
         </div>
         <button id="info-toggle" class="round-btn" type="button" aria-label="Agent panel" aria-pressed="false">
@@ -80,7 +85,34 @@
         </button>
       </header>
       <p id="model-line" class="model-line" hidden>Active model: deepseek-flash</p>
-      <div id="transcript" class="transcript"></div>
+      <div class="chat-body">
+        <div id="transcript" class="transcript"></div>
+        <div class="composer-stack">
+          <div class="composer-fade" aria-hidden="true"></div>
+          <div id="send-status" class="send-status" hidden>
+            <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span id="send-status-text"></span>
+            <button id="send-retry" type="button" class="send-retry" hidden>Retry</button>
+            <button id="send-fix-now" type="button" class="send-fix" hidden>Fix Now</button>
+          </div>
+          <form id="composer" class="composer">
+            <div class="input-shell">
+              <ul id="attach-list" class="attach-list"></ul>
+              <div class="input-row">
+                <button id="attach-button" class="clip" type="button" aria-label="Attach file">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 8-6.5 6.5a2.5 2.5 0 0 1-3.5-3.5L13 4.5a4 4 0 0 1 5.7 5.7L11.5 17.5a5.5 5.5 0 0 1-7.8-7.8L11 2.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+                <textarea id="message" rows="3" placeholder="Message"></textarea>
+                <button id="qa-arm" class="qa-arm" type="button" aria-pressed="false" title="QA Judge off">QA Judge</button>
+                <button id="send" class="send" type="submit" aria-label="Send">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V6M7 11l5-5 5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+              </div>
+            </div>
+            <input id="attach" type="file" multiple hidden>
+          </form>
+        </div>
+      </div>
       <section id="connections" class="connections" hidden>
         <h2 class="gold">Connections</h2>
         <form id="google-client" class="connection-form">
@@ -192,28 +224,6 @@
         </section>
         <p id="cfg-error" class="error"></p>
       </section>
-      <div id="send-status" class="send-status" hidden>
-        <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
-        <span id="send-status-text"></span>
-        <button id="send-retry" type="button" class="send-retry" hidden>Retry</button>
-        <button id="send-fix-now" type="button" class="send-fix" hidden>Fix Now</button>
-      </div>
-      <form id="composer" class="composer">
-        <div class="input-shell">
-          <ul id="attach-list" class="attach-list"></ul>
-          <div class="input-row">
-            <button id="attach-button" class="clip" type="button" aria-label="Attach file">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 8-6.5 6.5a2.5 2.5 0 0 1-3.5-3.5L13 4.5a4 4 0 0 1 5.7 5.7L11.5 17.5a5.5 5.5 0 0 1-7.8-7.8L11 2.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </button>
-            <textarea id="message" rows="3" placeholder="Message"></textarea>
-            <button id="qa-arm" class="qa-arm" type="button" aria-pressed="false" title="QA off">QA</button>
-            <button id="send" class="send" type="submit" aria-label="Send">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V6M7 11l5-5 5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </button>
-          </div>
-        </div>
-        <input id="attach" type="file" multiple hidden>
-      </form>
     </main>
     <aside id="info-panel" class="info-panel" hidden>
       <div id="info-resizer" class="info-resizer" role="separator" aria-orientation="vertical" aria-label="Resize panel"></div>

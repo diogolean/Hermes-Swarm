@@ -224,11 +224,15 @@ function showTab(name) {
   for (const pane of document.querySelectorAll("[data-pane]")) pane.hidden = pane.dataset.pane !== name;
 }
 
+function chatBody() {
+  return document.querySelector(".chat-body");
+}
+
 function showChat() {
   $("connections").hidden = true;
   $("settings").hidden = true;
-  $("transcript").hidden = false;
-  $("composer").hidden = false;
+  const body = chatBody();
+  if (body) body.hidden = false;
 }
 
 async function drawConnections() {
@@ -329,10 +333,32 @@ async function drawConnections() {
   }
 }
 
+function catalogRows() {
+  return (state.catalog.models || []).concat(state.catalog.favorites || [], state.catalog.curated || []);
+}
+
 function labelOf(model) {
-  const rows = (state.catalog.models || []).concat(state.catalog.favorites || []);
-  const row = rows.find((item) => item.id === model);
+  const row = catalogRows().find((item) => item.id === model);
   return (row && row.label) || KNOWN_MODELS[model] || model;
+}
+
+function shortLabelOf(model) {
+  const row = catalogRows().find((item) => item.id === model);
+  let text = (row && row.label) || KNOWN_MODELS[model] || model;
+  text = text.replace(/\s*·\s*visão$/i, "");
+  if (text.length > 42) text = `${text.slice(0, 40)}…`;
+  return text;
+}
+
+function priceSnippet(priceLabel) {
+  if (!priceLabel) return "";
+  return String(priceLabel).split("·")[0].trim();
+}
+
+function splitModelRow(item) {
+  const title = shortLabelOf(item.id) || item.label || item.id;
+  const price = priceSnippet(item.price_label);
+  return { title, price, id: item.id };
 }
 
 function providerOf(model) {
@@ -343,22 +369,25 @@ function providerOf(model) {
 function showModel(model) {
   state.model = model;
   const label = labelOf(model);
+  const row = catalogRows().find((item) => item.id === model);
+  const price = priceSnippet(row && row.price_label);
   const pill = $("model-pill");
   if (pill) {
-    pill.textContent = label;
+    pill.textContent = price ? `${shortLabelOf(model)} · ${price}` : shortLabelOf(model);
     pill.title = `${label} (${model}). /flash = DeepSeek V4 Flash, /v4 = DeepSeek V4 Pro, /hydrogen = Gemini 4 Hydrogen, /modelo <id>.`;
-  }
-  const box = $("favorites");
-  if (!box) return;
-  for (const button of box.querySelectorAll("button")) {
-    button.classList.toggle("is-active", button.dataset.model === model);
-    button.classList.toggle("model-v4", button.dataset.model === "deepseek-v4-pro");
   }
 }
 
-function modelPickerRows(query) {
+function modelPickerRows(query, { menu = false } = {}) {
   const needle = query.trim().toLowerCase();
   const pool = (state.catalog.models || []).filter((item) => item.kind === "chat" || !item.kind);
+  if (menu) {
+    const filtered = pool.filter((item) => {
+      if (!needle) return true;
+      return `${item.label} ${item.id} ${item.provider || ""}`.toLowerCase().includes(needle);
+    });
+    return filtered.slice(0, needle ? 60 : 120);
+  }
   if (!needle && !state.showAllModels) {
     const curated = state.catalog.curated || [];
     if (curated.length) return curated.slice(0, 24);
@@ -371,9 +400,16 @@ function modelPickerRows(query) {
 
 function drawTierChips() {
   const box = $("model-tiers");
+  const toggle = $("tier-toggle");
+  const panel = $("tier-panel");
+  const tiers = state.catalog.tiers || [];
+  if (toggle) {
+    toggle.hidden = !tiers.length;
+    toggle.textContent = tiers.length ? `Economy ↔ Advanced (${tiers.length})` : "Economy ↔ Advanced";
+  }
   if (!box) return;
   box.innerHTML = "";
-  for (const tier of state.catalog.tiers || []) {
+  for (const tier of tiers) {
     const row = document.createElement("div");
     row.className = "model-tier";
     const add = (id, kind) => {
@@ -382,11 +418,14 @@ function drawTierChips() {
       button.type = "button";
       button.className = `model-choice model-tier-${kind}`;
       button.dataset.model = id;
-      button.textContent = labelOf(id);
+      button.textContent = shortLabelOf(id);
+      button.title = labelOf(id);
       button.addEventListener("click", () => {
         $("model-menu").hidden = true;
         $("model-pill").setAttribute("aria-expanded", "false");
         setModel(id, tier.provider || providerOf(id));
+        if (panel) panel.hidden = true;
+        if (toggle) toggle.setAttribute("aria-expanded", "false");
       });
       row.appendChild(button);
     };
@@ -402,26 +441,29 @@ function drawTierChips() {
   }
 }
 
-function drawModelResults(query) {
+function drawModelResults(query, { menu = false } = {}) {
   const list = $("model-results");
   const needle = query.trim().toLowerCase();
-  const rows = modelPickerRows(query);
+  const rows = modelPickerRows(query, { menu });
   list.innerHTML = "";
-  if (!needle && !state.showAllModels && !(state.catalog.curated || []).length) {
-    list.hidden = true;
-    return;
-  }
-  if (!needle && !state.showAllModels && !rows.length) {
-    list.hidden = true;
-    return;
+  if (!menu) {
+    if (!needle && !state.showAllModels && !(state.catalog.curated || []).length) {
+      list.hidden = true;
+      return;
+    }
+    if (!needle && !state.showAllModels && !rows.length) {
+      list.hidden = true;
+      return;
+    }
   }
   for (const item of rows) {
     const entry = document.createElement("li");
     const button = document.createElement("button");
     button.type = "button";
     button.className = "model-choice";
-    const price = item.price_label ? ` — ${item.price_label}` : "";
-    button.textContent = `${item.label}${price} (${item.id})`;
+    const parts = splitModelRow(item);
+    button.title = `${item.label || parts.title} (${parts.id})`;
+    button.innerHTML = `<span class="model-row-title">${escapeHtml(parts.title)}</span><span class="model-row-price">${escapeHtml(parts.price || item.provider || "")}</span>`;
     button.addEventListener("click", () => {
       $("model-query").value = "";
       list.hidden = true;
@@ -432,7 +474,7 @@ function drawModelResults(query) {
     entry.appendChild(button);
     list.appendChild(entry);
   }
-  list.hidden = rows.length === 0;
+  list.hidden = rows.length === 0 && !menu;
 }
 
 async function loadCatalog() {
@@ -442,22 +484,7 @@ async function loadCatalog() {
     drawTierChips();
     const toggle = $("model-show-all");
     if (toggle) {
-      toggle.textContent = state.showAllModels ? "Show curated models" : "Show all models";
-    }
-    const box = $("favorites");
-    box.innerHTML = "";
-    for (const item of (data.favorites || []).slice(0, 6)) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "model-choice";
-      button.dataset.model = item.id;
-      button.textContent = item.price_label ? `${item.label} — ${item.price_label}` : item.label;
-      button.addEventListener("click", () => {
-        $("model-menu").hidden = true;
-        $("model-pill").setAttribute("aria-expanded", "false");
-        setModel(item.id, providerOf(item.id));
-      });
-      box.appendChild(button);
+      toggle.textContent = state.showAllModels ? "Show fewer" : "Search all models";
     }
     const lines = (data.providers || []).map((item) => `${item.label}: ${item.status}`);
     const status = $("provider-status");
@@ -736,10 +763,10 @@ async function sendComposerMessage(text, files) {
 function drawQaArm() {
   const button = $("qa-arm");
   if (!button) return;
-  const name = labelOf(state.agentModels.qa || "deepseek-flash");
+  const name = shortLabelOf(state.agentModels.qa || "deepseek-flash");
   const on = state.qaArm || Boolean(state.agentModels.qa_enabled);
-  button.textContent = on ? `Judge · ${name}` : `Judge`;
-  button.title = on ? `Judge on · ${name}` : `Judge off · ${name}`;
+  button.textContent = on ? `QA Judge · ${name}` : "QA Judge";
+  button.title = on ? `QA Judge on · ${labelOf(state.agentModels.qa || "deepseek-flash")}` : "QA Judge off";
   button.setAttribute("aria-pressed", on ? "true" : "false");
 }
 
@@ -999,8 +1026,8 @@ async function loadUsageTelemetry() {
 
 async function openSettings() {
   document.body.dataset.agent = state.current;
-  $("transcript").hidden = true;
-  $("composer").hidden = true;
+  const body = chatBody();
+  if (body) body.hidden = true;
   $("connections").hidden = true;
   $("settings").hidden = false;
   $("editor-drawer").hidden = true;
@@ -1189,8 +1216,8 @@ $("settings-mcp").addEventListener("submit", async (event) => {
 });
 $("open-connections").addEventListener("click", async () => {
   document.body.dataset.agent = "";
-  $("transcript").hidden = true;
-  $("composer").hidden = true;
+  const body = chatBody();
+  if (body) body.hidden = true;
   $("settings").hidden = true;
   $("connections").hidden = false;
   $("agent-name").textContent = "Connections";
@@ -1337,28 +1364,57 @@ $("agent-search").addEventListener("click", () => {
   }
 });
 $("agent-filter").addEventListener("input", () => drawAgents());
+$("tier-toggle")?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  const panel = $("tier-panel");
+  const toggle = $("tier-toggle");
+  if (!panel || !toggle) return;
+  panel.hidden = !panel.hidden;
+  toggle.setAttribute("aria-expanded", panel.hidden ? "false" : "true");
+  $("model-menu").hidden = true;
+  $("model-pill").setAttribute("aria-expanded", "false");
+});
 $("model-pill").addEventListener("click", (event) => {
   event.stopPropagation();
   const menu = $("model-menu");
   menu.hidden = !menu.hidden;
   $("model-pill").setAttribute("aria-expanded", menu.hidden ? "false" : "true");
   if (!menu.hidden) {
+    const tierPanel = $("tier-panel");
+    const tierToggle = $("tier-toggle");
+    if (tierPanel) tierPanel.hidden = true;
+    if (tierToggle) tierToggle.setAttribute("aria-expanded", "false");
+    $("model-query").value = "";
+    state.showAllModels = true;
     $("model-query").focus();
-    drawModelResults("");
+    drawModelResults("", { menu: true });
   }
 });
 $("model-show-all").addEventListener("click", () => {
   state.showAllModels = !state.showAllModels;
   const toggle = $("model-show-all");
-  if (toggle) toggle.textContent = state.showAllModels ? "Show curated models" : "Show all models";
-  drawModelResults($("model-query").value || "");
+  if (toggle) toggle.textContent = state.showAllModels ? "Show fewer" : "Search all models";
+  drawModelResults($("model-query").value || "", { menu: true });
+});
+$("model-query")?.addEventListener("input", () => {
+  drawModelResults($("model-query").value || "", { menu: true });
 });
 document.addEventListener("click", (event) => {
   const inside = $("add-menu").contains(event.target) || event.target === $("sidebar-add") || event.target === $("sidebar-add-top") || event.target.closest("#sidebar-add, #sidebar-add-top");
   if (!inside) $("add-menu").hidden = true;
-  if (!$("model-menu").contains(event.target) && event.target !== $("model-pill")) {
+  const inModel = $("model-menu")?.contains(event.target) || event.target === $("model-pill") || $("model-active-wrap")?.contains(event.target);
+  const inTiers = event.target === $("tier-toggle") || $("tier-panel")?.contains(event.target);
+  if (!inModel) {
     $("model-menu").hidden = true;
     $("model-pill").setAttribute("aria-expanded", "false");
+  }
+  if (!inTiers && event.target !== $("tier-toggle")) {
+    const panel = $("tier-panel");
+    const toggle = $("tier-toggle");
+    if (panel && toggle && !panel.hidden) {
+      panel.hidden = true;
+      toggle.setAttribute("aria-expanded", "false");
+    }
   }
 });
 $("sidebar-collapse").addEventListener("click", () => {
