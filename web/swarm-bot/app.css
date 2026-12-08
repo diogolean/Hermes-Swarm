@@ -495,13 +495,30 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
   border-radius: 999px; padding: 8px 12px;
 }
 .info-avatar {
-  display: grid; place-items: center; width: 100px; height: 100px; min-height: 100px;
-  margin: -6px auto 0; padding: 4px; border: 0; border-radius: 24px;
+  display: grid; place-items: center; width: 136px; height: 136px; min-height: 136px;
+  margin: -8px auto 0; padding: 2px; border: 0; border-radius: 28px;
   background: transparent; transition: background 0.16s ease, transform 0.16s ease;
 }
 .info-avatar:hover, .info-avatar[aria-expanded="true"] { background: #151515; transform: scale(1.02); }
-.info-avatar img, .info-avatar svg, .info-avatar .mark-logo, .info-avatar .agent-icon {
-  width: 84px; height: 84px; object-fit: contain;
+#info-avatar-art,
+#info-avatar-art .mark-logo,
+#info-avatar-art .star,
+#info-avatar-art .agent-icon,
+.info-avatar img,
+.info-avatar svg,
+.info-avatar .mark-logo,
+.info-avatar .agent-icon {
+  width: 118px;
+  height: 118px;
+  max-width: 118px;
+  max-height: 118px;
+  object-fit: contain;
+}
+#info-avatar-art .mark-logo img,
+#info-avatar-art .agent-icon,
+#info-avatar-art .star img {
+  width: 100% !important;
+  height: 100% !important;
 }
 .avatar-actions {
   min-height: 28px; display: flex; align-items: center; justify-content: center; gap: 8px;
