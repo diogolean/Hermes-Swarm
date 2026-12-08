@@ -22,15 +22,17 @@
     <div class="login-brand" id="login-brand">
       <img class="login-brand-logo" src="/assets/herdz-logo.webp" width="330" height="330" alt="">
       <p class="login-brand-name">HERDZ</p>
-      <form id="login-form" class="login-form">
-        <h1>Sign in</h1>
-        <label>Username <input name="username" autocomplete="username" value="diogo" required></label>
-        <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
-        <button type="submit">Enter</button>
-        <p id="login-error" class="error"></p>
-      </form>
-      <div id="login-loading" class="login-loading" hidden aria-busy="true">
-        <span class="dots dots--herdz" aria-hidden="true"><i></i><i></i><i></i></span>
+      <div class="login-slot">
+        <form id="login-form" class="login-form">
+          <h1>Sign in</h1>
+          <label>Username <input name="username" autocomplete="username" value="diogo" required></label>
+          <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+          <button type="submit">Enter</button>
+          <p id="login-error" class="error"></p>
+        </form>
+        <div id="login-loading" class="login-loading" hidden aria-busy="true">
+          <span class="dots dots--herdz" aria-hidden="true"><i></i><i></i><i></i></span>
+        </div>
       </div>
     </div>
   </div>
