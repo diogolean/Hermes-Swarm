@@ -119,8 +119,8 @@ def main(argv: list[str] | None = None) -> int:
     estimate.add_argument("path")
     estimate.add_argument(
         "--model",
-        default="gemini-4-hydrogen",
-        help="gemini-4-hydrogen, deepseek-flash, or deepseek-v4-pro",
+        default="deepseek-v4-pro",
+        help="deepseek-flash, deepseek-v4-pro, or gemini-4-hydrogen",
     )
     study = ui_sub.add_parser("run", help="run vision then the plan for a zip or folder")
     study.add_argument("path")
@@ -128,8 +128,8 @@ def main(argv: list[str] | None = None) -> int:
     study.add_argument("--logged-in-from", default="")
     study.add_argument(
         "--model",
-        default="gemini-4-hydrogen",
-        help="gemini-4-hydrogen, deepseek-flash, or deepseek-v4-pro",
+        default="deepseek-v4-pro",
+        help="deepseek-flash, deepseek-v4-pro, or gemini-4-hydrogen",
     )
 
     args = parser.parse_args(argv)

@@ -31,7 +31,6 @@ DEFAULT_FAVORITES = (
     "deepseek-flash",
     "deepseek-v4-pro",
     "gemini-3.5-flash-lite",
-    "gemini-4-hydrogen",
 )
 
 PROVIDERS = {

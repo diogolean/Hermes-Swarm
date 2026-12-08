@@ -124,7 +124,7 @@ def test_run_writes_json_and_hides_a_card(tmp_path: Path):
     assert "Imagens lidas: 2" in build
     assert "gemini-3.5-flash-lite" in build
     assert "gemini-3.8-flash" in build
-    assert "gemini-4-hydrogen" in build
+    assert "deepseek-v4-pro" in build
     assert "raciocínio high" in build
     first = json.loads((tmp_path / "out" / "screens" / "01-teste-01-cadastro.json").read_text(encoding="utf-8"))
     assert first["logado"] is False
@@ -136,7 +136,7 @@ def test_run_writes_json_and_hides_a_card(tmp_path: Path):
     assert estimate["vision_model"] == "gemini-3.5-flash-lite"
     assert estimate["review_model"] == "gemini-3.8-flash"
     assert estimate["review_usd_free_tier"] == "0"
-    assert estimate["reason_model"] == "gemini-4-hydrogen"
+    assert estimate["reason_model"] == "deepseek-v4-pro"
     assert estimate["reasoning_effort"] == "high"
 
 
@@ -247,7 +247,7 @@ def test_record_question_uses_the_saved_models(tmp_path: Path):
     empty = ledger_reply(None, study_config(None))
     assert "gemini-3.5-flash-lite" in empty
     assert "gemini-3.8-flash" in empty
-    assert "gemini-4-hydrogen" in empty
+    assert "deepseek-v4-pro" in empty
     assert "Imagens lidas: 0" in empty
 
     home = tmp_path / "home"

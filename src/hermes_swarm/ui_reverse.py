@@ -1,10 +1,10 @@
 """Screenshot study for the UI reverse-engineering profile.
 
 Each screen is described by Gemini 3.5 Flash-Lite. Gemini 3.8 Flash reviews the
-flow once, from that JSON, without sending the pixels again. Gemini 4 Hydrogen
-writes BUILD.md by default; DeepSeek V4 Pro is the fallback if Hydrogen fails.
-Both Gemini vision models are on the free tier. The client never puts an API key
-in a URL or an error.
+flow once, from that JSON, without sending the pixels again. DeepSeek V4 Pro writes
+BUILD.md by default with reasoning_effort high. Gemini 4 Hydrogen is optional for
+the writer; DeepSeek V4 Pro is the fallback if Hydrogen fails. Both Gemini vision
+models are on the free tier. The client never puts an API key in a URL or an error.
 """
 
 from __future__ import annotations
@@ -102,12 +102,12 @@ def image_tokens(width: int, height: int) -> int:
 
 
 def text_model(name: str) -> str:
-    """BUILD.md writer: Gemini 4 Hydrogen by default, or DeepSeek V4 Flash or Pro."""
+    """BUILD.md writer: DeepSeek V4 Flash or Pro by default; Gemini 4 Hydrogen when chosen."""
     from hermes_swarm.inference.deepseek import ECONOMY_MODEL as FLASH
     from hermes_swarm.inference.deepseek import STRONG_MODEL as PRO
     from hermes_swarm.inference.deepseek import family
 
-    chosen = (name or WRITER_MODEL).strip()
+    chosen = (name or FLASH).strip()
     if chosen == WRITER_MODEL:
         return WRITER_MODEL
     if family(chosen) is None or chosen not in {FLASH, PRO}:
@@ -138,9 +138,9 @@ def study_config(raw: dict | None = None) -> dict[str, str]:
     """The two vision models, the writer, and the reasoning level. Unknown values fall back."""
     data = raw or {}
     try:
-        reason = text_model(str(data.get("reason_model") or WRITER_MODEL))
+        reason = text_model(str(data.get("reason_model") or STRONG_MODEL))
     except UiReverseError:
-        reason = WRITER_MODEL
+        reason = STRONG_MODEL
     effort = str(data.get("reasoning_effort") or "high").strip().lower()
     if effort not in REASONING_EFFORTS and effort not in {"none", "off", "disabled"}:
         effort = "high"
@@ -265,7 +265,7 @@ def estimate_study(
     *,
     notes_tokens: int = ASSUMED_NOTE_TOKENS,
     moment: datetime | None = None,
-    reason_model: str = WRITER_MODEL,
+    reason_model: str = STRONG_MODEL,
     vision_model: str = VISION_MODEL,
     review_model: str = REVIEW_MODEL,
 ) -> dict[str, object]:
@@ -327,7 +327,7 @@ def run_study(
     logged_in_from: str = "",
     opener: Callable | None = None,
     reasoner: Callable[[str], str] | None = None,
-    reason_model: str = WRITER_MODEL,
+    reason_model: str = STRONG_MODEL,
     vision_model: str = VISION_MODEL,
     review_model: str = REVIEW_MODEL,
     reasoning_effort: str = "high",
@@ -340,7 +340,7 @@ def run_study(
     if not gemini_key.strip():
         raise UiReverseError("GEMINI_API_KEY is missing. Create it in Google AI Studio, free tier.")
     if reasoner is None and not deepseek_key.strip():
-        raise UiReverseError("DEEPSEEK_API_KEY is missing for BUILD.md fallback")
+        raise UiReverseError("DEEPSEEK_API_KEY is missing")
     options = study_config(
         {
             "vision_model": vision_model,
