@@ -101,7 +101,7 @@ def library_files(home: Path, agent_id: str, session_id: str) -> list[dict]:
 def _library_direction(relative: str) -> str:
     """Inbound uploads vs files written under agent output folders."""
     low = relative.lower()
-    if any(token in low for token in ("/out/", "/output/", "skillui-out", "panel-latest", "/generated/", "/exports/")):
+    if any(token in low for token in ("/out/", "/output/", "/outputs/", "skillui-out", "panel-latest", "/generated/", "/exports/")):
         return "output"
     return "inbound"
 

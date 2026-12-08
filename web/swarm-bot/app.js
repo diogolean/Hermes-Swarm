@@ -202,6 +202,7 @@ function mergeTranscriptRows(fetched, local) {
       const key = String(row.id);
       const merged = { ...(byId.get(key) || {}), ...row };
       merged.run_id = row.run_id || byId.get(key)?.run_id || "";
+      merged.export = row.export || byId.get(key)?.export || null;
       byId.set(key, merged);
     }
   }
@@ -233,7 +234,7 @@ function reconcileUserDisplay(messages, shown) {
   return next;
 }
 
-function ensureTranscriptTurn(messages, { shown, reply, runId }) {
+function ensureTranscriptTurn(messages, { shown, reply, runId, export: exportMeta }) {
   const replyText = (reply || "").trim();
   let next = reconcileUserDisplay(messages, shown);
   if (!replyText) return next;
@@ -242,7 +243,11 @@ function ensureTranscriptTurn(messages, { shown, reply, runId }) {
       for (let i = next.length - 1; i >= 0; i--) {
         if (next[i].role !== "assistant") continue;
         if (assistantStampKey(next[i].text) === assistantStampKey(replyText)) {
-          next[i] = { ...next[i], run_id: next[i].run_id || runId };
+          next[i] = {
+            ...next[i],
+            run_id: next[i].run_id || runId,
+            export: next[i].export || exportMeta || null,
+          };
           break;
         }
       }
@@ -253,6 +258,7 @@ function ensureTranscriptTurn(messages, { shown, reply, runId }) {
   if (!hasUser) next = next.concat([{ role: "user", text: shown }]);
   const turn = { role: "assistant", text: reply };
   if (runId) turn.run_id = runId;
+  if (exportMeta) turn.export = exportMeta;
   return next.concat([turn]);
 }
 
@@ -401,12 +407,25 @@ function errorFixHint(message) {
   return "Open the Logs tab for step timings, then retry with a smaller attachment or another model.";
 }
 
+function exportDownloadLabel(exp) {
+  const kind = (exp.kind || "").toLowerCase();
+  const name = (exp.name || "").toLowerCase();
+  if (kind === "json" || name.endsWith(".json")) return "Download JSON";
+  if (kind === "md" || name.endsWith(".md")) return "Download MD";
+  if (kind === "csv" || name.endsWith(".csv")) return "Download CSV";
+  return "Download file";
+}
+
 function turnMetaHtml(item, meta) {
   if (item.role !== "assistant") return "";
   const label = modelFooterLabel(meta.modelLine, meta.vision);
   const runId = item.run_id ? escapeHtml(item.run_id) : "";
   const messageId = item.id ? escapeHtml(String(item.id)) : "";
-  return `<footer class="turn-meta"><span class="turn-meta-model">${escapeHtml(label)}</span><button type="button" class="turn-meta-log" data-run-log="${runId}" data-message-id="${messageId}" title="Open execution log for this turn in the right panel">View log</button></footer>`;
+  const exp = item.export && item.export.url ? item.export : null;
+  const download = exp
+    ? `<a class="turn-meta-download" href="${escapeHtml(exp.url)}" download="${escapeHtml(exp.name || "export")}" title="Download ${escapeHtml(exp.name || "file")}">${escapeHtml(exportDownloadLabel(exp))}</a>`
+    : "";
+  return `<footer class="turn-meta"><span class="turn-meta-model">${escapeHtml(label)}</span><div class="turn-meta-actions"><button type="button" class="turn-meta-log" data-run-log="${runId}" data-message-id="${messageId}" title="Open execution log for this turn in the right panel">View log</button>${download}</div></footer>`;
 }
 
 const USER_PREVIEW_CHARS = 520;
@@ -1211,7 +1230,7 @@ async function sendComposerMessage(text, files) {
       setStatus("Model mismatch: the API served a different model than selected. See the reply and Logs.", true);
     }
     const runId = data.run_id || progress || "";
-    const turnPatch = { shown, reply: data.reply, runId };
+    const turnPatch = { shown, reply: data.reply, runId, export: data.export || null };
     async function refreshTranscriptFromServer() {
       const local = history().slice();
       await loadTranscript({ preserveLocal: true });

@@ -2250,7 +2250,7 @@ class BotHandler(BaseHTTPRequestHandler):
         before_id = int(before_raw) if before_raw.isdigit() else None
         page: dict[str, object] = {"messages": [], "has_more": False}
         if home is not None:
-            from hermes_swarm.hermes_transcript import load_panel_run_links
+            from hermes_swarm.hermes_transcript import load_panel_export_links, load_panel_run_links
 
             page = read_transcript_page(
                 db_for_profile(home, api_profile),
@@ -2258,6 +2258,7 @@ class BotHandler(BaseHTTPRequestHandler):
                 limit=limit,
                 before_id=before_id,
                 run_links=load_panel_run_links(home, profile),
+                export_links=load_panel_export_links(home, profile),
             )
         self._json(
             200,
@@ -2947,6 +2948,18 @@ def answer_agent(
         message_id = append_turn(db, session_id, stored_user, reply)
         if message_id and run_id:
             save_panel_run_link(home, agent.id, message_id, run_id)
+        try:
+            from hermes_swarm.turn_export import save_turn_export
+
+            export_row = save_turn_export(home, agent.id, operator_text, reply)
+            if export_row and message_id:
+                from hermes_swarm.hermes_transcript import save_panel_export_link
+
+                save_panel_export_link(home, agent.id, message_id, export_row)
+        except Exception:
+            export_row = None
+    else:
+        export_row = None
     payload = {
         "model": model,
         "reply": reply,
@@ -2959,6 +2972,8 @@ def answer_agent(
         "served_model": str(runtime.get("model") or ""),
         "served_provider": str(runtime.get("provider") or first.get("served_provider") or ""),
     }
+    if export_row:
+        payload["export"] = export_row
     if qa_result is not None:
         payload["qa"] = {
             "verdict": (qa_result.get("verdict") or {}).get("verdict"),

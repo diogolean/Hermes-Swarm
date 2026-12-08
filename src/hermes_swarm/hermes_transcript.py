@@ -89,32 +89,66 @@ def _run_links_path(home: Path, agent_id: str) -> Path:
     return home / "swarm-bot" / "run-links" / f"{agent_id}.json"
 
 
-def load_panel_run_links(home: Path | None, agent_id: str) -> dict[str, str]:
-    if home is None or not agent_id:
-        return {}
-    path = _run_links_path(home, agent_id)
+def _load_panel_sidecar(path: Path) -> tuple[dict[str, str], dict[str, dict]]:
     if not path.is_file():
-        return {}
+        return {}, {}
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return {}
+        return {}, {}
     if not isinstance(payload, dict):
+        return {}, {}
+    if "runs" in payload or "exports" in payload:
+        runs = payload.get("runs") if isinstance(payload.get("runs"), dict) else {}
+        exports = payload.get("exports") if isinstance(payload.get("exports"), dict) else {}
+        return (
+            {str(k): str(v) for k, v in runs.items() if k and v},
+            {str(k): dict(v) for k, v in exports.items() if k and isinstance(v, dict)},
+        )
+    return {str(key): str(value) for key, value in payload.items() if key and value}, {}
+
+
+def _save_panel_sidecar(path: Path, runs: dict[str, str], exports: dict[str, dict]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if len(runs) > 400:
+        for key in sorted(runs, key=lambda item: int(item) if item.isdigit() else 0)[: len(runs) - 400]:
+            runs.pop(key, None)
+    if len(exports) > 200:
+        for key in sorted(exports, key=lambda item: int(item) if item.isdigit() else 0)[: len(exports) - 200]:
+            exports.pop(key, None)
+    path.write_text(json.dumps({"runs": runs, "exports": exports}, indent=0), encoding="utf-8")
+
+
+def load_panel_run_links(home: Path | None, agent_id: str) -> dict[str, str]:
+    if home is None or not agent_id:
         return {}
-    return {str(key): str(value) for key, value in payload.items() if key and value}
+    runs, _exports = _load_panel_sidecar(_run_links_path(home, agent_id))
+    return runs
+
+
+def load_panel_export_links(home: Path | None, agent_id: str) -> dict[str, dict]:
+    if home is None or not agent_id:
+        return {}
+    _runs, exports = _load_panel_sidecar(_run_links_path(home, agent_id))
+    return exports
 
 
 def save_panel_run_link(home: Path | None, agent_id: str, message_id: str, run_id: str) -> None:
     if home is None or not agent_id or not message_id or not run_id:
         return
     path = _run_links_path(home, agent_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    links = load_panel_run_links(home, agent_id)
-    links[str(message_id)] = str(run_id)
-    if len(links) > 400:
-        for key in sorted(links, key=lambda item: int(item) if item.isdigit() else 0)[: len(links) - 400]:
-            links.pop(key, None)
-    path.write_text(json.dumps(links, indent=0), encoding="utf-8")
+    runs, exports = _load_panel_sidecar(path)
+    runs[str(message_id)] = str(run_id)
+    _save_panel_sidecar(path, runs, exports)
+
+
+def save_panel_export_link(home: Path | None, agent_id: str, message_id: str, export: dict[str, str]) -> None:
+    if home is None or not agent_id or not message_id or not export:
+        return
+    path = _run_links_path(home, agent_id)
+    runs, exports = _load_panel_sidecar(path)
+    exports[str(message_id)] = {k: str(export.get(k) or "") for k in ("name", "path", "url", "kind") if export.get(k)}
+    _save_panel_sidecar(path, runs, exports)
 
 
 def read_transcript_page(
@@ -124,6 +158,7 @@ def read_transcript_page(
     limit: int = 40,
     before_id: int | None = None,
     run_links: dict[str, str] | None = None,
+    export_links: dict[str, dict] | None = None,
 ) -> dict[str, object]:
     """Return the newest window of chat rows, oldest first. `before_id` loads older rows."""
     if not session_id or not db.is_file():
@@ -151,6 +186,7 @@ def read_transcript_page(
     except sqlite3.Error:
         return {"messages": [], "has_more": False}
     links = run_links or {}
+    exports = export_links or {}
     lines: list[dict[str, str]] = []
     for message_id, role, content in reversed(rows):
         text = str(content or "").strip()
@@ -160,6 +196,9 @@ def read_transcript_page(
                 run_id = links.get(str(message_id), "")
                 if run_id:
                     row["run_id"] = run_id
+                export = exports.get(str(message_id))
+                if isinstance(export, dict) and export.get("url"):
+                    row["export"] = export
             lines.append(row)
     return {"messages": lines, "has_more": len(rows) >= capped}
 

@@ -541,6 +541,13 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   border-radius: 0;
   background: transparent;
 }
+.turn-meta-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
 .turn-meta-log {
   flex: 0 0 auto;
   border: 0;
@@ -560,6 +567,24 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   background: color-mix(in srgb, var(--herdz-turquoise-border) 58%, #1a3a3e);
 }
 .turn-meta-log:active { transform: translateY(1px); }
+.turn-meta-download {
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: 8px;
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  text-decoration: none;
+  background: color-mix(in srgb, var(--herdz-turquoise-border) 32%, transparent);
+  color: #c8d4d6;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+.turn-meta-download:hover {
+  color: #eef6f7;
+  background: color-mix(in srgb, var(--herdz-turquoise-border) 52%, #1a3a3e);
+}
 .send-status {
   display: flex; align-items: center; gap: 10px;
   margin: 0 22px 8px; min-height: 22px; color: #d0d0d0; font-size: 13.5px;
