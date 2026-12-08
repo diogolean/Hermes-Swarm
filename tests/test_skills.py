@@ -213,6 +213,74 @@ skills:
     assert "path=" in captured
 
 
+def test_sync_writes_manifest_snapshot_for_container_doctor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    root = tmp_path / "checkout"
+    (root / "skills").mkdir(parents=True)
+    manifest = root / "skills" / "manifest.yaml"
+    manifest.write_text(
+        """
+version: 1
+skills:
+  - {name: res, repo: "https://github.com/example/res", commit: "1111111111111111111111111111111111111111", skill_path: "skills/res", profiles: [ui-reverse]}
+""",
+        encoding="utf-8",
+    )
+
+    def fake_git(_repo: str, _commit: str, destination: Path) -> None:
+        folder = destination / "skills" / "res"
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text("# snap\n", encoding="utf-8")
+
+    monkeypatch.setattr(skills, "_sync_git", fake_git)
+    home = tmp_path / "home"
+    skills.sync_skills(home, manifest, root)
+    snapshot = home / "skills-cache" / "manifest.snapshot.json"
+    assert snapshot.is_file()
+    payload = json.loads(snapshot.read_text(encoding="utf-8"))
+    assert payload["skills"][0]["name"] == "res"
+
+
+def test_container_doctor_script_matches_profile_links(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import subprocess as sp
+
+    root = tmp_path / "checkout"
+    (root / "skills").mkdir(parents=True)
+    manifest = root / "skills" / "manifest.yaml"
+    manifest.write_text(
+        """
+version: 1
+skills:
+  - {name: res, repo: "https://github.com/example/res", commit: "1111111111111111111111111111111111111111", skill_path: "skills/res", profiles: [ui-reverse]}
+""",
+        encoding="utf-8",
+    )
+
+    def fake_git(_repo: str, _commit: str, destination: Path) -> None:
+        folder = destination / "skills" / "res"
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text("# reverse\n", encoding="utf-8")
+
+    monkeypatch.setattr(skills, "_sync_git", fake_git)
+    home = tmp_path / "home"
+    skills.sync_skills(home, manifest, root)
+
+    def fake_run(cmd, *args, **kwargs):
+        if isinstance(cmd, list) and any("rev-parse" in str(part) for part in cmd):
+            return sp.CompletedProcess(cmd, 0, "1111111111111111111111111111111111111111\n", "")
+        return sp.CompletedProcess(cmd, 1, "", "")
+
+    monkeypatch.setattr(sp, "run", fake_run)
+    script = Path(__file__).resolve().parents[1] / "scripts" / "skills-doctor-container.py"
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("skills_doctor_container", script)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    code = module.main(["--home", str(home), "--profile", "ui-reverse"])
+    assert code == 0
+
+
 def test_skillui_rejects_input_outside_the_persistent_agent_trees(tmp_path: Path):
     outside = tmp_path.parent / "outside-ui"
     outside.mkdir(exist_ok=True)

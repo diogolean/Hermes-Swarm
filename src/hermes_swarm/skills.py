@@ -18,8 +18,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-import yaml
-
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,48}$")
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 _REQUEST = re.compile(
@@ -47,8 +45,17 @@ def default_manifest(root: Path | None = None) -> Path:
 
 def load_manifest(path: Path) -> list[dict[str, Any]]:
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except (OSError, yaml.YAMLError) as exc:
+        text = path.read_text(encoding="utf-8")
+        if path.suffix == ".json" or path.name.endswith(".snapshot.json"):
+            raw = json.loads(text) or {}
+        else:
+            import yaml
+
+            try:
+                raw = yaml.safe_load(text) or {}
+            except yaml.YAMLError as exc:
+                raise SkillsError(f"cannot read skills manifest: {exc}") from exc
+    except (OSError, json.JSONDecodeError) as exc:
         raise SkillsError(f"cannot read skills manifest: {exc}") from exc
     rows = raw.get("skills") if isinstance(raw, dict) else None
     if not isinstance(rows, list):
@@ -157,6 +164,11 @@ def sync_skills(home: Path, manifest: Path, project_root: Path) -> list[dict[str
         )
     state = {"version": 1, "manifest": str(manifest.resolve()), "skills": installed}
     _atomic_json(cache / "registry.json", state)
+    snapshot_entries = [dict(entry) for entry in entries]
+    for item, entry in zip(installed, snapshot_entries):
+        entry["enabled"] = bool(item.get("enabled", True))
+        entry.setdefault("note", str(item.get("note") or ""))
+    _atomic_json(cache / "manifest.snapshot.json", {"version": 1, "manifest": str(manifest.resolve()), "skills": snapshot_entries})
     return installed
 
 
@@ -171,7 +183,9 @@ def discover_skills(home: Path, profile: str) -> list[dict[str, Any]]:
             continue
         for child in sorted(root.iterdir()):
             parked_link = child.name.startswith(".") and child.name.endswith(".disabled")
-            if (child.name.startswith(".") and not parked_link) or not child.is_dir():
+            skill_md = child / "SKILL.md"
+            is_skill_entry = child.is_dir() or (child.is_symlink() and skill_md.is_file())
+            if (child.name.startswith(".") and not parked_link) or not is_skill_entry:
                 continue
             display_name = child.name[1:-9] if parked_link else child.name
             live = child / "SKILL.md"
@@ -719,6 +733,8 @@ def _description(path: Path) -> str:
     text = path.read_text(encoding="utf-8")
     if text.startswith("---"):
         try:
+            import yaml
+
             front = text.split("---", 2)[1]
             row = yaml.safe_load(front) or {}
             if isinstance(row, dict) and row.get("description"):
