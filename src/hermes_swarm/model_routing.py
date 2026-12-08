@@ -95,7 +95,7 @@ def dedupe_catalog_models(models: list[dict[str, Any]], owners: dict[str, str]) 
     for row in out:
         provider = str(row.get("provider") or "")
         existing = row.get("pricing") if isinstance(row.get("pricing"), dict) else None
-        if existing and not existing.get("estimated", True) and provider in {"openrouter", "deepinfra"}:
+        if existing and not existing.get("estimated", True) and provider in {"openrouter", "deepinfra", "together"}:
             row["price_label"] = _price_label(existing)
         else:
             row["pricing"] = quote_listing(str(row.get("id") or ""), provider)

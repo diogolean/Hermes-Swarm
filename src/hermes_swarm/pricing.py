@@ -109,7 +109,7 @@ def cost_usd(
         )
         if usd:
             return usd, False, basis
-    if provider in {"openrouter", "deepinfra"} and home is not None:
+    if provider in {"openrouter", "deepinfra", "together"} and home is not None:
         from hermes_swarm.model_catalog import read_cached_model_quote
 
         cached = read_cached_model_quote(home, model)

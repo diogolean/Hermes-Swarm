@@ -8,12 +8,15 @@ from hermes_swarm.model_catalog import HYDROGEN_MODEL
 from hermes_swarm.bot_ui import AgentDirectory, make_server
 from hermes_swarm.model_catalog import (
     CatalogError,
+    HTTP_USER_AGENT,
     catalog_view,
     complete_direct,
     label_for,
+    provider_chat_models,
     provider_for,
     save_favorites,
     save_provider_key,
+    _headers,
 )
 
 
@@ -216,6 +219,45 @@ def test_provider_key_endpoint_does_not_echo_the_value(tmp_path: Path):
     with urllib.request.urlopen(favorites, timeout=5) as response:
         assert response.status == 200
     server.shutdown()
+
+
+def test_provider_headers_include_user_agent():
+    headers = _headers("bearer", "secret-value")
+    assert headers["Authorization"] == "Bearer secret-value"
+    assert headers["User-Agent"] == HTTP_USER_AGENT
+
+
+def test_together_model_list_accepts_top_level_array(tmp_path: Path):
+    captured: list[str] = []
+
+    def opener(request: urllib.request.Request, timeout: float = 20):
+        captured.append(request.get_header("User-agent") or request.get_header("User-Agent") or "")
+        payload = json.dumps(
+            [
+                {"id": "org/cheap-chat", "type": "chat", "pricing": {"input": 0.2, "output": 0.4}},
+                {"id": "org/image-gen", "type": "image"},
+            ]
+        ).encode()
+
+        class _Response:
+            def read(self) -> bytes:
+                return payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args) -> bool:
+                return False
+
+        return _Response()
+
+    home = tmp_path / "home"
+    home.mkdir()
+    rows, error = provider_chat_models(home, "together", "together-secret", opener=opener, force=True)
+    assert not error
+    assert captured == [HTTP_USER_AGENT]
+    assert [row["id"] for row in rows] == ["org/cheap-chat"]
+    assert rows[0]["price_label"].endswith("via Together")
 
 
 def test_a_gemini_id_is_not_sent_to_deepseek():

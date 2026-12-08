@@ -13,6 +13,8 @@ import time
 from pathlib import Path
 from urllib.request import Request
 
+HTTP_USER_AGENT = "Hermes-Swarm/1.0 (+https://github.com/diogolean/Hermes-Swarm)"
+
 from hermes_swarm.redact import redact
 
 _CACHE_TTL_SECONDS = 180
@@ -261,11 +263,15 @@ def save_favorites(path: Path, models: list[str]) -> list[str]:
 
 
 def _headers(auth: str, key: str) -> dict[str, str]:
+    headers: dict[str, str] = {"User-Agent": HTTP_USER_AGENT}
     if auth == "google":
-        return {"x-goog-api-key": key}
+        headers["x-goog-api-key"] = key
+        return headers
     if auth == "key":
-        return {"Authorization": f"Key {key}"}
-    return {"Authorization": f"Bearer {key}"}
+        headers["Authorization"] = f"Key {key}"
+        return headers
+    headers["Authorization"] = f"Bearer {key}"
+    return headers
 
 
 def model_list_cache_path(home: Path) -> Path:
@@ -396,7 +402,11 @@ def _is_chat_model_row(provider: str, item: dict | str) -> bool:
         return lowered.startswith(("gpt-", "o1", "o3", "o4", "chatgpt")) or any(token in lowered for token in ("luna", "sol", "terra"))
     if provider == "deepseek":
         return "deepseek" in lowered
-    if provider in {"deepinfra", "together"}:
+    if provider == "together":
+        if isinstance(item, dict) and str(item.get("type") or "").lower() not in {"", "chat"}:
+            return False
+        return not any(token in lowered for token in ("embed", "whisper", "tts", "image", "flux", "video"))
+    if provider == "deepinfra":
         return not any(token in lowered for token in ("embed", "whisper", "tts", "image"))
     if provider == "openrouter":
         if any(token in lowered for token in ("embed", "moderation", "whisper", "tts", "dalle")):
@@ -426,6 +436,30 @@ def _deepinfra_pricing_quote(item: dict) -> dict[str, object] | None:
         "estimated": False,
         "via": "via DeepInfra",
     }
+
+
+def _together_pricing_quote(item: dict) -> dict[str, object] | None:
+    raw = item.get("pricing") if isinstance(item.get("pricing"), dict) else {}
+    try:
+        prompt = float(raw.get("input") if raw.get("input") is not None else 0)
+        completion = float(raw.get("output") if raw.get("output") is not None else 0)
+    except (TypeError, ValueError):
+        return None
+    if prompt <= 0 and completion <= 0:
+        return None
+    return {
+        "price_in": prompt,
+        "price_out": completion,
+        "unit": "per_1m_tokens",
+        "estimated": False,
+        "via": "via Together",
+    }
+
+
+def _together_price_label(quote: dict[str, object]) -> str:
+    left = quote.get("price_in", 0)
+    right = quote.get("price_out", 0)
+    return f"${left:g}/${right:g} per 1M · via Together"
 
 
 def _deepinfra_price_label(quote: dict[str, object]) -> str:
@@ -493,7 +527,7 @@ def _openrouter_price_label(quote: dict[str, object]) -> str:
 def read_cached_model_quote(home: Path, model_id: str) -> dict[str, object] | None:
     cache = _load_model_list_cache(home)
     providers = cache.get("providers") if isinstance(cache.get("providers"), dict) else {}
-    for provider_id in ("openrouter", "deepinfra"):
+    for provider_id in ("openrouter", "deepinfra", "together"):
         bucket = providers.get(provider_id) if isinstance(providers.get(provider_id), dict) else {}
         models = bucket.get("models") if isinstance(bucket.get("models"), list) else []
         for row in models:
@@ -546,6 +580,11 @@ def _chat_models_from_payload(provider: str, payload: dict) -> list[dict[str, st
             if quote:
                 row["pricing"] = quote
                 row["price_label"] = _deepinfra_price_label(quote)
+        if provider == "together" and isinstance(raw_item, dict):
+            quote = _together_pricing_quote(raw_item)
+            if quote:
+                row["pricing"] = quote
+                row["price_label"] = _together_price_label(quote)
         found.append(row)
         if len(found) >= 240:
             break
@@ -576,6 +615,8 @@ def fetch_provider_models_payload(provider: str, key: str, *, opener) -> dict:
         payload = json.loads(raw.decode("utf-8"))
     except json.JSONDecodeError as exc:
         raise CatalogError("model list was not JSON") from exc
+    if isinstance(payload, list):
+        payload = {"data": payload}
     if not isinstance(payload, dict):
         raise CatalogError("model list was not JSON")
     return payload
