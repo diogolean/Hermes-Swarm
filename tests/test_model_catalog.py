@@ -49,6 +49,47 @@ def test_labels_name_the_provider_and_commands_keep_deepseek_shortcuts(tmp_path:
     assert directory.active_model("panel:ui-reverse") == FLASH_MODEL
 
 
+def test_list_failure_keeps_known_gemini_models(tmp_path: Path, monkeypatch):
+    for name in ("GEMINI_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "DEEPINFRA_API_KEY", "TOGETHER_API_KEY", "FAL_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    save_provider_key(tmp_path, "gemini", "gemini-secret-value")
+
+    def opener(request, timeout=20):
+        del request, timeout
+        raise OSError("gemini-secret-value timeout")
+
+    view = catalog_view(tmp_path, opener=opener)
+    dumped = json.dumps(view)
+    assert "gemini-secret-value" not in dumped
+    gemini = next(item for item in view["providers"] if item["id"] == "gemini")
+    assert gemini["connected"] is True
+    assert "listagem" in gemini["status"]
+    ids = {item["id"] for item in gemini["models"]}
+    assert HYDROGEN_MODEL in ids
+    assert view["list_errors"]["gemini"]
+
+
+def test_saving_a_provider_key_invalidates_cache(tmp_path: Path, monkeypatch):
+    for name in ("GEMINI_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "DEEPINFRA_API_KEY", "TOGETHER_API_KEY", "FAL_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    save_provider_key(tmp_path, "openai", "openai-cache-key-value")
+
+    calls = {"count": 0}
+
+    def opener(request, timeout=20):
+        del timeout
+        calls["count"] += 1
+        return _Body({"data": [{"id": "gpt-4.1"}]})
+
+    catalog_view(tmp_path, opener=opener)
+    assert calls["count"] == 1
+    catalog_view(tmp_path, opener=opener)
+    assert calls["count"] == 1
+    save_provider_key(tmp_path, "openai", "openai-cache-key-value-2")
+    catalog_view(tmp_path, opener=opener)
+    assert calls["count"] == 2
+
+
 def test_catalog_lists_connected_providers_and_hides_the_key(tmp_path: Path):
     phrase = "openai-test-key-value"
     save_provider_key(tmp_path, "openai", phrase)
@@ -66,7 +107,8 @@ def test_catalog_lists_connected_providers_and_hides_the_key(tmp_path: Path):
     assert phrase not in dumped
     openai = next(item for item in view["providers"] if item["id"] == "openai")
     assert openai["status"] == "conectado"
-    assert openai["models"][0]["label"] == "OpenAI GPT-4.1"
+    assert openai["models"][0]["id"] == "gpt-4.1"
+    assert "GPT-4.1" in openai["models"][0]["label"]
     fal = next(item for item in view["providers"] if item["id"] == "fal")
     assert fal["kind"] == "media"
     assert fal["status"] == "não conectado"
@@ -80,7 +122,17 @@ def test_a_model_name_keeps_the_provider(tmp_path: Path, monkeypatch):
 
     def opener(request, timeout=20):
         del request, timeout
-        return _Body({"models": [{"name": "models/gemma-4-26b", "displayName": "Gemma 4"}]})
+        return _Body(
+            {
+                "models": [
+                    {
+                        "name": "models/gemma-4-26b",
+                        "displayName": "Gemma 4",
+                        "supportedGenerationMethods": ["generateContent"],
+                    }
+                ]
+            }
+        )
 
     view = catalog_view(tmp_path, opener=opener)
     row = next(item for item in view["models"] if item["id"] == "gemma-4-26b")

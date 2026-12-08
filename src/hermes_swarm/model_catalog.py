@@ -9,8 +9,13 @@ from __future__ import annotations
 import base64
 import json
 import re
+import time
 from pathlib import Path
 from urllib.request import Request
+
+from hermes_swarm.redact import redact
+
+_CACHE_TTL_SECONDS = 180
 
 _MODEL_ID = re.compile(r"^[A-Za-z0-9_.:@+/-]{1,120}$")
 
@@ -158,6 +163,7 @@ def save_provider_key(home: Path, provider: str, value: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(cleaned + "\n", encoding="utf-8")
     path.chmod(0o600)
+    invalidate_model_list_cache(home, provider)
 
 
 def read_provider_key(home: Path, provider: str) -> str:
@@ -242,6 +248,260 @@ def _headers(auth: str, key: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {key}"}
 
 
+def model_list_cache_path(home: Path) -> Path:
+    return home / "swarm-bot" / "model-list-cache.json"
+
+
+def invalidate_model_list_cache(home: Path, provider: str | None = None) -> None:
+    path = model_list_cache_path(home)
+    if not path.is_file():
+        return
+    if provider is None:
+        path.unlink(missing_ok=True)
+        return
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        path.unlink(missing_ok=True)
+        return
+    if not isinstance(payload, dict):
+        path.unlink(missing_ok=True)
+        return
+    providers = payload.get("providers")
+    if isinstance(providers, dict) and provider in providers:
+        del providers[provider]
+        path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        path.chmod(0o600)
+
+
+def _load_model_list_cache(home: Path) -> dict:
+    path = model_list_cache_path(home)
+    if not path.is_file():
+        return {"providers": {}}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {"providers": {}}
+    if not isinstance(payload, dict):
+        return {"providers": {}}
+    providers = payload.get("providers")
+    return {"providers": providers if isinstance(providers, dict) else {}}
+
+
+def _save_model_list_cache(home: Path, providers: dict) -> None:
+    path = model_list_cache_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"providers": providers}, indent=2) + "\n", encoding="utf-8")
+    path.chmod(0o600)
+
+
+def _known_chat_models(provider: str) -> list[dict[str, str | bool]]:
+    rows: list[dict[str, str | bool]] = []
+    seen: set[str] = set()
+    for model_id, label in LABELS.items():
+        if provider_for(model_id) != provider:
+            continue
+        seen.add(model_id)
+        rows.append(
+            {
+                "id": model_id,
+                "label": label,
+                "provider": provider,
+                "kind": "chat",
+                "vision": _model_supports_vision(provider, model_id, {}),
+            }
+        )
+    if provider == "deepseek":
+        for model_id, label in (
+            ("deepseek-chat", "DeepSeek Chat"),
+            ("deepseek-reasoner", "DeepSeek Reasoner"),
+        ):
+            if model_id not in seen and valid_model_id(model_id):
+                seen.add(model_id)
+                rows.append(
+                    {
+                        "id": model_id,
+                        "label": label,
+                        "provider": provider,
+                        "kind": "chat",
+                        "vision": False,
+                    }
+                )
+    return rows
+
+
+def _model_supports_vision(provider: str, model_id: str, item: dict) -> bool:
+    lowered = model_id.lower()
+    if provider == "gemini":
+        if any(token in lowered for token in ("embed", "aqa", "imagen", "veo")):
+            return False
+        methods = item.get("supportedGenerationMethods") if isinstance(item, dict) else None
+        if isinstance(methods, list) and "generateContent" not in methods:
+            return False
+        return "gemini" in lowered
+    if provider == "openai":
+        return any(token in lowered for token in ("gpt-4", "gpt-4o", "o1", "o3", "o4", "chatgpt"))
+    return False
+
+
+def _is_chat_model_row(provider: str, item: dict | str) -> bool:
+    if isinstance(item, str):
+        model_id = item
+        raw: dict = {}
+    else:
+        model_id = str(item.get("id") or item.get("name") or "")
+        raw = item
+    if model_id.startswith("models/"):
+        model_id = model_id.split("/", 1)[1]
+    lowered = model_id.lower()
+    if not valid_model_id(model_id):
+        return False
+    if provider == "gemini":
+        methods = raw.get("supportedGenerationMethods") if isinstance(raw, dict) else None
+        if isinstance(methods, list) and "generateContent" not in methods:
+            return False
+        if any(token in lowered for token in ("embedding", "embed", "aqa", "imagen", "veo", "tts")):
+            return False
+        return lowered.startswith("gemini") or lowered.startswith("gemma")
+    if provider == "openai":
+        if any(token in lowered for token in ("embedding", "whisper", "tts", "dall-e", "moderation", "realtime", "audio", "transcribe", "davinci")):
+            return False
+        return lowered.startswith(("gpt-", "o1", "o3", "o4", "chatgpt"))
+    if provider == "deepseek":
+        return "deepseek" in lowered
+    if provider in {"deepinfra", "together"}:
+        return not any(token in lowered for token in ("embed", "whisper", "tts", "image"))
+    return True
+
+
+def _chat_models_from_payload(provider: str, payload: dict) -> list[dict[str, str | bool]]:
+    rows = payload.get("models") or payload.get("data") or []
+    if not isinstance(rows, list):
+        return []
+    found: list[dict[str, str | bool]] = []
+    seen: set[str] = set()
+    for item in rows:
+        if isinstance(item, str):
+            if not _is_chat_model_row(provider, item):
+                continue
+            model_id = item.split("/", 1)[-1] if item.startswith("models/") else item
+            api_label = ""
+            raw_item: dict = {}
+        elif isinstance(item, dict):
+            if not _is_chat_model_row(provider, item):
+                continue
+            model_id = str(item.get("id") or item.get("name") or "")
+            api_label = str(item.get("display_name") or item.get("displayName") or "")
+            raw_item = item
+        else:
+            continue
+        if model_id.startswith("models/"):
+            model_id = model_id.split("/", 1)[1]
+        if not valid_model_id(model_id) or model_id in seen:
+            continue
+        seen.add(model_id)
+        vision = _model_supports_vision(provider, model_id, raw_item if isinstance(raw_item, dict) else {})
+        label = _public_label(provider, model_id, api_label)
+        if vision and "visão" not in label.lower():
+            label = f"{label} · visão"
+        found.append(
+            {
+                "id": model_id,
+                "label": label,
+                "provider": provider,
+                "kind": "chat",
+                "vision": vision,
+            }
+        )
+        if len(found) >= 240:
+            break
+    return found
+
+
+def _merge_known_chat_models(provider: str, rows: list[dict[str, str | bool]]) -> list[dict[str, str | bool]]:
+    merged = {str(row["id"]): dict(row) for row in rows}
+    for known in _known_chat_models(provider):
+        kid = str(known["id"])
+        if kid not in merged:
+            merged[kid] = known
+    return list(merged.values())
+
+
+def fetch_provider_models_payload(provider: str, key: str, *, opener) -> dict:
+    spec = PROVIDERS[provider]
+    request = Request(str(spec["models_url"]), headers=_headers(str(spec["auth"]), key))
+    try:
+        with opener(request, timeout=20) as response:
+            raw = response.read()
+    except Exception as exc:
+        text = redact(str(exc), extra=[key])
+        raise CatalogError(text[:120] or "model list failed") from None
+    if key.encode() in raw:
+        raw = raw.replace(key.encode(), b"")
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except json.JSONDecodeError as exc:
+        raise CatalogError("model list was not JSON") from exc
+    if not isinstance(payload, dict):
+        raise CatalogError("model list was not JSON")
+    return payload
+
+
+def provider_chat_models(
+    home: Path,
+    provider: str,
+    key: str,
+    *,
+    opener,
+    force: bool = False,
+) -> tuple[list[dict[str, str | bool]], str]:
+    """Chat models for one provider. Uses a short on-disk cache. Returns (rows, error)."""
+    cache = _load_model_list_cache(home)
+    providers = cache["providers"]
+    now = time.time()
+    cached = providers.get(provider) if isinstance(providers.get(provider), dict) else None
+    if not force and cached is not None and now - float(cached.get("fetched_at") or 0) < _CACHE_TTL_SECONDS:
+        models = cached.get("models") if isinstance(cached.get("models"), list) else []
+        error = str(cached.get("error") or "")
+        return [dict(item) for item in models if isinstance(item, dict)], error
+    error = ""
+    rows: list[dict[str, str | bool]] = []
+    try:
+        payload = fetch_provider_models_payload(provider, key, opener=opener)
+        rows = _chat_models_from_payload(provider, payload)
+        rows = _merge_known_chat_models(provider, rows)
+    except CatalogError as exc:
+        error = redact(str(exc), extra=[key])
+        rows = _known_chat_models(provider)
+    providers[provider] = {
+        "fetched_at": now,
+        "models": rows,
+        "error": error,
+    }
+    _save_model_list_cache(home, providers)
+    return rows, error
+
+
+def chat_models_catalog(home: Path, *, opener, force: bool = False) -> list[dict[str, str | bool]]:
+    """All chat models for providers that have a key."""
+    rows: list[dict[str, str | bool]] = []
+    seen: set[str] = set()
+    for provider, spec in PROVIDERS.items():
+        if spec["kind"] != "chat":
+            continue
+        key = read_provider_key(home, provider)
+        if not key:
+            continue
+        provider_rows, _error = provider_chat_models(home, provider, key, opener=opener, force=force)
+        for row in provider_rows:
+            model_id = str(row.get("id") or "")
+            if not model_id or model_id in seen:
+                continue
+            seen.add(model_id)
+            rows.append(row)
+    return sorted(rows, key=lambda item: (str(item.get("provider") or ""), str(item.get("label") or "")))
+
+
 def _models_from_payload(provider: str, payload: dict) -> list[dict[str, str]]:
     rows = payload.get("models") or payload.get("data") or []
     if not isinstance(rows, list):
@@ -275,22 +535,9 @@ def _models_from_payload(provider: str, payload: dict) -> list[dict[str, str]]:
 
 def list_provider_models(provider: str, key: str, *, opener) -> list[dict[str, str]]:
     """Call the provider models endpoint. The key is not copied into errors."""
-    spec = PROVIDERS[provider]
-    request = Request(str(spec["models_url"]), headers=_headers(str(spec["auth"]), key))
-    try:
-        with opener(request, timeout=20) as response:
-            raw = response.read()
-    except Exception as exc:
-        text = str(exc).replace(key, "")
-        raise CatalogError(text[:120] or "model list failed") from None
-    if key.encode() in raw:
-        raw = raw.replace(key.encode(), b"")
-    try:
-        payload = json.loads(raw.decode("utf-8"))
-    except json.JSONDecodeError as exc:
-        raise CatalogError("model list was not JSON") from exc
-    if not isinstance(payload, dict):
-        raise CatalogError("model list was not JSON")
+    payload = fetch_provider_models_payload(provider, key, opener=opener)
+    if PROVIDERS[provider]["kind"] == "chat":
+        return [dict(row) for row in _chat_models_from_payload(provider, payload)]  # type: ignore[arg-type]
     return _models_from_payload(provider, payload)
 
 
@@ -300,6 +547,7 @@ def catalog_view(home: Path, *, opener=None) -> dict:
     providers = []
     models: list[dict[str, str]] = []
     owners: dict[str, str] = {}
+    list_errors: dict[str, str] = {}
     for provider, spec in PROVIDERS.items():
         key = read_provider_key(home, provider)
         entry = {
@@ -311,23 +559,41 @@ def catalog_view(home: Path, *, opener=None) -> dict:
             "models": [],
         }
         if key and opener is not None:
-            try:
-                entry["models"] = list_provider_models(provider, key, opener=opener)
-            except CatalogError as exc:
-                entry["status"] = f"não conectado ({str(exc)[:80]})"
-                entry["connected"] = False
+            if spec["kind"] == "chat":
+                provider_rows, error = provider_chat_models(home, provider, key, opener=opener)
+                entry["models"] = [dict(row) for row in provider_rows]  # type: ignore[arg-type]
+                if error:
+                    entry["status"] = f"conectado (listagem: {error[:80]})"
+                    entry["list_error"] = error[:160]
+                    list_errors[provider] = error[:160]
+            else:
+                try:
+                    entry["models"] = list_provider_models(provider, key, opener=opener)
+                except CatalogError as exc:
+                    entry["status"] = f"conectado (listagem: {str(exc)[:80]})"
+                    entry["list_error"] = str(exc)[:160]
+                    list_errors[provider] = str(exc)[:160]
         elif key:
-            entry["models"] = [
-                {"id": model, "label": label_for(model, provider), "provider": provider, "kind": spec["kind"]}
-                for model, label in LABELS.items()
-                if provider_for(model) == provider
-            ]
+            if spec["kind"] == "chat":
+                entry["models"] = [dict(row) for row in _known_chat_models(provider)]  # type: ignore[arg-type]
+            else:
+                entry["models"] = [
+                    {"id": model, "label": label_for(model, provider), "provider": provider, "kind": spec["kind"]}
+                    for model, label in LABELS.items()
+                    if provider_for(model) == provider
+                ]
         for model in entry["models"]:
-            owners[model["id"]] = provider
+            owners[str(model["id"])] = provider
             models.append(model)
         providers.append(entry)
     favorite_rows = [{"id": model, "label": label_for(model, owners.get(model, ""))} for model in favorites]
-    return {"providers": providers, "models": models, "favorites": favorite_rows, "owners": owners}
+    return {
+        "providers": providers,
+        "models": models,
+        "favorites": favorite_rows,
+        "owners": owners,
+        "list_errors": list_errors,
+    }
 
 
 def complete_direct(

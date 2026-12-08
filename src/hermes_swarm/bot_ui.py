@@ -1154,7 +1154,8 @@ class BotHandler(BaseHTTPRequestHandler):
             elif kind == "memory":
                 saved = set_memory(home, agent, bool(body.get("enabled")))
             elif kind == "models":
-                available = [item["id"] for item in connected_chat_models(home)]
+                opener = getattr(self, "urlopen", urllib.request.urlopen)
+                available = [item["id"] for item in connected_chat_models(home, opener=opener)]
                 save_agent_models(
                     home,
                     agent,
@@ -1167,7 +1168,7 @@ class BotHandler(BaseHTTPRequestHandler):
                 set_session_model(self.directory.sessions, f"panel:{agent}", str(body.get("principal") or ""))
                 self.directory.save()
                 saved = view(home, agent)
-                saved["models"] = public_agent_models(home, agent)
+                saved["models"] = public_agent_models(home, agent, opener=opener)
             else:
                 raise BotUIError("setting kind is invalid")
         except (NativeSettingsError, AgentModelError) as exc:
@@ -1243,9 +1244,7 @@ class BotHandler(BaseHTTPRequestHandler):
         opener = getattr(self, "urlopen", urllib.request.urlopen)
         view = catalog_view(home, opener=opener)
         view.pop("owners", None)
-        from hermes_swarm.agent_models import connected_chat_models
-
-        view["chat_models"] = connected_chat_models(home)
+        view["chat_models"] = [item for item in view.get("models") or [] if item.get("kind") == "chat"]
         return view
 
     def _remember_model_provider(self, model: str, provider: str) -> None:

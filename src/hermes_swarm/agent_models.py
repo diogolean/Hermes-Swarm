@@ -102,28 +102,20 @@ def save_agent_models(
     return dict(row)
 
 
-def connected_chat_models(home: Path) -> list[dict[str, str]]:
-    """Known chat models whose provider has a key. OpenAI appears only after its key exists."""
-    from hermes_swarm.model_catalog import LABELS, PROVIDERS
+def connected_chat_models(home: Path, *, opener=None) -> list[dict[str, str | bool]]:
+    """Chat models for each connected provider (live list with short cache)."""
+    import urllib.request
 
-    rows: list[dict[str, str]] = []
-    seen: set[str] = set()
-    for provider, spec in PROVIDERS.items():
-        if spec["kind"] != "chat":
-            continue
-        if not read_provider_key(home, provider):
-            continue
-        for model_id, label in LABELS.items():
-            if provider_for(model_id) != provider or model_id in seen:
-                continue
-            seen.add(model_id)
-            rows.append({"id": model_id, "label": label, "provider": provider})
-    return rows
+    from hermes_swarm.model_catalog import chat_models_catalog
+
+    if opener is None:
+        opener = urllib.request.urlopen
+    return chat_models_catalog(home, opener=opener)
 
 
-def public_agent_models(home: Path, agent_id: str) -> dict[str, Any]:
+def public_agent_models(home: Path, agent_id: str, *, opener=None) -> dict[str, Any]:
     saved = load_agent_models(home, agent_id)
-    available = connected_chat_models(home)
+    available = connected_chat_models(home, opener=opener)
     ids = [item["id"] for item in available]
     return {
         **saved,
