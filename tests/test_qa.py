@@ -112,7 +112,7 @@ def test_answer_agent_saves_qa_footer_with_mock_models(tmp_path: Path):
         complete=complete,
     )
     assert "Fixed with a.png" in result["reply"]
-    assert "QA (deepseek-flash): revisar" in result["reply"]
+    assert "Judge (deepseek-flash): revisar" in result["reply"]
     assert result["qa"]["verdict"] == "review"
     assert calls[0] == "gemini-4-hydrogen"
     assert "deepseek-flash" in calls

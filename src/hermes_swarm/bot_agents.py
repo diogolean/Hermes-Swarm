@@ -226,6 +226,76 @@ def parse_qa_command(text: str) -> str | None:
     return None
 
 
+def _catalog_ids(models: list[dict]) -> list[str]:
+    return [str(item.get("id") or "") for item in models if item.get("id")]
+
+
+def _nearest_models(needle: str, models: list[str], limit: int = 5) -> list[str]:
+    key = needle.lower()
+    scored = []
+    for model in models:
+        low = model.lower()
+        if key in low or low in key:
+            scored.append((0, model))
+        else:
+            scored.append((low.find(key[:6]) if len(key) > 3 else 99, model))
+    scored.sort(key=lambda item: (item[0], len(item[1]), item[1]))
+    return [model for score, model in scored if score < 50][:limit]
+
+
+def resolve_prompt_models(
+    message: str,
+    *,
+    catalog: list[dict],
+    connected_providers: set[str],
+) -> tuple[dict[str, str], str, list[str]]:
+    """Natural-language model switches for this turn only (Settings defaults stay)."""
+    import re
+
+    overrides: dict[str, str] = {}
+    notes: list[str] = []
+    text = message or ""
+    ids = _catalog_ids(catalog)
+    id_set = set(ids)
+
+    def pick(raw: str, role: str) -> None:
+        token = raw.strip().strip("\"'")
+        if token in id_set:
+            overrides[role] = token
+            notes.append(f"Using model **{token}** for this turn ({role}).")
+            return
+        matches = _nearest_models(token, ids)
+        provider_ok = [model for model in matches if any(model == item for item in ids)]
+        if provider_ok:
+            overrides[role] = provider_ok[0]
+            notes.append(f"Using model **{provider_ok[0]}** for this turn ({role}).")
+            return
+        notes.append(f"Model **{token}** is not in the catalog. Closest: {', '.join(matches) or 'none'}.")
+
+    judge = re.search(r"(?i)\buse\s+(.+?)\s+as\s+judge\b", text)
+    if judge:
+        pick(judge.group(1), "qa")
+        text = (text[: judge.start()] + text[judge.end() :]).strip()
+    model_line = re.search(r"(?i)\buse\s+(?:the\s+)?model\s+([\w./@+-]+)", text)
+    if model_line:
+        pick(model_line.group(1), "principal")
+        text = (text[: model_line.start()] + text[model_line.end() :]).strip()
+    elif re.search(r"(?i)\buse\s+([\w./@+-]+)\b", text) and "judge" not in text.lower():
+        short = re.search(r"(?i)\buse\s+([\w./@+-]+)\b", text)
+        if short and short.group(1).lower() not in {"the", "model"}:
+            pick(short.group(1), "principal")
+            text = (text[: short.start()] + text[short.end() :]).strip()
+
+    # Drop resolved lines that only carried the instruction
+    cleaned_lines = []
+    for line in text.splitlines():
+        if re.search(r"(?i)\buse\s+(?:the\s+)?model\b", line) or re.search(r"(?i)\bas\s+judge\b", line):
+            continue
+        cleaned_lines.append(line)
+    cleaned = "\n".join(cleaned_lines).strip() or text.strip()
+    return overrides, cleaned, notes
+
+
 def parse_per_turn_models(message: str) -> tuple[dict[str, str], str]:
     """One-shot /modelo, /flash, /v4, /hydrogen and /qa lines are stripped and do not change saved defaults."""
     overrides: dict[str, str] = {}

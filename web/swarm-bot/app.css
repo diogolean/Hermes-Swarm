@@ -338,6 +338,12 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
   padding: 4px 12px; font-size: 12px;
 }
 .chat-fix, .send-fix { border-color: #4a4030; background: #262018; }
+.usage-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; margin-bottom: 8px; }
+.usage-window { background: #141414; border: 1px solid #2a2a2a; border-radius: 10px; padding: 8px; }
+.usage-total { font-size: 18px; font-weight: 650; margin: 4px 0; }
+.usage-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.usage-table th, .usage-table td { border-bottom: 1px solid #222; padding: 4px 6px; text-align: left; vertical-align: top; }
+.usage-telemetry { max-height: 240px; overflow: auto; }
 .bubble.error { background: #1a1414; border: 1px solid #3f2a2a; color: #f2c7c7; }
 .chat-error { margin: 0 0 8px; }
 .lib-row, .activity-row { display: flex; gap: 8px; align-items: center; padding: 7px 6px; font-size: 13px; }

@@ -839,6 +839,12 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/models":
             self._guard(lambda: self._json(200, self._models_view()))
             return
+        if path == "/api/usage/export.csv":
+            self._guard(self._usage_export)
+            return
+        if path == "/api/usage":
+            self._guard(self._usage_view)
+            return
         if path == "/api/ui-reverse":
             self._guard(lambda: self._json(200, self._study_view()))
             return
@@ -894,6 +900,15 @@ class BotHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/models/favorites":
                 self._save_model_favorites()
+                return
+            if path == "/api/models/force-provider":
+                self._save_force_provider()
+                return
+            if path == "/api/usage/settings":
+                self._save_usage_settings()
+                return
+            if path == "/api/media/generate":
+                self._media_generate()
                 return
             if path == "/api/connections/provider-key":
                 self._save_provider_key()
@@ -1228,6 +1243,91 @@ class BotHandler(BaseHTTPRequestHandler):
             method_skill=method_skill,
         )
 
+    def _usage_view(self) -> None:
+        from hermes_swarm.usage_store import overview, telemetry
+
+        home = self._study_home()
+        query = parse_qs(urlparse(self.path).query)
+        section = (query.get("section") or ["overview"])[0]
+        if section == "telemetry":
+            rows = telemetry(
+                home,
+                agent=(query.get("agent") or [""])[0],
+                provider=(query.get("provider") or [""])[0],
+                kind=(query.get("kind") or [""])[0],
+                since=(query.get("since") or [""])[0],
+                limit=int((query.get("limit") or ["200"])[0]),
+            )
+            self._json(200, {"telemetry": rows})
+            return
+        self._json(200, overview(home))
+
+    def _usage_export(self) -> None:
+        from hermes_swarm.usage_store import export_csv
+
+        home = self._study_home()
+        query = parse_qs(urlparse(self.path).query)
+        body = export_csv(
+            home,
+            agent=(query.get("agent") or [""])[0],
+            provider=(query.get("provider") or [""])[0],
+            kind=(query.get("kind") or [""])[0],
+            since=(query.get("since") or [""])[0],
+            limit=int((query.get("limit") or ["2000"])[0]),
+        ).encode("utf-8")
+        self._send(200, body, "text/csv; charset=utf-8", cache="no-store")
+
+    def _save_usage_settings(self) -> None:
+        from hermes_swarm.usage_store import save_usage_settings
+
+        body = self._read_json()
+        saved = save_usage_settings(self._study_home(), **body)
+        self._json(200, {"settings": saved})
+
+    def _save_force_provider(self) -> None:
+        from hermes_swarm.model_catalog import PROVIDERS, valid_model_id
+        from hermes_swarm.model_routing import load_forced_provider
+
+        body = self._read_json()
+        model = str(body.get("model") or "")
+        provider = str(body.get("provider") or "")
+        if not valid_model_id(model):
+            raise BotUIError("unknown model")
+        path = self._study_home() / "swarm-bot" / "model-force.json"
+        current: dict[str, str] = {}
+        if path.is_file():
+            try:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    current = {str(k): str(v) for k, v in loaded.items()}
+            except (OSError, json.JSONDecodeError):
+                current = {}
+        if provider and provider not in PROVIDERS:
+            raise BotUIError("unknown provider")
+        if provider:
+            current[model] = provider
+        else:
+            current.pop(model, None)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(current, indent=2) + "\n", encoding="utf-8")
+        path.chmod(0o600)
+        forced = load_forced_provider(self._study_home(), model)
+        self._json(200, {"model": model, "provider": forced})
+
+    def _media_generate(self) -> None:
+        from hermes_swarm.media_gen import estimate_usd, generate_image
+
+        body = self._read_json()
+        prompt = str(body.get("prompt") or "").strip()
+        model = str(body.get("model") or "fal-ai/fast-sdxl")
+        agent = str(body.get("agent") or "general")
+        if not prompt:
+            raise BotUIError("prompt is required")
+        home = self._study_home()
+        est = estimate_usd(model)
+        result = generate_image(home, prompt, model=model, opener=getattr(self, "urlopen", urllib.request.urlopen), agent=agent)
+        self._json(200, {"estimate_usd": est, **result})
+
     def _models_view(self) -> dict:
         from hermes_swarm.model_catalog import DEFAULT_FAVORITES, PROVIDERS, catalog_view, label_for
 
@@ -1491,6 +1591,26 @@ class BotHandler(BaseHTTPRequestHandler):
                     ms=(time_mod.time() - started) * 1000,
                     secrets=secrets,
                 )
+                try:
+                    from hermes_swarm.usage_hooks import log_inference
+
+                    est_in = max(500, len(text) // 4)
+                    log_inference(
+                        home,
+                        agent=agent_id,
+                        kind="vision",
+                        requested_provider="gemini",
+                        served_provider="gemini",
+                        requested_model=vision_model,
+                        served_model=vision_model,
+                        prompt_tokens=est_in,
+                        completion_tokens=max(80, len(text) // 4),
+                        duration_ms=(time_mod.time() - started) * 1000,
+                        run_id=run_id or "",
+                        cost_estimated=True,
+                    )
+                except Exception:
+                    pass
             return text
 
         return prepare_context(
@@ -1626,6 +1746,11 @@ class BotHandler(BaseHTTPRequestHandler):
             if vision.get("read"):
                 images = []
             try:
+                catalog_rows = []
+                try:
+                    catalog_rows = self._models_view().get("models") or []
+                except Exception:
+                    catalog_rows = []
                 result = answer_agent(
                     self.directory,
                     home,
@@ -1641,6 +1766,8 @@ class BotHandler(BaseHTTPRequestHandler):
                     reply_footer=str(vision.get("seal") or ""),
                     qa=bool(getattr(self, "_qa_this_turn", False)),
                     files=[Path(item[0]).name for item in (prepared or [])],
+                    run_id=progress or "",
+                    catalog_models=catalog_rows,
                 )
             except BotUIError as exc:
                 if progress and home is not None:
@@ -2290,18 +2417,33 @@ def answer_agent(
     qa: bool = False,
     files: list[str] | None = None,
     complete: Callable | None = None,
+    run_id: str = "",
+    catalog_models: list | None = None,
 ) -> dict:
     """One turn for this agent. The same session Telegram already uses."""
     from hermes_swarm.agent_models import load_agent_models
     from hermes_swarm.hermes_transcript import append_turn, bind_thread, db_for_profile, read_transcript, resolve_chat_target
-    from hermes_swarm.model_catalog import complete_direct, load_owners, provider_for, read_provider_key
-    from hermes_swarm.bot_agents import parse_per_turn_models
+    from hermes_swarm.model_catalog import CatalogError, complete_direct, load_owners, provider_for, read_provider_key
+    from hermes_swarm.bot_agents import parse_per_turn_models, resolve_prompt_models
+    from hermes_swarm.model_guarantee import mismatch_banner
+    from hermes_swarm.model_routing import provider_chain
+    from hermes_swarm.usage_hooks import UsageTimer, log_inference
     from hermes_swarm.qa import QAError, format_qa_footer, run_qa_turn
     from hermes_swarm.skills import SkillNotFound, load_skill, requested_skill_names, requested_skills_context
 
     session_model = directory.active_model(session_key or f"panel:{agent.id}")
     saved = load_agent_models(home, agent.id) if home is not None else {"principal": session_model, "qa": FLASH_MODEL, "qa_enabled": False, "qa_rounds": 1}
     overrides, operator_text = parse_per_turn_models(message)
+    prompt_notes: list[str] = []
+    if catalog_models:
+        connected = {str(row.get("provider") or "") for row in catalog_models}
+        natural, operator_text, prompt_notes = resolve_prompt_models(
+            operator_text,
+            catalog=catalog_models,
+            connected_providers=connected,
+        )
+        for key, value in natural.items():
+            overrides.setdefault(key, value)
     default_principal = str(saved.get("principal") or "") if home is not None else ""
     panel_pick = (principal_model or "").strip()
     if panel_pick:
@@ -2351,67 +2493,116 @@ def answer_agent(
             return ""
         return read_provider_key(home, provider_name)
 
-    def run_complete(chosen: str, payload: list[dict[str, str]]) -> dict:
+    def run_complete(chosen: str, payload: list[dict[str, str]], *, kind: str = "chat") -> dict:
         if complete is not None:
             return complete(chosen, payload)
-        chosen_provider = provider_for(chosen, owners)
-        chosen_runtime: dict[str, str] = {"provider": "", "model": "", "source": ""}
-        direct_key = _direct_key(chosen_provider)
         inline = images or None if chosen == model else None
-
-        def via_direct() -> str:
-            if home is None:
-                raise BotUIError("study output is not configured")
-            if not direct_key:
-                raise BotUIError(f"{chosen_provider or 'provider'} is not connected")
-            return complete_direct(
-                chosen_provider,
-                chosen,
-                payload,
-                direct_key,
-                opener=opener,
-                images=inline,
-                runtime=chosen_runtime,
-            )
-
-        if direct_key:
-            text = via_direct()
-        else:
-            if not api_key:
-                raise BotUIError("gateway api is not configured")
-            request = completion_request(api_base, api_key, api_profile, chosen, payload, chosen_provider or "deepseek")
-            text, failure, chosen_runtime = gateway_reply(request, opener, api_key)
-            if not text:
-                rescue_provider = chosen_provider or "deepseek"
-                rescue_key = _direct_key(rescue_provider)
-                if rescue_key and ("unknown_execution" in failure or "409" in failure):
-                    chosen_runtime = {"provider": "", "model": "", "source": ""}
+        last_error = "no provider available"
+        timer = UsageTimer()
+        chain = provider_chain(home, chosen, owners) if home is not None else []
+        if not chain:
+            chain = [provider_for(chosen, owners)]
+        gateway_candidate = provider_for(chosen, owners) or "deepseek"
+        tried_gateway = False
+        for chosen_provider in chain:
+            if not chosen_provider:
+                continue
+            chosen_runtime: dict[str, str] = {"provider": "", "model": "", "source": ""}
+            direct_key = _direct_key(chosen_provider)
+            try:
+                if direct_key:
                     text = complete_direct(
-                        rescue_provider,
+                        chosen_provider,
                         chosen,
                         payload,
-                        rescue_key,
+                        direct_key,
                         opener=opener,
                         images=inline,
                         runtime=chosen_runtime,
                     )
+                elif api_key and chosen_provider in {"", "deepseek", gateway_candidate} and not tried_gateway:
+                    tried_gateway = True
+                    request = completion_request(api_base, api_key, api_profile, chosen, payload, chosen_provider or "deepseek")
+                    text, failure, chosen_runtime = gateway_reply(request, opener, api_key)
+                    if not text:
+                        last_error = failure
+                        continue
                 else:
-                    raise BotUIError(format_gateway_failure(failure) if "Model returned" in failure else f"Model error: {failure}")
-        return {
-            "text": text,
-            "model": chosen_runtime.get("model") or chosen,
-            "tokens": {
-                "prompt": int(chosen_runtime.get("prompt_tokens") or 0),
-                "completion": int(chosen_runtime.get("completion_tokens") or 0),
-            },
-            "cost": str(chosen_runtime.get("cost") or ""),
-            "runtime": chosen_runtime,
-        }
+                    continue
+            except (BotUIError, CatalogError) as exc:
+                last_error = str(exc)
+                continue
+            served_model = str(chosen_runtime.get("model") or chosen)
+            served_provider = str(chosen_runtime.get("provider") or chosen_provider)
+            prompt_t = int(chosen_runtime.get("prompt_tokens") or 0)
+            completion_t = int(chosen_runtime.get("completion_tokens") or 0)
+            log_inference(
+                home,
+                agent=agent.id,
+                kind=kind,
+                requested_provider=provider_for(chosen, owners),
+                served_provider=served_provider,
+                requested_model=chosen,
+                served_model=served_model,
+                prompt_tokens=prompt_t,
+                completion_tokens=completion_t,
+                duration_ms=timer.ms(),
+                cost_override=str(chosen_runtime.get("cost") or "") or None,
+                cost_estimated=chosen_runtime.get("cost_estimated") == "1",
+                run_id=run_id,
+            )
+            return {
+                "text": text,
+                "model": served_model,
+                "tokens": {"prompt": prompt_t, "completion": completion_t},
+                "cost": str(chosen_runtime.get("cost") or ""),
+                "runtime": chosen_runtime,
+                "served_provider": served_provider,
+            }
+        if api_key and not tried_gateway:
+            chosen_runtime = {"provider": "", "model": "", "source": ""}
+            request = completion_request(api_base, api_key, api_profile, chosen, payload, gateway_candidate)
+            text, failure, chosen_runtime = gateway_reply(request, opener, api_key)
+            if text:
+                served_model = str(chosen_runtime.get("model") or chosen)
+                served_provider = str(chosen_runtime.get("provider") or gateway_candidate)
+                prompt_t = int(chosen_runtime.get("prompt_tokens") or 0)
+                completion_t = int(chosen_runtime.get("completion_tokens") or 0)
+                log_inference(
+                    home,
+                    agent=agent.id,
+                    kind=kind,
+                    requested_provider=gateway_candidate,
+                    served_provider=served_provider,
+                    requested_model=chosen,
+                    served_model=served_model,
+                    prompt_tokens=prompt_t,
+                    completion_tokens=completion_t,
+                    duration_ms=timer.ms(),
+                    cost_override=str(chosen_runtime.get("cost") or "") or None,
+                    cost_estimated=chosen_runtime.get("cost_estimated") == "1",
+                    run_id=run_id,
+                )
+                return {
+                    "text": text,
+                    "model": served_model,
+                    "tokens": {"prompt": prompt_t, "completion": completion_t},
+                    "cost": str(chosen_runtime.get("cost") or ""),
+                    "runtime": chosen_runtime,
+                    "served_provider": served_provider,
+                }
+            last_error = failure
+        raise BotUIError(format_gateway_failure(last_error) if "Model returned" in last_error else f"Model error: {last_error}")
 
     print(f"panel chat route provider={provider or '-'} requested={model}", file=sys.stderr)
-    first = run_complete(model, messages)
+    first = run_complete(model, messages, kind="chat")
     reply = str(first.get("text") or "")
     runtime = first.get("runtime") or runtime
+    mismatch = mismatch_banner(model, str(runtime.get("model") or ""), str(runtime.get("provider") or ""))
+    if mismatch:
+        reply = mismatch + "\n\n" + reply
+    if prompt_notes:
+        reply = "\n".join(prompt_notes) + "\n\n" + reply
     print(
         f"panel chat served provider={runtime.get('provider') or '-'} model={runtime.get('model') or '-'} source={runtime.get('source') or '-'}",
         file=sys.stderr,
@@ -2427,7 +2618,7 @@ def answer_agent(
                 rounds=int(saved.get("qa_rounds") or 1),
                 files=files or [],
                 skill_text=skill_text,
-                complete=run_complete,
+                complete=lambda chosen, payload: run_complete(chosen, payload, kind="judge"),
                 secrets=[api_key] if api_key else [],
             )
         except QAError as exc:
@@ -2451,6 +2642,9 @@ def answer_agent(
         "qa_model": qa_model if qa_wanted else "",
         "tokens": first.get("tokens") or {},
         "cost": str(first.get("cost") or ""),
+        "model_mismatch": bool(mismatch),
+        "served_model": str(runtime.get("model") or ""),
+        "served_provider": str(runtime.get("provider") or first.get("served_provider") or ""),
     }
     if qa_result is not None:
         payload["qa"] = {

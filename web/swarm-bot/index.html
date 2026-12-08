@@ -139,6 +139,11 @@
       </section>
       <section id="settings" class="connections" hidden>
         <h2>Settings</h2>
+        <div id="usage-host"></div>
+        <section class="connection">
+          <h3>Telemetry</h3>
+          <div id="usage-telemetry" class="usage-telemetry"></div>
+        </section>
         <section class="connection">
           <h3>Skills</h3>
           <ul id="cfg-skills"></ul>
@@ -153,12 +158,12 @@
           </form>
         </section>
         <section class="connection">
-          <h3>Modelo principal e QA</h3>
+          <h3>Principal and judge models</h3>
           <form id="cfg-agent-models" class="connection-form">
-            <label>Modelo principal <select id="cfg-principal"></select></label>
-            <label>Modelo QA <select id="cfg-qa"></select></label>
-            <label class="check"><input id="cfg-qa-enabled" type="checkbox"> QA (modelo juiz)</label>
-            <label>Rodadas QA
+            <label>Principal model <select id="cfg-principal"></select></label>
+            <label>Judge model <select id="cfg-qa"></select></label>
+            <label class="check"><input id="cfg-qa-enabled" type="checkbox"> Judge enabled</label>
+            <label>Judge rounds
               <select id="cfg-qa-rounds">
                 <option value="1" selected>1</option>
                 <option value="2">2</option>

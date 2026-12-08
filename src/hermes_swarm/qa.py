@@ -168,7 +168,7 @@ def format_qa_footer(result: dict[str, Any], principal: str, qa_model: str) -> s
         cost_bit = f" · {cost}" if cost else ""
         step_lines.append(f"- {step.get('name')} {step.get('model')}{token_bit}{cost_bit}")
     parts = [
-        f"QA ({qa_model}): {label}",
+        f"Judge ({qa_model}): {label}",
         f"Principal: {principal}",
         f"Notas: {score_line}",
     ]

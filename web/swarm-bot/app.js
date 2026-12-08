@@ -176,7 +176,7 @@ function bubbleHtml(item) {
   const body = mark ? qaSplit[0].slice(0, mark.index) : qaSplit[0];
   const rendered = item.role === "assistant" ? renderMarkdown(body) : escapeHtml(body);
   const seal = mark ? `<p class="vision-seal">${escapeHtml(mark[1])}</p>` : "";
-  const qa = qaSplit[1] ? `<aside class="qa-card"><strong>QA</strong><pre>${escapeHtml("QA (" + qaSplit.slice(1).join("\nQA ("))}</pre></aside>` : "";
+  const qa = qaSplit[1] ? `<aside class="qa-card"><strong>Judge</strong><pre>${escapeHtml("Judge (" + qaSplit.slice(1).join("\nJudge ("))}</pre></aside>` : "";
   return rendered + seal + qa;
 }
 
@@ -420,7 +420,8 @@ function drawModelResults(query) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "model-choice";
-    button.textContent = `${item.label} (${item.id})`;
+    const price = item.price_label ? ` — ${item.price_label}` : "";
+    button.textContent = `${item.label}${price} (${item.id})`;
     button.addEventListener("click", () => {
       $("model-query").value = "";
       list.hidden = true;
@@ -450,7 +451,7 @@ async function loadCatalog() {
       button.type = "button";
       button.className = "model-choice";
       button.dataset.model = item.id;
-      button.textContent = item.label;
+      button.textContent = item.price_label ? `${item.label} — ${item.price_label}` : item.label;
       button.addEventListener("click", () => {
         $("model-menu").hidden = true;
         $("model-pill").setAttribute("aria-expanded", "false");
@@ -701,6 +702,9 @@ async function sendComposerMessage(text, files) {
     growMessage();
     drawPending();
     showModel(data.model || state.model);
+    if (data.model_mismatch) {
+      setStatus("Model mismatch: the API served a different model than selected. See the reply and Logs.", true);
+    }
     await loadTranscript();
     const saved = history();
     const stored = saved.some((item) => item.role === "assistant" && item.text === (data.reply || ""));
@@ -734,8 +738,8 @@ function drawQaArm() {
   if (!button) return;
   const name = labelOf(state.agentModels.qa || "deepseek-flash");
   const on = state.qaArm || Boolean(state.agentModels.qa_enabled);
-  button.textContent = on ? `QA · ${name}` : `QA`;
-  button.title = on ? `QA on · ${name}` : `QA off · ${name}`;
+  button.textContent = on ? `Judge · ${name}` : `Judge`;
+  button.title = on ? `Judge on · ${name}` : `Judge off · ${name}`;
   button.setAttribute("aria-pressed", on ? "true" : "false");
 }
 
@@ -953,6 +957,44 @@ function renderConfig(data) {
   $("cfg-cron").dataset.enabled = data.cron === "ligado" ? "1" : "0";
 }
 
+function usageOverviewHtml(data) {
+  const overview = (data && data.overview) || {};
+  const rows = ["today", "last_7_days", "last_30_days"].map((key) => {
+    const block = overview[key] || {};
+    return `<div class="usage-window"><h4>${escapeHtml(key.replace(/_/g, " "))}</h4>
+      <p class="usage-total">$${Number(block.total_usd || 0).toFixed(4)}</p>
+      <p class="hint">By provider: ${escapeHtml(Object.entries(block.by_provider || {}).map(([k, v]) => `${k} $${v}`).join(" · ") || "—")}</p></div>`;
+  }).join("");
+  const cap = Number(data.daily_media_cap_usd || 2);
+  const spent = Number(data.media_spend_today_usd || 0);
+  return `<section class="connection usage-panel"><h3>Usage</h3><div class="usage-grid">${rows}</div>
+    <p class="hint">Media spend today: $${spent.toFixed(4)} / cap $${cap.toFixed(2)}
+    <label>Daily media cap (USD) <input id="usage-media-cap" type="number" min="0" step="0.5" value="${cap}"></label>
+    <button type="button" id="usage-save-cap">Save cap</button>
+    <a href="/api/usage/export.csv" target="_blank" rel="noopener">Export telemetry CSV</a></p></section>`;
+}
+
+async function loadUsageTelemetry() {
+  const target = $("usage-telemetry");
+  if (!target) return;
+  try {
+    const data = await api("/api/usage?section=telemetry&limit=80");
+    const rows = (data.telemetry || []).map((row) => `<tr>
+      <td>${escapeHtml(row.ts || "")}</td>
+      <td>${escapeHtml(row.agent || "")}</td>
+      <td>${escapeHtml(row.kind || "")}</td>
+      <td>${escapeHtml(row.requested_model || "")} → ${escapeHtml(row.served_model || "")}</td>
+      <td>${escapeHtml(row.served_provider || "")}</td>
+      <td>${row.prompt_tokens || 0}+${row.completion_tokens || 0}</td>
+      <td>${row.cost_usd != null ? `$${row.cost_usd}${row.cost_estimated ? " est" : ""}` : "—"}</td>
+      <td>${row.model_mismatch ? "⚠" : ""}${escapeHtml(row.status || "")}</td>
+    </tr>`).join("");
+    target.innerHTML = `<table class="usage-table"><thead><tr><th>Time</th><th>Agent</th><th>Kind</th><th>Models</th><th>Provider</th><th>Tokens</th><th>Cost</th><th>Status</th></tr></thead><tbody>${rows || "<tr><td colspan='8'>No calls yet</td></tr>"}</tbody></table>`;
+  } catch (error) {
+    target.textContent = error.message;
+  }
+}
+
 async function openSettings() {
   document.body.dataset.agent = state.current;
   $("transcript").hidden = true;
@@ -961,13 +1003,14 @@ async function openSettings() {
   $("settings").hidden = false;
   $("editor-drawer").hidden = true;
   $("agent-name").textContent = "Settings";
-  $("agent-desc").textContent = "Skills, MCP, models, toolsets, memory, cron, and approvals";
+  $("agent-desc").textContent = "Usage, skills, MCP, models, toolsets, memory, cron, and approvals";
   $("sidebar").classList.remove("is-open");
   try {
-    const [native, models, tasks] = await Promise.all([
+    const [native, models, tasks, usage] = await Promise.all([
       api(`/api/settings?agent=${encodeURIComponent(state.current)}`),
       api("/api/models"),
       api("/api/tasks"),
+      api("/api/usage"),
     ]);
     renderConfig(native);
     state.catalog = { ...state.catalog, ...models };
@@ -979,6 +1022,19 @@ async function openSettings() {
       ? pending.map((item) => `<li>${escapeHtml(item.title || item.name || "task")}</li>`).join("")
       : "<li>No pending approvals</li>";
     $("cfg-error").textContent = "";
+    const usageHost = $("usage-host");
+    if (usageHost) {
+      usageHost.innerHTML = usageOverviewHtml(usage);
+      const saveCap = $("usage-save-cap");
+      if (saveCap) {
+        saveCap.onclick = async () => {
+          const value = Number($("usage-media-cap").value || 2);
+          await api("/api/usage/settings", { method: "POST", body: JSON.stringify({ daily_media_cap_usd: value }) });
+          await openSettings();
+        };
+      }
+      await loadUsageTelemetry();
+    }
   } catch (error) {
     $("cfg-error").textContent = error.message;
   }

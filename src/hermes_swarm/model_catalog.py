@@ -586,7 +586,10 @@ def catalog_view(home: Path, *, opener=None) -> dict:
             owners[str(model["id"])] = provider
             models.append(model)
         providers.append(entry)
+    from hermes_swarm.model_routing import dedupe_catalog_models
+
     favorite_rows = [{"id": model, "label": label_for(model, owners.get(model, ""))} for model in favorites]
+    models = dedupe_catalog_models(models, owners)
     return {
         "providers": providers,
         "models": models,
@@ -711,14 +714,16 @@ def _fill_runtime_usage(runtime: dict, provider: str, payload: dict) -> None:
     runtime["completion_tokens"] = str(completion)
     if prompt or completion:
         try:
-            from hermes_swarm.inference.deepseek import estimate_cost
-            from hermes_swarm.inference.usage import Usage
+            from hermes_swarm.pricing import cost_usd
 
-            usd, _basis = estimate_cost(
-                str(runtime.get("model") or ""),
-                Usage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=prompt + completion),
+            usd, estimated, _basis = cost_usd(
+                model=str(runtime.get("model") or ""),
+                provider=str(runtime.get("provider") or provider),
+                prompt_tokens=prompt,
+                completion_tokens=completion,
             )
             if usd:
                 runtime["cost"] = usd
+                runtime["cost_estimated"] = "1" if estimated else "0"
         except Exception:
             pass
