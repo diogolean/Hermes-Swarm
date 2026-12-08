@@ -757,12 +757,14 @@ function selectedTools() {
   return [...document.querySelectorAll("#tools input:checked")].map((input) => input.value);
 }
 
-async function boot() {
-  $("boot-loading").hidden = false;
+async function boot({ fromLogin = false } = {}) {
+  if (!fromLogin) {
+    $("boot-loading").hidden = false;
+  }
   const data = await api("/api/agents");
   state.agents = data.agents;
   if (!state.agents.length) {
-    $("boot-loading").hidden = true;
+    if (!fromLogin) $("boot-loading").hidden = true;
     return;
   }
   const recent = recentIds().find((id) => state.agents.some((agent) => agent.id === id));
@@ -773,9 +775,11 @@ async function boot() {
   $("tasks").innerHTML = pending.length
     ? pending.map((item) => `<li>${escapeHtml(item.title || item.name || "task")}</li>`).join("")
     : "<li>No pending approvals</li>";
-  $("login").hidden = true;
   $("app").hidden = false;
-  $("boot-loading").hidden = true;
+  $("login").hidden = true;
+  if (!fromLogin) {
+    $("boot-loading").hidden = true;
+  }
   flushPendingTranscriptScroll();
 }
 
@@ -791,9 +795,8 @@ $("login-form").addEventListener("submit", async (event) => {
   setLoginBusy(true);
   try {
     await api("/api/login", { method: "POST", body: JSON.stringify({ username: form.get("username"), password: form.get("password") }) });
-    $("login").hidden = true;
+    await boot({ fromLogin: true });
     setLoginBusy(false);
-    await boot();
   } catch (error) {
     setLoginBusy(false);
     $("login-error").textContent = "Sign in failed";

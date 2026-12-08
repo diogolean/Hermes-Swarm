@@ -61,12 +61,13 @@ button { cursor: pointer; }
 .login, .app { min-height: 100%; }
 .login { display: grid; place-items: center; padding: 32px 24px; background: #000; min-height: 100dvh; }
 .login-brand {
-  width: min(380px, 100%);
+  width: min(400px, 100%);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 4px;
   text-align: center;
+  transform: translateY(-4vh);
 }
 .login-brand-logo {
   width: min(330px, 78vw);
@@ -74,7 +75,7 @@ button { cursor: pointer; }
   object-fit: contain;
 }
 .login-brand-name {
-  margin: 0 0 2px;
+  margin: -2px 0 0;
   font-size: 1.15rem;
   font-weight: 700;
   letter-spacing: 0.34em;
@@ -82,24 +83,26 @@ button { cursor: pointer; }
   color: var(--herdz-gold-bright);
   text-shadow: 0 0 22px rgba(242, 204, 120, 0.22);
 }
-.login-loading { min-height: 36px; display: none; place-items: center; margin-top: 4px; }
+.login-loading { min-height: 44px; display: none; place-items: center; margin-top: 6px; }
 .login.is-busy .login-form { display: none; }
 .login.is-busy .login-loading { display: grid; }
+.login.is-busy .login-brand-logo,
+.login.is-busy .login-brand-name { display: block; }
 .login-form {
-  width: min(210px, 78vw);
-  margin-top: 2px;
+  width: min(272px, 84vw);
+  margin-top: 0;
   padding: 0;
   border: 0;
   background: transparent;
   box-shadow: none;
   display: grid;
-  gap: 7px;
+  gap: 9px;
   justify-items: center;
   text-align: center;
 }
 .login-form h1 {
   margin: 0;
-  font-size: 0.62rem;
+  font-size: 0.78rem;
   font-weight: 600;
   letter-spacing: 0.14em;
   text-transform: uppercase;
@@ -107,29 +110,29 @@ button { cursor: pointer; }
 }
 .login-form label {
   width: 100%;
-  font-size: 0.66rem;
-  gap: 3px;
+  font-size: 0.82rem;
+  gap: 4px;
   color: #7a7a7a;
 }
 .login-form input {
-  font-size: 0.76rem;
-  padding: 7px 9px;
+  font-size: 0.92rem;
+  padding: 9px 11px;
   border-radius: 9px;
   text-align: center;
 }
 .login-form button[type="submit"] {
   width: 100%;
-  max-width: 168px;
+  max-width: 214px;
   margin-top: 2px;
-  padding: 8px 10px;
-  font-size: 0.76rem;
+  padding: 10px 12px;
+  font-size: 0.92rem;
   font-weight: 600;
 }
-.login-form .error { font-size: 0.7rem; margin: 0; }
-.dots--herdz { gap: 8px; }
+.login-form .error { font-size: 0.82rem; margin: 0; }
+.dots--herdz { gap: 10px; }
 .dots--herdz i {
-  width: 9px;
-  height: 9px;
+  width: 11px;
+  height: 11px;
   animation: pulse-dot-herdz 1.05s ease-in-out infinite;
 }
 .dots--herdz i:nth-child(2) { animation-delay: 0.16s; }
