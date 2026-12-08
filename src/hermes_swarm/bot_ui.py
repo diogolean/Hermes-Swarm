@@ -1550,7 +1550,7 @@ class BotHandler(BaseHTTPRequestHandler):
             payload = {"phase": ""}
         if not isinstance(payload, dict):
             payload = {"phase": ""}
-        self._json(200, {key: payload.get(key) for key in ("phase", "elapsed", "model", "images", "read", "files")})
+        self._json(200, {key: payload.get(key) for key in ("phase", "elapsed", "model", "images", "read", "files", "native_vision")})
 
     def _chat_cancel_flags(self) -> dict[str, bool]:
         flags = getattr(self, "_chat_cancelled", None)
@@ -1667,6 +1667,7 @@ class BotHandler(BaseHTTPRequestHandler):
             "images": int(fields.get("images") or 0),
             "read": int(fields.get("read") or 0),
             "files": int(fields.get("files") or 0),
+            "native_vision": bool(fields.get("native_vision")),
         }
         temporary = path.with_suffix(".json.tmp")
         temporary.write_text(json.dumps(payload), encoding="utf-8")
@@ -1686,7 +1687,8 @@ class BotHandler(BaseHTTPRequestHandler):
         from hermes_swarm.attachments import IMAGE_MODEL, AttachmentError, describe_image, model_sees_images, prepare_context
         from hermes_swarm.bot_host import profile_owner
 
-        sees = bool(files) and model_sees_images(provider, model) and provider not in {"", "deepseek"}
+        has_files = bool(files or prepared)
+        sees = has_files and model_sees_images(provider, model) and provider not in {"", "deepseek"}
         home = getattr(self, "hermes_home", None)
 
         def describe(name: str, data: bytes, vision_model: str = IMAGE_MODEL) -> str:
@@ -2040,9 +2042,12 @@ class BotHandler(BaseHTTPRequestHandler):
                 self._last_chat_run_id = ""
 
     def _phase_timer(self, token: str, model: str, stop: threading.Event, images: int, files: int) -> None:
-        for phase in ("analyzing", "evaluating", "typing"):
-            if stop.wait(3):
-                return
+        phase = "thinking"
+        tick = 0
+        while not stop.wait(1):
+            tick += 1
+            if tick % 3 == 0:
+                phase = {"thinking": "analyzing", "analyzing": "typing", "typing": "thinking"}.get(phase, "typing")
             self._write_progress(token, phase, model=model, images=images, files=files)
 
     def _start_study_from_files(self, prepared: list) -> None:

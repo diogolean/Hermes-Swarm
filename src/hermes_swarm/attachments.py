@@ -237,10 +237,10 @@ def prepare_context(
     prepared: list[tuple[str, bytes, str, str]] | None = None,
     on_progress=None,
 ) -> tuple[str, list[tuple[str, str, bytes]], dict]:
-    """Text the model reads, optional vision-model image bytes, and the Gemini ledger.
+    """Text the model reads, optional native image bytes, and the Gemini ledger.
 
-    Gemini runs for every image, video, and long PDF. Raw image bytes are
-    returned only when the selected final model accepts image input.
+    When ``sees`` is true, image bytes go to the chat model and Gemini is skipped
+    for still images. Video and PDF still use Gemini when the chat model cannot read them.
     """
     if prepared is None:
         expanded = _expand(files)
@@ -281,8 +281,17 @@ def prepare_context(
             notes.append(_located(name, where, "áudio gravado. A visão não transcreve áudio."))
         else:
             notes.append(_located(name, where, "arquivo gravado. Este tipo não é lido pelo Gemini."))
-    if image_jobs and on_progress:
-        on_progress({"phase": "reading", "images": len(image_jobs), "read": 0, "files": len(stored), "model": IMAGE_MODEL})
+    if (image_jobs or (sees and images)) and on_progress:
+        on_progress(
+            {
+                "phase": "reading",
+                "images": len(image_jobs) if image_jobs else len(images),
+                "read": 0,
+                "files": len(stored),
+                "model": IMAGE_MODEL if image_jobs else "",
+                "native_vision": sees and bool(images),
+            }
+        )
     if image_jobs:
         workers = min(4, len(image_jobs))
         with ThreadPoolExecutor(max_workers=workers) as pool:

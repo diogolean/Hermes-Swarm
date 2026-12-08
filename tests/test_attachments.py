@@ -22,6 +22,25 @@ from hermes_swarm.bot_agents import Agent
 from hermes_swarm.bot_ui import AgentDirectory, consume_topic_attachments, make_server
 
 
+def test_staged_prepared_attachments_use_native_vision_when_model_supports_it():
+    """Panel chat sends staged ids with an empty ``files`` list; ``sees`` must still be true."""
+    prepared = [("screen.png", b"\x89PNG", "/host/screen.png", "/opt/data/screen.png")]
+    files: list[tuple[str, bytes]] = []
+    provider = "openrouter"
+    model = "openai/gpt-6.2-sol"
+    has_files = bool(files or prepared)
+    sees = has_files and model_sees_images(provider, model)
+    assert sees
+
+    def describe(*_args, **_kwargs):
+        raise AssertionError("Gemini describe must not run when the chat model sees images")
+
+    text, images, vision = prepare_context("analyze", files, sees=sees, describe=describe, prepared=prepared)
+    assert len(images) == 1
+    assert vision["read"] == 0
+    assert "attached for the chat model" in text
+
+
 def test_model_vision_follows_the_provider():
     assert model_sees_images("gemini", "gemini-3.5-flash-lite")
     assert model_sees_images("openai", "gpt-4o")

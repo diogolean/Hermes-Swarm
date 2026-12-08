@@ -818,6 +818,9 @@ function phaseLabel(data) {
   const extra = tail ? ` · ${tail}` : "";
   if (data.phase === "reading") {
     const count = images || files || 1;
+    if (data.native_vision) {
+      return `Sending ${count} ${count === 1 ? "image" : "images"} to the chat model…${extra}`;
+    }
     return `Reading ${count} ${count === 1 ? "image" : "images"} with Gemini…${extra}`;
   }
   if (data.phase === "evaluating") {
@@ -893,7 +896,8 @@ async function sendComposerMessage(text, files) {
   setStatus(attachments.length ? `Uploading ${attachments.length} ${attachments.length === 1 ? "file" : "files"}…` : "Thinking…");
   const progress = (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}`).replace(/-/g, "").slice(0, 32);
   const abort = new AbortController();
-  activeChat = { progress, abort };
+  const startedAt = Date.now();
+  activeChat = { progress, abort, startedAt };
   const stop = { done: false };
   const watch = (async () => {
     while (!stop.done) {
@@ -901,7 +905,15 @@ async function sendComposerMessage(text, files) {
       if (stop.done) return;
       try {
         const data = await api(`/api/chat/progress?id=${encodeURIComponent(progress)}`);
-        if (data.phase) setStatus(phaseLabel(data));
+        if (data.phase) {
+          const elapsed = Number(data.elapsed);
+          setStatus(
+            phaseLabel({
+              ...data,
+              elapsed: elapsed > 0 ? elapsed : Math.round((Date.now() - startedAt) / 100) / 10,
+            }),
+          );
+        }
       } catch (error) {
         return;
       }
@@ -913,7 +925,7 @@ async function sendComposerMessage(text, files) {
       const uploaded = await uploadPending(attachments, (ratio) => drawPending(ratio), progress);
       staged = uploaded.id;
       const images = Number(uploaded.images) || 0;
-      setStatus(images ? `Reading ${images} ${images === 1 ? "image" : "images"} with Gemini…` : "Reading files…");
+      setStatus(images ? `Preparing ${images} ${images === 1 ? "image" : "images"}…` : "Reading files…");
     }
     const data = await api("/api/chat", {
       method: "POST",
