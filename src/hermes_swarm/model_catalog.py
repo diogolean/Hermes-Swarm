@@ -340,7 +340,7 @@ def _model_supports_vision(provider: str, model_id: str, item: dict) -> bool:
             return False
         return "gemini" in lowered
     if provider == "openai":
-        return any(token in lowered for token in ("gpt-4", "gpt-4o", "o1", "o3", "o4", "chatgpt"))
+        return any(token in lowered for token in ("gpt-4", "gpt-4o", "gpt-4.1", "o1", "o3", "o4", "chatgpt"))
     return False
 
 

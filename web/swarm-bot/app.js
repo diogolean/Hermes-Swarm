@@ -927,11 +927,13 @@ function chatModelOptions() {
 
 function fillAgentModelSelects(principalSelect, qaSelect, saved) {
   const rows = chatModelOptions();
+  const vision = rows.filter((item) => item.vision);
+  const qaRows = vision.length ? vision : rows;
   const principal = (saved && saved.principal) || state.model || state.agentModels.principal || "deepseek-flash";
   const qa = (saved && saved.qa) || state.agentModels.qa || "deepseek-flash";
-  const options = (selected) => rows.map((item) => `<option value="${escapeHtml(item.id)}" ${item.id === selected ? "selected" : ""}>${escapeHtml(item.label || item.id)}</option>`).join("");
-  if (principalSelect) principalSelect.innerHTML = options(principal) || `<option value="${escapeHtml(principal)}">${escapeHtml(labelOf(principal))}</option>`;
-  if (qaSelect) qaSelect.innerHTML = options(qa) || `<option value="${escapeHtml(qa)}">${escapeHtml(labelOf(qa))}</option>`;
+  const options = (pool, selected) => pool.map((item) => `<option value="${escapeHtml(item.id)}" ${item.id === selected ? "selected" : ""}>${escapeHtml(item.label || item.id)}</option>`).join("");
+  if (principalSelect) principalSelect.innerHTML = options(rows, principal) || `<option value="${escapeHtml(principal)}">${escapeHtml(labelOf(principal))}</option>`;
+  if (qaSelect) qaSelect.innerHTML = options(qaRows, qa) || `<option value="${escapeHtml(qa)}">${escapeHtml(labelOf(qa))}</option>`;
 }
 
 function renderConfig(data) {

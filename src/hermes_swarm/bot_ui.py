@@ -2037,6 +2037,7 @@ class BotHandler(BaseHTTPRequestHandler):
             payload["model_providers"] = [
                 {"id": item["id"], "label": item["label"], "status": item["status"], "kind": item["kind"]}
                 for item in listed["providers"]
+                if item.get("kind") != "media" or item.get("connected")
             ]
         for item in payload["connections"]:
             if google_ready and item.get("provider") == "google":
