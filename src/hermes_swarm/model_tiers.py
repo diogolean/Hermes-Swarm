@@ -135,62 +135,108 @@ def _resolve_openrouter_pair(chat_models: list[dict[str, Any]], prefix: str, eco
     return economy, advanced
 
 
+_SOURCE_TAG = {
+    "openrouter": "OR",
+    "openai": "OA",
+    "deepinfra": "DI",
+    "together": "TG",
+    "gemini": "",
+    "deepseek": "",
+}
+
+
+def compact_price(row: dict[str, Any] | None) -> str:
+    """Few numeric characters: input/output per 1M, no currency words."""
+    pricing = (row or {}).get("pricing") if isinstance((row or {}).get("pricing"), dict) else {}
+    try:
+        left = float(pricing.get("price_in"))
+        right = float(pricing.get("price_out"))
+    except (TypeError, ValueError):
+        return ""
+    if left <= 0 and right <= 0:
+        return ""
+
+    def fmt(value: float) -> str:
+        if value >= 10:
+            return f"{value:.0f}"
+        if value >= 1:
+            return f"{value:.1f}".rstrip("0").rstrip(".")
+        return f"{value:.2f}".rstrip("0").rstrip(".")
+
+    return f"{fmt(left)}/{fmt(right)}"
+
+
+def _family_hits(rows: list[dict[str, Any]], needle: str, banned: tuple[str, ...]) -> list[dict[str, Any]]:
+    hits: list[dict[str, Any]] = []
+    for row in rows:
+        mid = str(row.get("id") or "").lower()
+        if ":batch" in mid or "gpt" not in mid or needle not in mid:
+            continue
+        if any(token in mid for token in banned):
+            continue
+        hits.append(row)
+    return hits
+
+
 def panel_curated(chat_models: list[dict[str, Any]], connected: set[str], tier_map: dict[str, list[str]]) -> dict[str, Any]:
+    """Short confrontation list only: efficient model on the left, strongest on the right."""
     by_id = {str(item.get("id") or ""): item for item in chat_models if item.get("id")}
-    curated: list[dict[str, str]] = []
+    curated: list[dict[str, Any]] = []
     tiers: list[dict[str, Any]] = []
     seen: set[str] = set()
 
-    def add_tier(provider: str, economy: str, advanced: str) -> None:
-        nonlocal curated, tiers, seen
-        chips: dict[str, str] = {}
-        for slot, model_id in (("economy", economy), ("advanced", advanced)):
-            if not model_id or model_id in seen:
+    def add_pair(title: str, economy: dict[str, Any] | None, advanced: dict[str, Any] | None, economy_name: str, advanced_name: str) -> None:
+        if not economy or not advanced:
+            return
+        econ_id = str(economy.get("id") or "")
+        adv_id = str(advanced.get("id") or "")
+        if not econ_id or not adv_id or econ_id == adv_id:
+            return
+        for row, name in ((economy, economy_name), (advanced, advanced_name)):
+            model_id = str(row.get("id") or "")
+            if model_id in seen:
                 continue
-            row = by_id.get(model_id)
-            if row is None and not valid_model_id(model_id):
-                continue
-            label = str((row or {}).get("label") or label_for(model_id))
-            entry = {"id": model_id, "label": label, "provider": str((row or {}).get("provider") or provider), "kind": "chat"}
-            if row and row.get("price_label"):
-                entry["price_label"] = str(row["price_label"])
-            if row and row.get("vision") is not None:
-                entry["vision"] = bool(row.get("vision"))
+            entry = {
+                "id": model_id,
+                "label": name,
+                "provider": str(row.get("provider") or ""),
+                "kind": "chat",
+                "price_label": str(row.get("price_label") or ""),
+                "price_short": compact_price(row),
+            }
             curated.append(entry)
-            chips[slot] = model_id
             seen.add(model_id)
-        if chips:
-            economy_id = chips.get("economy", "")
-            advanced_id = chips.get("advanced", "")
-            tiers.append(
-                {
-                    "provider": provider,
-                    "economy": economy_id,
-                    "advanced": advanced_id,
-                    "economy_label": str((by_id.get(economy_id) or {}).get("label") or label_for(economy_id)),
-                    "advanced_label": str((by_id.get(advanced_id) or {}).get("label") or label_for(advanced_id)),
-                    "economy_price": str((by_id.get(economy_id) or {}).get("price_label") or ""),
-                    "advanced_price": str((by_id.get(advanced_id) or {}).get("price_label") or ""),
-                }
-            )
+        econ_tag = _SOURCE_TAG.get(str(economy.get("provider") or ""), "")
+        adv_tag = _SOURCE_TAG.get(str(advanced.get("provider") or ""), "")
+        tiers.append(
+            {
+                "provider": title,
+                "economy": econ_id,
+                "advanced": adv_id,
+                "economy_provider": str(economy.get("provider") or ""),
+                "advanced_provider": str(advanced.get("provider") or ""),
+                "economy_label": economy_name,
+                "advanced_label": advanced_name,
+                "economy_price": compact_price(economy) + (f" {econ_tag}" if econ_tag else ""),
+                "advanced_price": compact_price(advanced) + (f" {adv_tag}" if adv_tag else ""),
+            }
+        )
 
-    for provider in ("deepseek", "gemini", "deepinfra", "together"):
-        if provider not in connected:
-            continue
-        pair = tier_map.get(provider) or DEFAULT_TIERS.get(provider) or []
-        economy, advanced = _resolve_tier_pair(provider, chat_models, list(pair))
-        add_tier(provider, economy, advanced)
-
-    if "openrouter" in connected:
-        o_e, o_a = _resolve_openrouter_pair(chat_models, "openai/", _OPENAI_ECONOMY_HINTS, _OPENAI_ADVANCED_HINTS)
-        add_tier("openai · OpenRouter", o_e, o_a)
-        a_e, a_a = _resolve_openrouter_pair(chat_models, "anthropic/", _ANTHROPIC_ECONOMY_HINTS, _ANTHROPIC_ADVANCED_HINTS)
-        add_tier("anthropic · OpenRouter", a_e, a_a)
-
-    has_native_openai = any(str(item.get("provider") or "") == "openai" for item in chat_models)
-    if "openai" in connected and has_native_openai:
-        pair = tier_map.get("openai") or []
-        economy, advanced = _resolve_tier_pair("openai", chat_models, list(pair))
-        add_tier("openai", economy, advanced)
+    if "deepseek" in connected:
+        pair = tier_map.get("deepseek") or DEFAULT_TIERS["deepseek"]
+        econ = by_id.get(pair[0]) if pair else None
+        adv = by_id.get(pair[1]) if len(pair) > 1 else None
+        add_pair("DeepSeek", econ, adv, "DeepSeek Flash", "DeepSeek Pro")
+    if "gemini" in connected:
+        pair = tier_map.get("gemini") or DEFAULT_TIERS["gemini"]
+        econ = by_id.get(pair[0]) if pair else None
+        adv = by_id.get(pair[1]) if len(pair) > 1 else None
+        add_pair("Gemini", econ, adv, "Gemini Flash", "Gemini Hydrogen")
+    if "openai" in connected or "openrouter" in connected:
+        luna_hits = _family_hits(chat_models, "luna", ("-pro", "pro"))
+        sol_hits = _family_hits(chat_models, "sol", ("nano",))
+        luna = min(luna_hits, key=_price_in) if luna_hits else None
+        sol = max(sol_hits, key=_price_in) if sol_hits else None
+        add_pair("GPT", luna, sol, "GPT Luna", "GPT Sol")
 
     return {"curated": curated, "tiers": tiers}

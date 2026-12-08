@@ -353,7 +353,17 @@ function shortLabelOf(model) {
 
 function priceSnippet(priceLabel) {
   if (!priceLabel) return "";
-  return String(priceLabel).split("·")[0].trim();
+  const raw = String(priceLabel).split("·")[0].replace(/^est\.\s*/i, "").trim();
+  const match = raw.match(/([\d.]+)\s*\/\s*\$?([\d.]+)/);
+  if (!match) return raw.length <= 12 ? raw : "";
+  const fmt = (value) => {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return value;
+    if (number >= 10) return String(Math.round(number));
+    if (number >= 1) return String(Math.round(number * 10) / 10);
+    return String(Math.round(number * 100) / 100);
+  };
+  return `${fmt(match[1])}/${fmt(match[2])}`;
 }
 
 function splitModelRow(item) {
@@ -405,10 +415,18 @@ function isMediaModel(item) {
   return /flux|sdxl|image|video|ltx|seedream|imagen|dall-e|tts|whisper|embed/.test(blob);
 }
 
+const PROVIDER_RANK = { openai: 0, gemini: 1, deepseek: 2, deepinfra: 3, openrouter: 4, together: 5 };
+
 function tierCatalogPool() {
   const all = state.catalog.models || [];
-  if (state.tierModalKind === "media") return all.filter((item) => isMediaModel(item));
-  return all.filter((item) => (item.kind === "chat" || !item.kind) && !isMediaModel(item));
+  const filtered = state.tierModalKind === "media"
+    ? all.filter((item) => isMediaModel(item))
+    : all.filter((item) => (item.kind === "chat" || !item.kind) && !isMediaModel(item));
+  return filtered.slice().sort((left, right) => {
+    const rank = (PROVIDER_RANK[left.provider] ?? 9) - (PROVIDER_RANK[right.provider] ?? 9);
+    if (rank) return rank;
+    return String(left.label || left.id).localeCompare(String(right.label || right.id));
+  });
 }
 
 function pickModelFromTier(id, provider) {
@@ -456,19 +474,19 @@ function drawTierPairs() {
     row.appendChild(head);
     const cols = document.createElement("div");
     cols.className = "tier-pair-cols";
-    const addCol = (id, side, price, title) => {
+    const addCol = (id, side, price, title, provider) => {
       if (!id) return;
       const col = document.createElement("button");
       col.type = "button";
       col.className = `tier-pair-cell tier-pair-${side}`;
-      const priceText = priceSnippet(price || "");
-      col.innerHTML = `<span class="tier-pair-name">${escapeHtml(shortLabelOf(id))}</span><span class="tier-pair-price">${escapeHtml(priceText)}</span>`;
-      col.title = title || labelOf(id);
-      col.addEventListener("click", () => pickModelFromTier(id, tier.provider));
+      const priceText = price && price.length <= 14 ? price : priceSnippet(price || "");
+      col.innerHTML = `<span class="tier-pair-name">${escapeHtml(title || shortLabelOf(id))}</span><span class="tier-pair-price">${escapeHtml(priceText)}</span>`;
+      col.title = `${title || labelOf(id)} (${id})`;
+      col.addEventListener("click", () => pickModelFromTier(id, provider));
       cols.appendChild(col);
     };
-    addCol(tier.economy, "economy", tier.economy_price, tier.economy_label);
-    addCol(tier.advanced, "advanced", tier.advanced_price, tier.advanced_label);
+    addCol(tier.economy, "economy", tier.economy_price, tier.economy_label, tier.economy_provider);
+    addCol(tier.advanced, "advanced", tier.advanced_price, tier.advanced_label, tier.advanced_provider);
     row.appendChild(cols);
     if (cols.childNodes.length) box.appendChild(row);
   }
@@ -482,7 +500,7 @@ function drawTierResults(query) {
   const rows = pool.filter((item) => {
     if (!needle) return true;
     return `${item.label} ${item.id} ${item.provider || ""}`.toLowerCase().includes(needle);
-  }).slice(0, 120);
+  });
   list.innerHTML = "";
   for (const item of rows) {
     const entry = document.createElement("li");
