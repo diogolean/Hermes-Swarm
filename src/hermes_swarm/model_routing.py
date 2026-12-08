@@ -9,7 +9,7 @@ from typing import Any
 from hermes_swarm.model_catalog import PROVIDERS, provider_for, read_provider_key
 from hermes_swarm.pricing import quote_listing
 
-_NATIVE_FIRST = ("deepseek", "gemini", "openai", "together", "deepinfra")
+_NATIVE_FIRST = ("deepseek", "gemini", "openai", "together", "deepinfra", "openrouter")
 
 
 def load_routing_table(home: Path) -> dict[str, Any]:
@@ -48,7 +48,17 @@ def provider_chain(home: Path, model: str, owners: dict[str, str] | None = None)
     fallbacks = [str(item) for item in (row.get("fallbacks") or [])] if isinstance(row, dict) else []
     native = provider_for(model, owners)
     order: list[str] = []
-    for candidate in [primary, native, *fallbacks, *_NATIVE_FIRST]:
+    prefer_openrouter = (
+        read_provider_key(home, "openrouter")
+        and (
+            str(model or "").startswith(("openai/", "anthropic/"))
+            or (native == "openai" and not read_provider_key(home, "openai"))
+        )
+    )
+    extra: list[str] = []
+    if prefer_openrouter:
+        extra.append("openrouter")
+    for candidate in [primary, native, *extra, *fallbacks, *_NATIVE_FIRST]:
         if not candidate or candidate not in PROVIDERS:
             continue
         if candidate in order:
@@ -84,8 +94,12 @@ def dedupe_catalog_models(models: list[dict[str, Any]], owners: dict[str, str]) 
     out = list(buckets.values())
     for row in out:
         provider = str(row.get("provider") or "")
-        row["pricing"] = quote_listing(str(row.get("id") or ""), provider)
-        row["price_label"] = _price_label(row["pricing"])
+        existing = row.get("pricing") if isinstance(row.get("pricing"), dict) else None
+        if existing and not existing.get("estimated", True) and provider in {"openrouter", "deepinfra"}:
+            row["price_label"] = _price_label(existing)
+        else:
+            row["pricing"] = quote_listing(str(row.get("id") or ""), provider)
+            row["price_label"] = _price_label(row["pricing"])
     out.sort(key=lambda item: str(item.get("label") or item.get("id") or "").lower())
     return out
 

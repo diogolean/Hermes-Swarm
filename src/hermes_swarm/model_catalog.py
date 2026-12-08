@@ -84,6 +84,15 @@ PROVIDERS = {
         "chat_url": "https://api.together.xyz/v1/chat/completions",
         "auth": "bearer",
     },
+    "openrouter": {
+        "label": "OpenRouter",
+        "kind": "chat",
+        "file": "openrouter-api-key",
+        "env": "OPENROUTER_API_KEY",
+        "models_url": "https://openrouter.ai/api/v1/models",
+        "chat_url": "https://openrouter.ai/api/v1/chat/completions",
+        "auth": "bearer",
+    },
     "fal": {
         "label": "fal.ai",
         "kind": "media",
@@ -137,6 +146,10 @@ def provider_for(model: str, owners: dict[str, str] | None = None) -> str:
         inferred = "deepseek"
     elif lowered.startswith("fal-ai/") or lowered.startswith("fal/"):
         inferred = "fal"
+    elif lowered.startswith("anthropic/"):
+        inferred = "openrouter"
+    elif lowered.startswith("openai/"):
+        inferred = "openrouter"
     elif lowered.startswith(("gpt-", "o1", "o3", "o4", "chatgpt")) or any(token in lowered for token in ("luna", "sol", "terra")):
         inferred = "openai"
     owned = str(owners.get(model) or "") if owners else ""
@@ -159,6 +172,10 @@ def save_provider_key(home: Path, provider: str, value: str) -> None:
     cleaned = value.strip()
     if len(cleaned) < 8 or any(character.isspace() for character in cleaned):
         raise CatalogError("provider key is missing")
+    if provider == "openai" and cleaned.startswith("sk-or-"):
+        raise CatalogError("OpenRouter keys belong under OpenRouter, not OpenAI")
+    if provider == "openrouter" and not cleaned.startswith("sk-or-") and not cleaned.startswith("sk-"):
+        raise CatalogError("provider key is missing")
     path = key_path(home, provider)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(cleaned + "\n", encoding="utf-8")
@@ -175,7 +192,10 @@ def read_provider_key(home: Path, provider: str) -> str:
         return ""
     path = key_path(home, provider)
     if path.is_file():
-        return path.read_text(encoding="utf-8").strip()
+        value = path.read_text(encoding="utf-8").strip()
+        if provider == "openai" and value.startswith("sk-or-"):
+            return ""
+        return value
     current = os.environ.get(str(spec["env"]), "").strip()
     if current:
         return current
@@ -341,6 +361,13 @@ def _model_supports_vision(provider: str, model_id: str, item: dict) -> bool:
         return "gemini" in lowered
     if provider == "openai":
         return any(token in lowered for token in ("gpt-", "luna", "sol", "terra", "o1", "o3", "o4", "chatgpt"))
+    if provider == "openrouter":
+        arch = item.get("architecture") if isinstance(item, dict) else {}
+        modalities = item.get("modalities") or (arch.get("input_modalities") if isinstance(arch, dict) else None)
+        if isinstance(modalities, list):
+            return "image" in modalities or "file" in modalities
+        modality = str(item.get("modality") or arch.get("modality") or "")
+        return "image" in modality
     return False
 
 
@@ -371,7 +398,110 @@ def _is_chat_model_row(provider: str, item: dict | str) -> bool:
         return "deepseek" in lowered
     if provider in {"deepinfra", "together"}:
         return not any(token in lowered for token in ("embed", "whisper", "tts", "image"))
+    if provider == "openrouter":
+        if any(token in lowered for token in ("embed", "moderation", "whisper", "tts", "dalle")):
+            return False
+        if ":batch" in lowered:
+            return False
+        return "/" in model_id
     return True
+
+
+def _deepinfra_pricing_quote(item: dict) -> dict[str, object] | None:
+    meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+    raw = meta.get("pricing") if isinstance(meta.get("pricing"), dict) else {}
+    inp = raw.get("input_tokens") or raw.get("prompt_tokens")
+    outp = raw.get("output_tokens") or raw.get("completion_tokens")
+    try:
+        prompt = float(inp) if inp is not None else 0.0
+        completion = float(outp) if outp is not None else 0.0
+    except (TypeError, ValueError):
+        return None
+    if prompt <= 0 and completion <= 0:
+        return None
+    return {
+        "price_in": prompt,
+        "price_out": completion,
+        "unit": "per_1m_tokens",
+        "estimated": False,
+        "via": "via DeepInfra",
+    }
+
+
+def _deepinfra_price_label(quote: dict[str, object]) -> str:
+    left = quote.get("price_in", 0)
+    right = quote.get("price_out", 0)
+    return f"${left:g}/${right:g} per 1M · via DeepInfra"
+
+
+def _openrouter_pricing_quote(item: dict) -> dict[str, object]:
+    raw = item.get("pricing") if isinstance(item.get("pricing"), dict) else {}
+    try:
+        prompt = float(raw.get("prompt") or 0)
+        completion = float(raw.get("completion") or 0)
+    except (TypeError, ValueError):
+        prompt = completion = 0.0
+    return {
+        "price_in": prompt * 1_000_000,
+        "price_out": completion * 1_000_000,
+        "unit": "per_1m_tokens",
+        "estimated": False,
+        "via": "via OpenRouter",
+    }
+
+
+def _openrouter_chat_models(payload: dict) -> list[dict[str, str | bool]]:
+    rows = payload.get("data") or []
+    found: list[dict[str, str | bool]] = []
+    seen: set[str] = set()
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        if not _is_chat_model_row("openrouter", item):
+            continue
+        model_id = str(item.get("id") or "")
+        if not valid_model_id(model_id) or model_id in seen:
+            continue
+        seen.add(model_id)
+        name = str(item.get("name") or model_id.split("/")[-1])
+        label = f"OpenRouter {name}"
+        vision = _model_supports_vision("openrouter", model_id, item)
+        if vision:
+            label = f"{label} · vision"
+        quote = _openrouter_pricing_quote(item)
+        row: dict[str, str | bool | dict] = {
+            "id": model_id,
+            "label": label,
+            "provider": "openrouter",
+            "kind": "chat",
+            "vision": vision,
+            "pricing": quote,
+            "price_label": _openrouter_price_label(quote),
+        }
+        found.append(row)
+        if len(found) >= 400:
+            break
+    return found
+
+
+def _openrouter_price_label(quote: dict[str, object]) -> str:
+    left = quote.get("price_in", 0)
+    right = quote.get("price_out", 0)
+    return f"${left:g}/${right:g} per 1M · via OpenRouter"
+
+
+def read_cached_model_quote(home: Path, model_id: str) -> dict[str, object] | None:
+    cache = _load_model_list_cache(home)
+    providers = cache.get("providers") if isinstance(cache.get("providers"), dict) else {}
+    for provider_id in ("openrouter", "deepinfra"):
+        bucket = providers.get(provider_id) if isinstance(providers.get(provider_id), dict) else {}
+        models = bucket.get("models") if isinstance(bucket.get("models"), list) else []
+        for row in models:
+            if isinstance(row, dict) and str(row.get("id") or "") == model_id:
+                quote = row.get("pricing")
+                if isinstance(quote, dict) and not quote.get("estimated", True):
+                    return quote
+    return None
 
 
 def _chat_models_from_payload(provider: str, payload: dict) -> list[dict[str, str | bool]]:
@@ -404,15 +534,19 @@ def _chat_models_from_payload(provider: str, payload: dict) -> list[dict[str, st
         label = _public_label(provider, model_id, api_label)
         if vision and "vision" not in label.lower():
             label = f"{label} · vision"
-        found.append(
-            {
-                "id": model_id,
-                "label": label,
-                "provider": provider,
-                "kind": "chat",
-                "vision": vision,
-            }
-        )
+        row: dict[str, str | bool | dict] = {
+            "id": model_id,
+            "label": label,
+            "provider": provider,
+            "kind": "chat",
+            "vision": vision,
+        }
+        if provider == "deepinfra" and isinstance(raw_item, dict):
+            quote = _deepinfra_pricing_quote(raw_item)
+            if quote:
+                row["pricing"] = quote
+                row["price_label"] = _deepinfra_price_label(quote)
+        found.append(row)
         if len(found) >= 240:
             break
     return found
@@ -468,8 +602,11 @@ def provider_chat_models(
     rows: list[dict[str, str | bool]] = []
     try:
         payload = fetch_provider_models_payload(provider, key, opener=opener)
-        rows = _chat_models_from_payload(provider, payload)
-        rows = _merge_known_chat_models(provider, rows)
+        if provider == "openrouter":
+            rows = _openrouter_chat_models(payload)  # type: ignore[assignment]
+        else:
+            rows = _chat_models_from_payload(provider, payload)
+            rows = _merge_known_chat_models(provider, rows)
     except CatalogError as exc:
         error = redact(str(exc), extra=[key])
         rows = _known_chat_models(provider)
@@ -550,6 +687,9 @@ def catalog_view(home: Path, *, opener=None) -> dict:
     list_errors: dict[str, str] = {}
     for provider, spec in PROVIDERS.items():
         key = read_provider_key(home, provider)
+        invalid_openai = provider == "openai" and key and key.strip().startswith("sk-or-")
+        if invalid_openai:
+            key = ""
         entry = {
             "id": provider,
             "label": spec["label"],
@@ -558,12 +698,17 @@ def catalog_view(home: Path, *, opener=None) -> dict:
             "status": "connected" if key else "not connected",
             "models": [],
         }
+        if provider == "together" and not key:
+            entry["status"] = "not connected"
         if key and opener is not None:
             if spec["kind"] == "chat":
                 provider_rows, error = provider_chat_models(home, provider, key, opener=opener)
                 entry["models"] = [dict(row) for row in provider_rows]  # type: ignore[arg-type]
                 if error:
-                    entry["status"] = f"connected (listing: {error[:80]})"
+                    if provider == "together" and "403" in error:
+                        entry["status"] = "Together rejected the key (403): check credits/verification"
+                    else:
+                        entry["status"] = f"connected (listing: {error[:80]})"
                     entry["list_error"] = error[:160]
                     list_errors[provider] = error[:160]
             else:
@@ -645,10 +790,14 @@ def complete_direct(
                     encoded = base64.b64encode(data).decode("ascii")
                     content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}})
             payload_messages.append({"role": item.get("role") or "user", "content": content})
+        headers = {**_headers("bearer", key), "Content-Type": "application/json"}
+        if provider == "openrouter":
+            headers["HTTP-Referer"] = "https://hermes-swarm.local"
+            headers["X-Title"] = "Hermes Swarm Bot"
         request = Request(
             str(spec["chat_url"]),
             data=json.dumps({"model": model, "messages": payload_messages}).encode(),
-            headers={**_headers("bearer", key), "Content-Type": "application/json"},
+            headers=headers,
             method="POST",
         )
     timeout = 90
@@ -668,6 +817,17 @@ def complete_direct(
         payload = json.loads(raw.decode("utf-8"))
     except json.JSONDecodeError as exc:
         raise CatalogError("provider reply was not JSON") from exc
+    if isinstance(payload, dict) and payload.get("error"):
+        err = payload.get("error")
+        code = ""
+        message = ""
+        if isinstance(err, dict):
+            code = str(err.get("code") or "")
+            message = str(err.get("message") or "")
+        text = f"{code} {message}".strip() or str(err)
+        if "402" in text or code == "402":
+            raise CatalogError("OpenRouter: insufficient credits (402)")
+        raise CatalogError(redact(text[:200], extra=[key]))
     if provider == "gemini":
         candidates = payload.get("candidates") if isinstance(payload, dict) else None
         if not isinstance(candidates, list) or not candidates:

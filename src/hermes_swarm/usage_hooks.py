@@ -44,6 +44,7 @@ def log_inference(
             completion_tokens=completion_tokens,
             images=images,
             video_seconds=video_seconds,
+            home=home,
         )
         if estimated is None:
             estimated = est

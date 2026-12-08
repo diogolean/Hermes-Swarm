@@ -18,6 +18,7 @@ _VIA = {
     "openai": "via OpenAI",
     "together": "via Together",
     "deepinfra": "via DeepInfra",
+    "openrouter": "via OpenRouter",
     "fal": "via fal.ai",
 }
 
@@ -93,6 +94,7 @@ def cost_usd(
     completion_tokens: int = 0,
     images: int = 0,
     video_seconds: float = 0.0,
+    home: Path | None = None,
 ) -> tuple[str | None, bool, str]:
     """Return (usd string, estimated flag, basis)."""
     if provider == "deepseek" or model.startswith("deepseek"):
@@ -107,6 +109,16 @@ def cost_usd(
         )
         if usd:
             return usd, False, basis
+    if provider in {"openrouter", "deepinfra"} and home is not None:
+        from hermes_swarm.model_catalog import read_cached_model_quote
+
+        cached = read_cached_model_quote(home, model)
+        if cached and (prompt_tokens or completion_tokens):
+            inp = Decimal(str(cached.get("price_in") or 0))
+            outp = Decimal(str(cached.get("price_out") or 0))
+            total = (Decimal(prompt_tokens) * inp + Decimal(completion_tokens) * outp) / Decimal(1_000_000)
+            quantized = total.quantize(Decimal("0.0000001"), rounding=ROUND_HALF_UP)
+            return str(quantized), False, "openrouter models cache pricing"
     table = _table()
     per = (table.get("per_million_tokens") or {}).get(model) or {}
     if not per:

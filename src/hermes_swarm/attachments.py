@@ -115,6 +115,10 @@ def model_sees_images(provider: str, model: str) -> bool:
         or any(token in name for token in ("luna", "sol", "terra"))
     ):
         return True
+    if provider == "openrouter" and (
+        name.startswith("openai/") or name.startswith("anthropic/") or "vision" in name or "-vl" in name
+    ):
+        return "nano" not in name or "vision" in name
     return False
 
 
