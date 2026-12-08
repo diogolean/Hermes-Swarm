@@ -9,7 +9,8 @@
   <meta name="apple-mobile-web-app-title" content="HERDZ">
   <title>HERDZ</title>
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="icon" href="/icon-192.png">
+  <link rel="icon" href="/icon-192.png" sizes="192x192">
+  <link rel="icon" href="/icon-512.png" sizes="512x512">
   <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="stylesheet" href="/app.css">
 </head>
@@ -19,18 +20,18 @@
   </div>
   <div id="login" class="login">
     <div class="login-brand" id="login-brand">
-      <img class="login-brand-logo" src="/assets/herdz-logo.webp" width="150" height="150" alt="">
+      <img class="login-brand-logo" src="/assets/herdz-logo.webp" width="330" height="330" alt="">
       <p class="login-brand-name">HERDZ</p>
-      <div id="login-loading" class="login-loading" hidden aria-busy="true">
-        <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
-      </div>
-      <form id="login-form" class="login-card">
+      <form id="login-form" class="login-form">
         <h1>Sign in</h1>
         <label>Username <input name="username" autocomplete="username" value="diogo" required></label>
         <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
         <button type="submit">Enter</button>
         <p id="login-error" class="error"></p>
       </form>
+      <div id="login-loading" class="login-loading" hidden aria-busy="true">
+        <span class="dots dots--herdz" aria-hidden="true"><i></i><i></i><i></i></span>
+      </div>
     </div>
   </div>
   <div id="app" class="app" hidden>

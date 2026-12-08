@@ -16,6 +16,8 @@
   --teal-deep: #0e8f97;
   --gold-a: #e0b44c;
   --gold-b: #b8873a;
+  --herdz-gold: #e8b85c;
+  --herdz-gold-bright: #f2cc78;
   --danger: #e07a72;
   --shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
   --composer-fade: linear-gradient(180deg, rgba(8, 8, 8, 0) 0%, rgba(8, 8, 8, 0.72) 48%, #080808 100%);
@@ -59,42 +61,88 @@ button { cursor: pointer; }
 .login, .app { min-height: 100%; }
 .login { display: grid; place-items: center; padding: 32px 24px; background: #000; min-height: 100dvh; }
 .login-brand {
-  width: min(440px, 100%);
+  width: min(380px, 100%);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 14px;
+  gap: 10px;
   text-align: center;
 }
-.login-brand-logo { width: 150px; height: 150px; object-fit: contain; }
-.login-brand-name {
-  margin: 0;
-  font-size: 1.65rem;
-  font-weight: 700;
-  letter-spacing: 0.32em;
-  text-indent: 0.32em;
-  color: #d4b07a;
+.login-brand-logo {
+  width: min(330px, 78vw);
+  height: min(330px, 78vw);
+  object-fit: contain;
 }
-.login-loading { min-height: 28px; display: grid; place-items: center; }
-.login.is-busy .login-card { display: none; }
+.login-brand-name {
+  margin: 0 0 2px;
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: 0.34em;
+  text-indent: 0.34em;
+  color: var(--herdz-gold-bright);
+  text-shadow: 0 0 22px rgba(242, 204, 120, 0.22);
+}
+.login-loading { min-height: 36px; display: none; place-items: center; margin-top: 4px; }
+.login.is-busy .login-form { display: none; }
 .login.is-busy .login-loading { display: grid; }
-.login-card, .panel, .sidebar {
+.login-form {
+  width: min(210px, 78vw);
+  margin-top: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  display: grid;
+  gap: 7px;
+  justify-items: center;
+  text-align: center;
+}
+.login-form h1 {
+  margin: 0;
+  font-size: 0.62rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #6f6f6f;
+}
+.login-form label {
+  width: 100%;
+  font-size: 0.66rem;
+  gap: 3px;
+  color: #7a7a7a;
+}
+.login-form input {
+  font-size: 0.76rem;
+  padding: 7px 9px;
+  border-radius: 9px;
+  text-align: center;
+}
+.login-form button[type="submit"] {
+  width: 100%;
+  max-width: 168px;
+  margin-top: 2px;
+  padding: 8px 10px;
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+.login-form .error { font-size: 0.7rem; margin: 0; }
+.dots--herdz { gap: 8px; }
+.dots--herdz i {
+  width: 9px;
+  height: 9px;
+  animation: pulse-dot-herdz 1.05s ease-in-out infinite;
+}
+.dots--herdz i:nth-child(2) { animation-delay: 0.16s; }
+.dots--herdz i:nth-child(3) { animation-delay: 0.32s; }
+@keyframes pulse-dot-herdz {
+  0%, 70%, 100% { background: #9a7038; opacity: 0.45; transform: scale(0.85); }
+  35% { background: var(--herdz-gold-bright); opacity: 1; transform: scale(1.18); }
+}
+.panel, .sidebar {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 18px;
 }
-.login-card {
-  width: min(420px, 100%);
-  margin-top: 4px;
-  padding: 24px 26px 28px;
-  box-shadow: none;
-  display: grid;
-  gap: 12px;
-  background: #0a0a0a;
-  border-color: #1e1e1e;
-  text-align: left;
-}
-.login-card h1 { text-align: center; font-size: 1.05rem; color: var(--muted); font-weight: 600; }
 h1, h2 { margin: 0; font-weight: 600; }
 label { display: grid; gap: 6px; color: var(--muted); font-size: 0.92rem; }
 input, textarea {
@@ -146,8 +194,7 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 .mark { display: inline-flex; align-items: center; gap: 8px; }
 .login .mark-logo { width: 56px; height: 56px; object-fit: contain; background: transparent; }
 :root[data-theme="light"] .login { background: #f2f4f7; }
-:root[data-theme="light"] .login-card { background: #fff; border-color: var(--line); }
-:root[data-theme="light"] .login-brand-name { color: #8a6a3a; }
+:root[data-theme="light"] .login-brand-name { color: #a88338; }
 #agents {
   list-style: none; margin: 0; padding: 0 2px 8px; min-height: 0; flex: 1; overflow: auto;
   display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 0;
