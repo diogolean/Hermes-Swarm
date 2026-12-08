@@ -364,11 +364,11 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 .transcript {
   flex: 1; overflow-x: hidden; overflow-y: auto;
   padding: 18px clamp(12px, 3vw, 28px) 48px;
-  display: grid; gap: 20px; align-content: start; justify-items: stretch;
+  display: flex; flex-direction: column; gap: 20px; align-items: stretch;
   min-height: 0;
 }
 .transcript-loading { display: grid; place-items: center; min-height: 40vh; color: #9a9a9a; }
-.transcript-older { justify-self: center; font-size: 11px; color: #777; padding: 4px 0 2px; }
+.transcript-older { align-self: center; font-size: 11px; color: #777; padding: 4px 0 2px; }
 .boot-loading {
   position: fixed; inset: 0; z-index: 60; display: grid; place-items: center;
   background: #080808;
@@ -381,9 +381,10 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 }
 .empty-chat { margin: 8px 4px; color: #6f6f6f; font-size: 14px; }
 .bubble {
+  flex: 0 0 auto;
+  align-self: flex-start;
   max-width: min(88%, 50rem);
-  width: fit-content;
-  justify-self: start;
+  width: max-content;
   box-sizing: border-box;
   padding: 14px 16px 14px 18px;
   border-radius: 18px;
@@ -401,7 +402,11 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   border: 1px solid var(--herdz-turquoise-border);
   box-shadow: none;
 }
-.bubble.assistant .bubble-body,
+.bubble.assistant .bubble-body {
+  display: block;
+  max-width: 100%;
+  box-sizing: border-box;
+}
 .bubble.assistant pre {
   max-width: 100%;
   min-width: 0;
@@ -409,10 +414,9 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 }
 .vision-seal { margin: 10px 0 0; color: var(--muted); font-size: 0.75rem; letter-spacing: 0.01em; }
 .bubble.user {
-  width: fit-content;
+  align-self: flex-end;
+  width: max-content;
   max-width: min(80%, 36rem);
-  justify-self: end;
-  margin-inline-start: auto;
   padding: 12px 14px;
   background: var(--bubble-user-bg);
   border: 1px solid #333;
