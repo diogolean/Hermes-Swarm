@@ -283,7 +283,7 @@ def test_ui_login_model_toggle_and_loopback(tmp_path: Path):
     assert "DeepSeek V4 Flash" in page
     assert "Gerar BUILD.md" not in page
     assert "Attach file" in page
-    assert "provedores com chave" in page
+    assert "Only providers with a saved key" in page
     assert "Toolsets" in page
     assert "Memory" in page
     assert "Cron Jobs" in page
@@ -357,7 +357,9 @@ def test_connections_api_refuses_a_secret_value(tmp_path: Path):
     server.shutdown()
 
 
-def test_panel_chat_returns_the_model_reply(tmp_path: Path):
+def test_panel_chat_returns_the_model_reply(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setattr("hermes_swarm.model_catalog.read_provider_key", lambda _home, _provider: "")
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     class Gateway(BaseHTTPRequestHandler):
@@ -412,7 +414,7 @@ def test_panel_chat_returns_the_model_reply(tmp_path: Path):
     with urllib.request.urlopen(chat, timeout=5) as response:
         body = json.loads(response.read().decode())
     assert body["reply"].startswith("pong from the model")
-    assert "a API não devolveu o modelo no metadado" in body["reply"]
+    assert "did not return model metadata" in body["reply"]
     assert phrase not in json.dumps(body)
     server.shutdown()
     gateway.shutdown()
@@ -611,6 +613,8 @@ def test_staged_zip_is_unpacked_before_the_model_replies(tmp_path: Path, monkeyp
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     monkeypatch.setattr("hermes_swarm.cli._file_secret", lambda _name: "")
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setattr("hermes_swarm.model_catalog.read_provider_key", lambda _home, _provider: "")
     seen: dict[str, bytes] = {}
 
     class Gateway(BaseHTTPRequestHandler):

@@ -65,10 +65,12 @@
         </button>
         <p id="agent-desc" hidden></p>
         <div class="model-switch">
+          <div id="model-tiers" class="model-tiers" aria-label="Model shortcuts"></div>
           <button id="model-pill" class="model-pill" type="button" aria-haspopup="true" aria-expanded="false" title="/flash = DeepSeek V4 Flash, /v4 = DeepSeek V4 Pro, /model &lt;id&gt;">DeepSeek V4 Flash</button>
           <div id="model-menu" class="model-menu" hidden>
             <div id="favorites" class="favorites" role="group" aria-label="Favorite models"></div>
             <input id="model-query" class="model-query" type="search" placeholder="Search provider or model" autocomplete="off">
+            <button id="model-show-all" type="button" class="model-choice">Show all models</button>
             <button id="pin-favorite" type="button" class="model-choice">Pin</button>
             <ul id="model-results" class="model-results" hidden></ul>
           </div>
@@ -165,7 +167,7 @@
             <button type="submit">Save models</button>
           </form>
           <ul id="cfg-models"></ul>
-          <p class="hint">A lista mostra só provedores com chave. OpenAI aparece quando a chave for salva. Principal e QA não podem ser iguais. QA fica desligado por padrão.</p>
+          <p class="hint">Only providers with a saved key appear. OpenAI shows up after you save a key. Principal and QA must differ. QA is off by default.</p>
         </section>
         <section class="connection">
           <h3>Toolsets</h3>
@@ -190,6 +192,7 @@
         <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
         <span id="send-status-text"></span>
         <button id="send-retry" type="button" class="send-retry" hidden>Retry</button>
+        <button id="send-fix-now" type="button" class="send-fix" hidden>Fix Now</button>
       </div>
       <form id="composer" class="composer">
         <div class="input-shell">
@@ -229,7 +232,7 @@
       <h2 id="info-name"></h2>
       <div id="info-tabs" class="info-tabs" role="tablist">
         <button type="button" data-info="context">Context</button>
-        <button type="button" data-info="runlog">Run log</button>
+        <button type="button" data-info="runlog">Logs</button>
         <button type="button" data-info="memory">Memory</button>
         <button type="button" data-info="models">Models</button>
         <button type="button" data-info="cron">Cron Jobs</button>

@@ -63,7 +63,7 @@ def test_list_failure_keeps_known_gemini_models(tmp_path: Path, monkeypatch):
     assert "gemini-secret-value" not in dumped
     gemini = next(item for item in view["providers"] if item["id"] == "gemini")
     assert gemini["connected"] is True
-    assert "listagem" in gemini["status"]
+    assert "listing" in gemini["status"]
     ids = {item["id"] for item in gemini["models"]}
     assert HYDROGEN_MODEL in ids
     assert view["list_errors"]["gemini"]
@@ -106,12 +106,12 @@ def test_catalog_lists_connected_providers_and_hides_the_key(tmp_path: Path):
     dumped = json.dumps(view)
     assert phrase not in dumped
     openai = next(item for item in view["providers"] if item["id"] == "openai")
-    assert openai["status"] == "conectado"
+    assert openai["status"] == "connected"
     assert openai["models"][0]["id"] == "gpt-4.1"
     assert "GPT-4.1" in openai["models"][0]["label"]
     fal = next(item for item in view["providers"] if item["id"] == "fal")
     assert fal["kind"] == "media"
-    assert fal["status"] == "não conectado"
+    assert fal["status"] == "not connected"
     assert fal["models"] == []
 
 

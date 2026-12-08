@@ -1,6 +1,17 @@
 const tools = ["web", "memory", "todo", "clarify", "file", "terminal", "vision"];
-const state = { agents: [], current: "general", model: "deepseek-flash", creating: false, transcript: [], catalog: { models: [], favorites: [], chat_models: [] }, agentModels: { principal: "deepseek-flash", qa: "deepseek-flash", qa_enabled: false, qa_rounds: 1, available: [] }, qaArm: false };
+const state = {
+  agents: [],
+  current: "general",
+  model: "deepseek-flash",
+  creating: false,
+  transcript: [],
+  catalog: { models: [], favorites: [], chat_models: [], curated: [], tiers: [] },
+  agentModels: { principal: "deepseek-flash", qa: "deepseek-flash", qa_enabled: false, qa_rounds: 1, available: [] },
+  qaArm: false,
+  showAllModels: false,
+};
 let lastRetry = null;
+let lastFix = null;
 const KNOWN_MODELS = {
   "deepseek-flash": "DeepSeek V4 Flash",
   "deepseek-v4-pro": "DeepSeek V4 Pro",
@@ -144,10 +155,21 @@ function drawAgents(liftId) {
   }
 }
 
+function errorFixHint(message) {
+  const text = (message || "").toLowerCase();
+  if (text.includes("409") && text.includes("unknown_execution")) {
+    return "The Hermes gateway lost track of an execution (often a stale shared session). The panel should call the provider API directly with your selected model. Fix Now asks the agent to continue without re-uploading when possible.";
+  }
+  if (text.includes("timeout")) {
+    return "A vision or model step timed out. Try fewer images, a faster model, or send again.";
+  }
+  return "Open the Logs tab for step timings, then retry with a smaller attachment or another model.";
+}
+
 function bubbleHtml(item) {
   const text = item.text || "";
   if (item.role === "error") {
-    return `<p class="chat-error">${escapeHtml(text)}</p><button type="button" class="chat-retry" data-retry="1">Retry</button>`;
+    return `<p class="chat-error">${escapeHtml(text)}</p><div class="chat-error-actions"><button type="button" class="chat-retry" data-retry="1">Retry</button><button type="button" class="chat-fix" data-fix-now="1">Fix Now</button></div>`;
   }
   const qaSplit = text.split(/\nQA \(/);
   const mark = (qaSplit[0] || "").match(/\n\n(lido por Gemini [^\n]+)\s*$/);
@@ -334,15 +356,62 @@ function showModel(model) {
   }
 }
 
+function modelPickerRows(query) {
+  const needle = query.trim().toLowerCase();
+  const pool = (state.catalog.models || []).filter((item) => item.kind === "chat" || !item.kind);
+  if (!needle && !state.showAllModels) {
+    const curated = state.catalog.curated || [];
+    if (curated.length) return curated.slice(0, 24);
+  }
+  return pool.filter((item) => {
+    if (!needle) return state.showAllModels;
+    return `${item.label} ${item.id} ${item.provider || ""}`.toLowerCase().includes(needle);
+  }).slice(0, 40);
+}
+
+function drawTierChips() {
+  const box = $("model-tiers");
+  if (!box) return;
+  box.innerHTML = "";
+  for (const tier of state.catalog.tiers || []) {
+    const row = document.createElement("div");
+    row.className = "model-tier";
+    const add = (id, kind) => {
+      if (!id) return;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = `model-choice model-tier-${kind}`;
+      button.dataset.model = id;
+      button.textContent = labelOf(id);
+      button.addEventListener("click", () => {
+        $("model-menu").hidden = true;
+        $("model-pill").setAttribute("aria-expanded", "false");
+        setModel(id, tier.provider || providerOf(id));
+      });
+      row.appendChild(button);
+    };
+    add(tier.economy, "economy");
+    if (tier.economy && tier.advanced && tier.economy !== tier.advanced) {
+      const sep = document.createElement("span");
+      sep.className = "model-tier-sep";
+      sep.textContent = "↔";
+      row.appendChild(sep);
+    }
+    add(tier.advanced, "advanced");
+    if (row.childNodes.length) box.appendChild(row);
+  }
+}
+
 function drawModelResults(query) {
   const list = $("model-results");
   const needle = query.trim().toLowerCase();
-  const rows = (state.catalog.models || []).filter((item) => {
-    if (!needle) return true;
-    return `${item.label} ${item.id} ${item.provider || ""}`.toLowerCase().includes(needle);
-  }).slice(0, 30);
+  const rows = modelPickerRows(query);
   list.innerHTML = "";
-  if (!needle) {
+  if (!needle && !state.showAllModels && !(state.catalog.curated || []).length) {
+    list.hidden = true;
+    return;
+  }
+  if (!needle && !state.showAllModels && !rows.length) {
     list.hidden = true;
     return;
   }
@@ -369,6 +438,11 @@ async function loadCatalog() {
   try {
     const data = await api("/api/models");
     state.catalog = data;
+    drawTierChips();
+    const toggle = $("model-show-all");
+    if (toggle) {
+      toggle.textContent = state.showAllModels ? "Show curated models" : "Show all models";
+    }
     const box = $("favorites");
     box.innerHTML = "";
     for (const item of (data.favorites || []).slice(0, 6)) {
@@ -512,6 +586,8 @@ function setStatus(text, failed) {
   if (label) label.textContent = text || "";
   const retry = $("send-retry");
   if (retry) retry.hidden = !(failed && lastRetry);
+  const fix = $("send-fix-now");
+  if (fix) fix.hidden = !(failed && lastFix);
 }
 
 function phaseLabel(data) {
@@ -631,6 +707,7 @@ async function sendComposerMessage(text, files) {
     if (!stored) state.transcript = prior.concat([{ role: "user", text: shown }, { role: "assistant", text: data.reply || "" }]);
     bumpAgent(state.current);
     lastRetry = null;
+    lastFix = null;
     setStatus("");
     refreshRunLogIfOpen();
   } catch (error) {
@@ -640,6 +717,7 @@ async function sendComposerMessage(text, files) {
     growMessage();
     drawPending();
     const reason = error.message || "Message was not sent";
+    lastFix = { error: reason, hint: errorFixHint(reason), task: savedMessage, files: savedFiles };
     setStatus(reason, true);
     state.transcript = prior.concat([{ role: "error", text: reason }]);
     refreshRunLogIfOpen();
@@ -680,7 +758,27 @@ $("send-retry").addEventListener("click", async () => {
   await sendComposerMessage($("message").value, pendingFiles.slice());
 });
 
+async function runFixNow() {
+  if (!lastFix || $("send").disabled) return;
+  const prompt = [
+    "The previous panel turn failed. Recover automatically if you can.",
+    `Error (redacted): ${lastFix.error}`,
+    `Likely cause: ${lastFix.hint}`,
+    `Original user request: ${(lastFix.task || "").trim() || "(see conversation)"}`,
+    "Do not ask the operator to re-upload files that are already on disk unless they are missing. Continue the task.",
+  ].join("\n\n");
+  $("message").value = prompt;
+  growMessage();
+  pendingFiles.splice(0, pendingFiles.length);
+  drawPending();
+  await sendComposerMessage(prompt, []);
+}
+
 $("transcript").addEventListener("click", async (event) => {
+  if (event.target.closest("[data-fix-now]")) {
+    await runFixNow();
+    return;
+  }
   const button = event.target.closest("[data-retry]");
   if (!button || !lastRetry || $("send").disabled) return;
   $("message").value = lastRetry.message || "";
@@ -689,6 +787,8 @@ $("transcript").addEventListener("click", async (event) => {
   drawPending();
   await sendComposerMessage($("message").value, pendingFiles.slice());
 });
+
+$("send-fix-now").addEventListener("click", () => runFixNow());
 
 $("attach-button").addEventListener("click", () => $("attach").click());
 $("attach").addEventListener("change", () => {
@@ -1184,7 +1284,16 @@ $("model-pill").addEventListener("click", (event) => {
   const menu = $("model-menu");
   menu.hidden = !menu.hidden;
   $("model-pill").setAttribute("aria-expanded", menu.hidden ? "false" : "true");
-  if (!menu.hidden) $("model-query").focus();
+  if (!menu.hidden) {
+    $("model-query").focus();
+    drawModelResults("");
+  }
+});
+$("model-show-all").addEventListener("click", () => {
+  state.showAllModels = !state.showAllModels;
+  const toggle = $("model-show-all");
+  if (toggle) toggle.textContent = state.showAllModels ? "Show curated models" : "Show all models";
+  drawModelResults($("model-query").value || "");
 });
 document.addEventListener("click", (event) => {
   const inside = $("add-menu").contains(event.target) || event.target === $("sidebar-add") || event.target === $("sidebar-add-top") || event.target.closest("#sidebar-add, #sidebar-add-top");
@@ -1433,23 +1542,28 @@ function skillsHtml(data) {
 }
 
 function runLogHtml(data) {
-  const runs = (data.run_logs || []).filter((run) => matchesQuery(`${run.status} ${run.model} ${run.id}`));
+  const runs = (data.run_logs || []).filter((run) => matchesQuery(`${run.status} ${run.model} ${run.id} ${run.error || ""}`));
   if (!runs.length) {
-    return `<section class="info-card run-log-card"><h3>Run log</h3><p class="hint">No runs yet. Send a message to start a timeline.</p></section>`;
+    return `<section class="info-card run-log-card"><h3>Logs</h3><p class="hint">No runs yet. Send a message to start a timeline.</p></section>`;
   }
-  return `<section class="info-card run-log-card"><h3>Run log</h3>${runs.map((run) => {
+  return `<section class="info-card run-log-card"><h3>Logs</h3><p class="hint">Full execution timeline with step duration, model, and token cost when recorded.</p>${runs.map((run) => {
     const steps = (run.steps || []).map((step) => {
+      const tokens = step.tokens ? `tokens ${step.tokens.prompt || 0}+${step.tokens.completion || 0}` : "";
       const meta = [
         step.model ? escapeHtml(step.model) : "",
         step.ms ? `${step.ms}ms` : "",
+        step.cost ? `$${escapeHtml(step.cost)}` : "",
+        tokens,
         step.detail ? escapeHtml(step.detail) : "",
       ].filter(Boolean).join(" · ");
       const err = step.error ? `<pre class="run-log-error">${escapeHtml(step.error)}</pre>` : "";
       return `<li class="run-log-step ${escapeHtml(step.status || "")}"><span class="run-log-step-name">${escapeHtml(step.name || "step")}</span><span class="run-log-step-meta">${meta}</span>${err}</li>`;
     }).join("");
-    const topError = run.error ? `<pre class="run-log-error">${escapeHtml(run.error)}</pre>` : "";
+    const totalMs = (run.steps || []).reduce((sum, step) => sum + (Number(step.ms) || 0), 0);
+    const topError = run.error ? `<pre class="run-log-error run-log-error-top">${escapeHtml(run.error)}</pre>` : "";
     const when = escapeHtml(run.started || "");
-    const title = `${when} · ${escapeHtml(run.status || "")}${run.model ? ` · ${escapeHtml(run.model)}` : ""}`;
+    const dur = totalMs ? `${Math.round(totalMs)}ms total` : "";
+    const title = `${when} · ${escapeHtml(run.status || "")}${run.model ? ` · ${escapeHtml(run.model)}` : ""}${dur ? ` · ${dur}` : ""}`;
     return `<details class="run-log-entry" ${runs[0] === run ? "open" : ""}><summary>${title}</summary><ul class="run-log-steps">${steps || "<li class='hint'>No steps recorded</li>"}</ul>${topError}</details>`;
   }).join("")}</section>`;
 }

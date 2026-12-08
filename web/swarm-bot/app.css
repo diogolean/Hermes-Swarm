@@ -325,11 +325,19 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 .run-log-step-name { color: #ececec; font-weight: 600; text-transform: capitalize; }
 .run-log-step-meta { color: #9a9a9a; font-size: 11px; }
 .run-log-error { margin: 6px 0 0; padding: 8px; background: #151515; border-radius: 8px; color: #f0b0b0; font-size: 11px; white-space: pre-wrap; word-break: break-word; }
+.run-log-error-top { border: 1px solid #5a3030; font-weight: 600; }
+.model-tiers { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; max-width: 42vw; }
+.model-tier { display: inline-flex; gap: 4px; align-items: center; }
+.model-tier-sep { color: #777; font-size: 11px; padding: 0 2px; }
+.model-tier-economy { opacity: 0.95; }
+.model-tier-advanced { font-weight: 600; }
+.chat-error-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .send-status.is-error { align-items: center; gap: 10px; }
-.send-retry, .chat-retry {
+.send-retry, .send-fix, .chat-retry, .chat-fix {
   border: 1px solid #3a3a3a; background: #1e1e1e; color: #f1f1f1; border-radius: 999px;
   padding: 4px 12px; font-size: 12px;
 }
+.chat-fix, .send-fix { border-color: #4a4030; background: #262018; }
 .bubble.error { background: #1a1414; border: 1px solid #3f2a2a; color: #f2c7c7; }
 .chat-error { margin: 0 0 8px; }
 .lib-row, .activity-row { display: flex; gap: 8px; align-items: center; padding: 7px 6px; font-size: 13px; }

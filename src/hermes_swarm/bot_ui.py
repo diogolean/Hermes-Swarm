@@ -160,12 +160,12 @@ def model_stamp(runtime: dict[str, str], requested_provider: str, requested_mode
     served_model = runtime.get("model") or ""
     served_provider = runtime.get("provider") or ""
     if not served_model:
-        return "Modelo desta chamada: a API não devolveu o modelo no metadado."
+        return "Model for this turn: the API did not return model metadata."
     served = f"{served_provider} {served_model}".strip()
     asked = f"{requested_provider} {requested_model}".strip()
     if served_model != requested_model and served_provider and served_provider != requested_provider:
-        return f"Modelo desta chamada: {served}. Pedido no seletor: {asked}."
-    return f"Modelo desta chamada: {served}."
+        return f"Model for this turn: {served}. Selected in the panel: {asked}."
+    return f"Model for this turn: {served}."
 
 
 def completion_text(raw: str) -> str:
@@ -1235,16 +1235,23 @@ class BotHandler(BaseHTTPRequestHandler):
         if home is None:
             return {
                 "providers": [
-                    {"id": name, "label": spec["label"], "kind": spec["kind"], "connected": False, "status": "não conectado", "models": []}
+                    {"id": name, "label": spec["label"], "kind": spec["kind"], "connected": False, "status": "not connected", "models": []}
                     for name, spec in PROVIDERS.items()
                 ],
                 "models": [],
                 "favorites": [{"id": model, "label": label_for(model)} for model in DEFAULT_FAVORITES],
             }
         opener = getattr(self, "urlopen", urllib.request.urlopen)
+        from hermes_swarm.model_tiers import load_tier_map, panel_curated
+
         view = catalog_view(home, opener=opener)
         view.pop("owners", None)
-        view["chat_models"] = [item for item in view.get("models") or [] if item.get("kind") == "chat"]
+        chat_models = [item for item in view.get("models") or [] if item.get("kind") == "chat"]
+        view["chat_models"] = chat_models
+        connected = {str(item.get("id") or "") for item in view.get("providers") or [] if item.get("connected")}
+        tier_map = load_tier_map(home / "swarm-bot" / "model-tiers.json")
+        view.update(panel_curated(chat_models, connected, tier_map))
+        view["tier_map"] = tier_map
         return view
 
     def _remember_model_provider(self, model: str, provider: str) -> None:
@@ -1616,6 +1623,8 @@ class BotHandler(BaseHTTPRequestHandler):
                     detail="skills " + ", ".join(skill_hits) if skill_hits else "",
                     secrets=secrets,
                 )
+            if vision.get("read"):
+                images = []
             try:
                 result = answer_agent(
                     self.directory,
@@ -1627,6 +1636,7 @@ class BotHandler(BaseHTTPRequestHandler):
                     opener=getattr(self, "urlopen", urllib.request.urlopen),
                     images=images,
                     session_key=session_key,
+                    principal_model=model,
                     reply_prefix=prefix,
                     reply_footer=str(vision.get("seal") or ""),
                     qa=bool(getattr(self, "_qa_this_turn", False)),
@@ -1654,6 +1664,7 @@ class BotHandler(BaseHTTPRequestHandler):
             finally:
                 stop.set()
             if progress and home is not None:
+                usage = result.get("tokens") if isinstance(result.get("tokens"), dict) else {}
                 add_step(
                     home,
                     profile,
@@ -1662,6 +1673,11 @@ class BotHandler(BaseHTTPRequestHandler):
                     "ok",
                     model=result.get("model") or model,
                     ms=(time_mod.time() - model_started) * 1000,
+                    tokens={
+                        "prompt": int(usage.get("prompt") or 0),
+                        "completion": int(usage.get("completion") or 0),
+                    },
+                    cost=str(result.get("cost") or ""),
                     secrets=secrets,
                 )
             qa_block = result.get("qa") if isinstance(result.get("qa"), dict) else None
@@ -2221,7 +2237,7 @@ def gateway_reply(request: urllib.request.Request, opener, api_key: str) -> tupl
             detail = _http_error_detail(exc, api_key)
             failure = format_gateway_failure(f"http {exc.code}", detail)
             print(f"panel chat gateway {failure}", file=sys.stderr)
-            if attempt == 1 and exc.code in {429, 502, 503, 504}:
+            if attempt == 1 and exc.code in {409, 429, 502, 503, 504}:
                 continue
             return "", failure, empty
         except TimeoutError:
@@ -2268,6 +2284,7 @@ def answer_agent(
     opener,
     images: list | None = None,
     session_key: str = "",
+    principal_model: str = "",
     reply_prefix: str = "",
     reply_footer: str = "",
     qa: bool = False,
@@ -2282,14 +2299,15 @@ def answer_agent(
     from hermes_swarm.qa import QAError, format_qa_footer, run_qa_turn
     from hermes_swarm.skills import SkillNotFound, load_skill, requested_skill_names, requested_skills_context
 
-    saved = load_agent_models(home, agent.id) if home is not None else {"principal": directory.active_model(session_key or f"panel:{agent.id}"), "qa": FLASH_MODEL, "qa_enabled": False, "qa_rounds": 1}
+    session_model = directory.active_model(session_key or f"panel:{agent.id}")
+    saved = load_agent_models(home, agent.id) if home is not None else {"principal": session_model, "qa": FLASH_MODEL, "qa_enabled": False, "qa_rounds": 1}
     overrides, operator_text = parse_per_turn_models(message)
     default_principal = str(saved.get("principal") or "") if home is not None else ""
-    model = (
-        overrides.get("principal")
-        or default_principal
-        or directory.active_model(session_key or f"panel:{agent.id}")
-    )
+    panel_pick = (principal_model or "").strip()
+    if panel_pick:
+        model = overrides.get("principal") or panel_pick or session_model or default_principal
+    else:
+        model = overrides.get("principal") or default_principal or session_model
     qa_model = overrides.get("qa") or str(saved["qa"])
     qa_wanted = bool(qa or saved.get("qa_enabled") or overrides.get("qa"))
     if qa_wanted and model == qa_model:
@@ -2328,30 +2346,57 @@ def answer_agent(
     messages.append({"role": "user", "content": prompt})
     runtime: dict[str, str] = {"provider": "", "model": "", "source": ""}
 
+    def _direct_key(provider_name: str) -> str:
+        if home is None or not provider_name:
+            return ""
+        return read_provider_key(home, provider_name)
+
     def run_complete(chosen: str, payload: list[dict[str, str]]) -> dict:
         if complete is not None:
             return complete(chosen, payload)
         chosen_provider = provider_for(chosen, owners)
         chosen_runtime: dict[str, str] = {"provider": "", "model": "", "source": ""}
-        if chosen_provider not in {"", "deepseek"}:
+        direct_key = _direct_key(chosen_provider)
+        inline = images or None if chosen == model else None
+
+        def via_direct() -> str:
             if home is None:
                 raise BotUIError("study output is not configured")
-            text = complete_direct(
+            if not direct_key:
+                raise BotUIError(f"{chosen_provider or 'provider'} is not connected")
+            return complete_direct(
                 chosen_provider,
                 chosen,
                 payload,
-                read_provider_key(home, chosen_provider),
+                direct_key,
                 opener=opener,
-                images=images or None if chosen == model else None,
+                images=inline,
                 runtime=chosen_runtime,
             )
+
+        if direct_key:
+            text = via_direct()
         else:
             if not api_key:
                 raise BotUIError("gateway api is not configured")
             request = completion_request(api_base, api_key, api_profile, chosen, payload, chosen_provider or "deepseek")
             text, failure, chosen_runtime = gateway_reply(request, opener, api_key)
             if not text:
-                raise BotUIError(format_gateway_failure(failure) if "Model returned" in failure else f"Model error: {failure}")
+                rescue_provider = chosen_provider or "deepseek"
+                rescue_key = _direct_key(rescue_provider)
+                if rescue_key and ("unknown_execution" in failure or "409" in failure):
+                    chosen_runtime = {"provider": "", "model": "", "source": ""}
+                    text = complete_direct(
+                        rescue_provider,
+                        chosen,
+                        payload,
+                        rescue_key,
+                        opener=opener,
+                        images=inline,
+                        runtime=chosen_runtime,
+                    )
+                else:
+                    raise BotUIError(format_gateway_failure(failure) if "Model returned" in failure else f"Model error: {failure}")
         return {
             "text": text,
             "model": chosen_runtime.get("model") or chosen,
@@ -2399,7 +2444,14 @@ def answer_agent(
         db = db_for_profile(home, api_profile)
         bind_thread(db, session_id, agent.id, directory.chat_id, agent.topic_id)
         append_turn(db, session_id, message, reply)
-    payload = {"model": model, "reply": reply, "session": session_id, "qa_model": qa_model if qa_wanted else ""}
+    payload = {
+        "model": model,
+        "reply": reply,
+        "session": session_id,
+        "qa_model": qa_model if qa_wanted else "",
+        "tokens": first.get("tokens") or {},
+        "cost": str(first.get("cost") or ""),
+    }
     if qa_result is not None:
         payload["qa"] = {
             "verdict": (qa_result.get("verdict") or {}).get("verdict"),

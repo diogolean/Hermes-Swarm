@@ -155,8 +155,11 @@ def test_transcript_endpoint_reads_state_db(tmp_path: Path):
     server.shutdown()
 
 
-def test_panel_reply_is_written_onto_the_telegram_session(tmp_path: Path):
+def test_panel_reply_is_written_onto_the_telegram_session(tmp_path: Path, monkeypatch):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setattr("hermes_swarm.model_catalog.read_provider_key", lambda _home, _provider: "")
 
     class Gateway(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args) -> None:
@@ -208,7 +211,7 @@ def test_panel_reply_is_written_onto_the_telegram_session(tmp_path: Path):
         body = json.loads(response.read().decode())
     assert body["session"] == "tg-general"
     assert body["reply"].startswith("pong")
-    assert "a API não devolveu o modelo no metadado" in body["reply"]
+    assert "did not return model metadata" in body["reply"]
     assert read_transcript(home / "state.db", "tg-general")[-1]["text"].startswith("pong")
     server.shutdown()
     gateway.shutdown()

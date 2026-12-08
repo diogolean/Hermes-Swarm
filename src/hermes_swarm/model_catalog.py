@@ -555,7 +555,7 @@ def catalog_view(home: Path, *, opener=None) -> dict:
             "label": spec["label"],
             "kind": spec["kind"],
             "connected": bool(key),
-            "status": "conectado" if key else "não conectado",
+            "status": "connected" if key else "not connected",
             "models": [],
         }
         if key and opener is not None:
@@ -563,14 +563,14 @@ def catalog_view(home: Path, *, opener=None) -> dict:
                 provider_rows, error = provider_chat_models(home, provider, key, opener=opener)
                 entry["models"] = [dict(row) for row in provider_rows]  # type: ignore[arg-type]
                 if error:
-                    entry["status"] = f"conectado (listagem: {error[:80]})"
+                    entry["status"] = f"connected (listing: {error[:80]})"
                     entry["list_error"] = error[:160]
                     list_errors[provider] = error[:160]
             else:
                 try:
                     entry["models"] = list_provider_models(provider, key, opener=opener)
                 except CatalogError as exc:
-                    entry["status"] = f"conectado (listagem: {str(exc)[:80]})"
+                    entry["status"] = f"connected (listing: {str(exc)[:80]})"
                     entry["list_error"] = str(exc)[:160]
                     list_errors[provider] = str(exc)[:160]
         elif key:
@@ -648,8 +648,13 @@ def complete_direct(
             headers={**_headers("bearer", key), "Content-Type": "application/json"},
             method="POST",
         )
+    timeout = 90
+    if provider == "gemini":
+        chars = sum(len(str(item.get("content") or "")) for item in messages)
+        if attached or chars > 120_000:
+            timeout = 180
     try:
-        with opener(request, timeout=90) as response:
+        with opener(request, timeout=timeout) as response:
             raw = response.read()
     except Exception as exc:
         text = str(exc).replace(key, "")

@@ -155,7 +155,9 @@ def _login(port: int) -> str:
         return (response.headers.get("Set-Cookie") or "").split(";", 1)[0]
 
 
-def test_panel_chat_puts_the_image_description_in_the_gateway_turn(tmp_path: Path):
+def test_panel_chat_puts_the_image_description_in_the_gateway_turn(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setattr("hermes_swarm.model_catalog.read_provider_key", lambda _home, _provider: "")
     captured: dict[str, bytes] = {}
 
     class Gateway(BaseHTTPRequestHandler):
@@ -219,7 +221,7 @@ def test_panel_chat_puts_the_image_description_in_the_gateway_turn(tmp_path: Pat
         payload = json.loads(response.read().decode())
     assert payload["reply"].startswith("vi a tela")
     assert "lido por Gemini gemini-3.5-flash-lite" in payload["reply"]
-    assert "Modelo desta chamada: deepseek deepseek-chat." in payload["reply"]
+    assert "Model for this turn: deepseek deepseek-chat." in payload["reply"]
     sent = captured["body"].decode()
     assert "tela azul" in sent
     wire = json.loads(sent)
