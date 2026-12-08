@@ -43,24 +43,29 @@ function applyTheme(mode) {
 
 function setComposerBusy(busy) {
   $("composer")?.classList.toggle("is-busy", busy);
-  const stop = $("chat-stop");
-  if (stop) stop.disabled = !busy;
-  const sendStop = $("send-stop");
-  if (sendStop) sendStop.hidden = !busy;
+  $("chat-stop")?.classList.toggle("is-live", busy);
 }
 
 async function stopActiveChat() {
-  if (!activeChat || $("chat-stop")?.disabled) return;
-  activeChat.abort.abort();
+  const chat = activeChat;
+  if (!chat) return;
+  if (chat.stopping) return;
+  chat.stopping = true;
+  chat.endWatch?.();
+  chat.abort.abort();
+  setStatus("Stopping…");
   try {
     await api("/api/chat/cancel", {
       method: "POST",
-      body: JSON.stringify({ id: activeChat.progress, agent: state.current }),
+      body: JSON.stringify({ id: chat.progress, agent: state.current }),
     });
   } catch (error) {
     /* server may already be done */
   }
-  setStatus("Stopping…", true);
+  setStatus("Stopped — the run ended and status updates will stop.", true);
+  $("send").disabled = false;
+  setComposerBusy(false);
+  activeChat = null;
 }
 
 applyTheme(localStorage.getItem("swarm-theme") || "dark");
@@ -68,7 +73,6 @@ $("theme-toggle")?.addEventListener("click", () => {
   applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
 });
 $("chat-stop")?.addEventListener("click", () => stopActiveChat());
-$("send-stop")?.addEventListener("click", () => stopActiveChat());
 
 function escapeHtml(text) {
   return text.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
@@ -929,8 +933,16 @@ async function sendComposerMessage(text, files) {
   const progress = (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}`).replace(/-/g, "").slice(0, 32);
   const abort = new AbortController();
   const startedAt = Date.now();
-  activeChat = { progress, abort, startedAt };
   const stop = { done: false };
+  activeChat = {
+    progress,
+    abort,
+    startedAt,
+    stopping: false,
+    endWatch: () => {
+      stop.done = true;
+    },
+  };
   const watch = (async () => {
     while (!stop.done) {
       await new Promise((resolve) => setTimeout(resolve, 400));
@@ -991,7 +1003,7 @@ async function sendComposerMessage(text, files) {
     refreshRunLogIfOpen();
   } catch (error) {
     if (error && error.name === "AbortError") {
-      setStatus("Stopped.", true);
+      if (!activeChat?.stopping) setStatus("Stopped — the run ended.", true);
       state.transcript = prior;
       return;
     }
@@ -1022,8 +1034,8 @@ function drawQaArm() {
   const judgeId = state.agentModels.qa || "deepseek-flash";
   const name = shortLabelOf(judgeId);
   const on = Boolean(state.agentModels.qa_enabled);
-  button.textContent = on ? `QA · ${name}` : "QA Judge";
-  button.title = on ? `QA Judge on · ${labelOf(judgeId)}` : "QA Judge off · open to choose judge";
+  button.textContent = on ? `QA Layer · ${name}` : "QA Layer";
+  button.title = on ? `QA Layer on · ${labelOf(judgeId)}` : "QA Layer off · open to choose judge";
   button.setAttribute("aria-pressed", on ? "true" : "false");
   const toggle = $("qa-enabled-toggle");
   const label = $("qa-toggle-label");
