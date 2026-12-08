@@ -170,7 +170,11 @@ function splitAssistantMessage(text) {
     if (!meta.modelLine) meta.modelLine = `${using[1].trim()} (${using[2].trim()})`;
     body = body.slice(using[0].length);
   }
-  body = body.replace(/^\s*Model for this turn:\s*.+$/gim, "").replace(/\n{3,}/g, "\n\n").trim();
+  body = body
+    .replace(/^\s*Model for this turn:\s*.+$/gim, "")
+    .replace(/^\s*Est\.\s*cost:\s*.+$/gim, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
   if (!meta.modelLine) {
     const inline = body.match(/^Model for this turn:\s*(.+)$/im);
     if (inline) {
@@ -178,16 +182,34 @@ function splitAssistantMessage(text) {
       body = body.replace(/^Model for this turn:\s*.+$/gim, "").trim();
     }
   }
+  body = body
+    .replace(/\n+Model for this turn:[\s\S]*$/i, "")
+    .replace(/\n+lido por Gemini[^\n]*\s*$/i, "")
+    .trim();
   return { body, meta, qaTail: qaSplit[1] ? `QA (${qaSplit.slice(1).join("QA (")}` : "" };
 }
 
+function formatEstCostUsd(text) {
+  const match = String(text || "").match(/Est\.\s*cost:\s*\$?\s*([\d.]+)/i);
+  if (!match) return "";
+  return `Est. cost: $${match[1]}`;
+}
+
 function modelFooterLabel(modelLine, vision) {
-  let model = (modelLine || "").trim().replace(/^model for this turn:\s*/i, "");
+  let raw = (modelLine || "").trim().replace(/^model for this turn:\s*/gi, "").trim();
+  raw = raw.replace(/\bModel for this turn:\s*/gi, "").trim();
+  const cost = formatEstCostUsd(raw);
+  let model = raw
+    .replace(/\.\s*Est\.\s*cost:\s*\$?[\d.]+\.?/gi, "")
+    .replace(/\s*Est\.\s*cost:\s*\$?[\d.]+\.?/gi, "")
+    .trim();
+  if (!model && vision) {
+    model = vision.replace(/^lido por Gemini\s*/i, "").trim();
+  }
   const bits = [];
   if (model) bits.push(`Model for this turn: ${model}`);
-  else if (vision) bits.push(vision);
-  else bits.push("Model for this turn: (metadata pending)");
-  if (vision && model) bits.push(vision);
+  if (cost) bits.push(cost);
+  if (!bits.length) return "Model for this turn: (metadata pending)";
   return bits.join(" · ");
 }
 

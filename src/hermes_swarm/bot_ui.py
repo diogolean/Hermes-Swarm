@@ -163,7 +163,10 @@ def model_stamp(runtime: dict[str, str], requested_provider: str, requested_mode
         return "Model for this turn: the API did not return model metadata."
     served = f"{served_provider} {served_model}".strip()
     asked = f"{requested_provider} {requested_model}".strip()
-    cost_bit = f" Est. cost: {cost.strip()}." if (cost or "").strip() else ""
+    cost_raw = (cost or "").strip()
+    if cost_raw and not cost_raw.startswith("$"):
+        cost_raw = f"${cost_raw}"
+    cost_bit = f" Est. cost: {cost_raw}." if cost_raw else ""
     if served_model != requested_model and served_provider and served_provider != requested_provider:
         return f"Model for this turn: {served}. Selected in the panel: {asked}.{cost_bit}"
     return f"Model for this turn: {served}.{cost_bit}"
