@@ -100,6 +100,11 @@ def main(argv: list[str] | None = None) -> int:
     skills_doctor.add_argument("--manifest", default="")
     skills_doctor.add_argument("--root", default=os.environ.get("HERMES_SWARM_ROOT", str(Path.cwd())))
     skills_doctor.add_argument("--profile", default="")
+    skills_doctor.add_argument(
+        "--container-home",
+        default=os.environ.get("HERMES_CONTAINER_DATA", ""),
+        help="also verify skill symlinks resolve under this mount (for example /opt/data)",
+    )
     skills_run = skills_sub.add_parser("run", help="run a constrained installed skill tool")
     skills_run.add_argument("name", choices=["skillui"])
     skills_run.add_argument("--input", required=True)
@@ -226,11 +231,13 @@ def _skills(args: argparse.Namespace) -> int:
         generated = run_skillui(home, Path(args.input), args.output_name)
         print(generated)
         return 0
-    rows = doctor_rows(home, manifest, args.profile)
+    container_home = Path(args.container_home).resolve() if args.container_home else None
+    rows = doctor_rows(home, manifest, args.profile, container_home=container_home)
     for row in rows:
         detail = (
             f"name={row['name']} profile={row['profile']} status={row['status']} "
-            f"path={row['path'] or '-'} first_line={json.dumps(row['first_line'], ensure_ascii=False)} "
+            f"path={row['path'] or '-'} link_target={row.get('link_target') or '-'} "
+            f"first_line={json.dumps(row['first_line'], ensure_ascii=False)} "
             f"git_rev_parse_HEAD={row['sha'] or '-'}"
         )
         if row["error"]:

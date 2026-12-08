@@ -115,7 +115,7 @@ def sync_skills(home: Path, manifest: Path, project_root: Path) -> list[dict[str
                 "name": name,
                 "repo": entry["repo"],
                 "commit": entry["commit"],
-                "git_root": str(clone),
+                "git_root": _path_under_home(home, clone),
             }
             npm = entry.get("npm")
             if isinstance(npm, dict):
@@ -128,12 +128,12 @@ def sync_skills(home: Path, manifest: Path, project_root: Path) -> list[dict[str
                 raise SkillsError(f"skill {name} has no SKILL.md at {entry['skill_path']}")
         for profile in entry["profiles"]:
             destination = home / "profiles" / profile / "skills" / name
-            _link_skill(skill_dir, destination)
+            _link_skill(home, skill_dir, destination)
         installed.append(
             {
                 "name": name,
                 "commit": entry["commit"],
-                "path": str(skill_dir / "SKILL.md"),
+                "path": _path_under_home(home, skill_dir / "SKILL.md"),
                 "profiles": list(entry["profiles"]),
             }
         )
@@ -161,18 +161,26 @@ def discover_skills(home: Path, profile: str) -> list[dict[str, Any]]:
             if not live.is_file() and not parked.is_file():
                 continue
             path = live if live.is_file() else parked
-            sha, source = _skill_sha(child)
+            link = _inspect_skill_link(home, profile, display_name)
+            sha, source = _skill_sha(child, home)
             enabled = live.is_file() and not parked_link
+            status = "installed" if enabled and not link["error"] else "error"
+            error = link["error"]
+            if enabled and not (child / "SKILL.md").is_file() and not path.is_file():
+                status = "error"
+                error = error or "SKILL.md is unreadable"
             found[display_name] = {
                 "name": display_name,
-                "description": _description(path),
-                "path": str(path),
+                "description": _description(path) if path.is_file() else "",
+                "path": str(path.resolve()) if path.is_file() else str(child),
                 "sha": sha,
                 "source": source,
                 "installed": True,
                 "enabled": enabled,
-                "status": "installed" if enabled else "disabled",
-                "error": "",
+                "status": status if enabled else "disabled",
+                "error": error,
+                "link_target": link.get("target", ""),
+                "resolved": link.get("resolved", ""),
             }
     return [found[name] for name in sorted(found)]
 
@@ -216,10 +224,10 @@ def enable_cached_skill(home: Path, profile: str, name: str) -> bool:
     row = next((item for item in state.get("skills", []) if isinstance(item, dict) and item.get("name") == name), None)
     if row is None:
         return False
-    source = Path(str(row.get("path") or "")).parent
+    source = _resolve_under_home(home, str(row.get("path") or "")).parent
     if not (source / "SKILL.md").is_file():
         return False
-    _link_skill(source, home / "profiles" / profile / "skills" / name)
+    _link_skill(home, source, home / "profiles" / profile / "skills" / name)
     return True
 
 
@@ -259,9 +267,16 @@ def run_skillui(home: Path, input_directory: Path, name: str = "") -> Path:
     return generated
 
 
-def doctor_rows(home: Path, manifest: Path, profile: str = "") -> list[dict[str, Any]]:
+def doctor_rows(
+    home: Path,
+    manifest: Path,
+    profile: str = "",
+    *,
+    container_home: Path | None = None,
+) -> list[dict[str, Any]]:
     entries = load_manifest(manifest)
     profiles = [profile] if profile else sorted({value for row in entries for value in row["profiles"]})
+    mount = container_home or container_data_home(home)
     rows: list[dict[str, Any]] = []
     for current in profiles:
         installed = {row["name"]: row for row in discover_skills(home, current)}
@@ -269,6 +284,10 @@ def doctor_rows(home: Path, manifest: Path, profile: str = "") -> list[dict[str,
             if current not in entry["profiles"]:
                 continue
             row = installed.get(entry["name"])
+            link = _inspect_skill_link(home, current, entry["name"])
+            container_link = (
+                _inspect_skill_link(mount, current, entry["name"]) if mount is not None and mount.is_dir() else {"error": ""}
+            )
             if row is None:
                 rows.append(
                     {
@@ -279,13 +298,22 @@ def doctor_rows(home: Path, manifest: Path, profile: str = "") -> list[dict[str,
                         "first_line": "",
                         "sha": "",
                         "expected_sha": entry["commit"],
-                        "error": "SKILL.md not installed",
+                        "link_target": link.get("target", ""),
+                        "error": link.get("error") or "SKILL.md not installed",
                     }
                 )
                 continue
-            first = Path(str(row["path"])).read_text(encoding="utf-8").splitlines()
+            first = Path(str(row["path"])).read_text(encoding="utf-8").splitlines() if Path(str(row["path"])).is_file() else []
             actual = str(row.get("sha") or "")
-            error = "" if actual == entry["commit"] else f"expected {entry['commit']}, got {actual or '(none)'}"
+            error = str(row.get("error") or "")
+            if link.get("error"):
+                error = link["error"] if not error else f"{error}; {link['error']}"
+            if mount is not None and mount.is_dir() and container_link.get("error"):
+                mount_err = f"container: {container_link['error']}"
+                error = mount_err if not error else f"{error}; {mount_err}"
+            if actual != entry["commit"]:
+                sha_err = f"expected {entry['commit']}, got {actual or '(none)'}"
+                error = sha_err if not error else f"{error}; {sha_err}"
             rows.append(
                 {
                     "name": entry["name"],
@@ -295,6 +323,9 @@ def doctor_rows(home: Path, manifest: Path, profile: str = "") -> list[dict[str,
                     "first_line": first[0] if first else "",
                     "sha": actual,
                     "expected_sha": entry["commit"],
+                    "link_target": link.get("target", ""),
+                    "resolved": link.get("resolved", ""),
+                    "container_resolved": container_link.get("resolved", ""),
                     "error": error,
                 }
             )
@@ -409,14 +440,72 @@ def _copy_wrapper(source: Path, destination: Path) -> None:
     os.replace(temporary, destination)
 
 
-def _link_skill(source: Path, destination: Path) -> None:
+def container_data_home(host_home: Path) -> Path | None:
+    """Return the container mount for a host Hermes home, when known."""
+    override = os.environ.get("HERMES_CONTAINER_DATA", "").strip()
+    if override:
+        return Path(override)
+    if host_home.resolve() == Path("/srv/hermes").resolve():
+        return Path("/opt/data")
+    return None
+
+
+def _path_under_home(home: Path, path: Path) -> str:
+    resolved = path.resolve()
+    base = home.resolve()
+    try:
+        return resolved.relative_to(base).as_posix()
+    except ValueError:
+        return str(resolved)
+
+
+def _resolve_under_home(home: Path, spec: str) -> Path:
+    path = Path(spec)
+    if path.is_absolute():
+        return path
+    return (home / path).resolve()
+
+
+def _inspect_skill_link(home: Path, profile: str, name: str) -> dict[str, str]:
+    link = home / "profiles" / profile / "skills" / name
+    parked = link.with_name(f".{name}.disabled")
+    for candidate in (link, parked):
+        if not candidate.is_symlink():
+            continue
+        target = candidate.readlink()
+        target_text = target.as_posix()
+        resolved = (candidate.parent / target).resolve()
+        error = ""
+        if target.is_absolute():
+            error = "symlink target is absolute"
+        elif "/srv/hermes" in target_text or "/opt/data" in target_text:
+            error = "symlink embeds a host mount prefix"
+        elif not (resolved / "SKILL.md").is_file():
+            error = "SKILL.md not found after resolving symlink"
+        return {
+            "target": target_text,
+            "resolved": str(resolved / "SKILL.md"),
+            "error": error,
+        }
+    if link.is_dir() and (link / "SKILL.md").is_file():
+        return {
+            "target": "",
+            "resolved": str((link / "SKILL.md").resolve()),
+            "error": "",
+        }
+    return {"target": "", "resolved": "", "error": "skill symlink missing"}
+
+
+def _link_skill(home: Path, source: Path, destination: Path) -> None:
+    source = source.resolve()
     if not (source / "SKILL.md").is_file():
         raise SkillsError(f"cannot link missing skill at {source}")
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_name("." + destination.name + ".link.tmp")
     parked = destination.with_name("." + destination.name + ".disabled")
     temporary.unlink(missing_ok=True)
-    temporary.symlink_to(source, target_is_directory=True)
+    link_target = os.path.relpath(source, start=destination.parent.resolve())
+    temporary.symlink_to(link_target, target_is_directory=True)
     if parked.is_symlink():
         parked.unlink()
     if destination.is_symlink():
@@ -426,17 +515,19 @@ def _link_skill(source: Path, destination: Path) -> None:
     os.replace(temporary, destination)
 
 
-def _skill_sha(directory: Path) -> tuple[str, str]:
-    metadata = directory / ".skill-source.json"
+def _skill_sha(directory: Path, home: Path) -> tuple[str, str]:
+    resolved = directory.resolve()
+    metadata = resolved / ".skill-source.json"
     if metadata.is_file():
         try:
             row = json.loads(metadata.read_text(encoding="utf-8"))
-            root = Path(str(row.get("git_root") or ""))
+            root = _resolve_git_root(home, str(row.get("git_root") or ""))
+            if root is None:
+                return "", ""
             sha = _run(["git", "-C", str(root), "rev-parse", "HEAD"]).strip()
             return sha, str(row.get("repo") or "")
         except (OSError, json.JSONDecodeError, SkillsError):
             return "", ""
-    resolved = directory.resolve()
     result = subprocess.run(
         ["git", "-C", str(resolved), "rev-parse", "--show-toplevel"],
         check=False,
@@ -493,6 +584,26 @@ def _repository_identity(url: str) -> tuple[str, str]:
 def _safe_repo_url(url: str) -> str:
     host, path = _repository_identity(url)
     return f"https://{host}{path}" if host and path else ""
+
+
+def _resolve_git_root(home: Path, spec: str) -> Path | None:
+    if not spec:
+        return None
+    path = Path(spec)
+    if not path.is_absolute():
+        root = (home / path).resolve()
+        return root if (root / ".git").exists() else None
+    host_root = Path("/srv/hermes").resolve()
+    container_root = Path("/opt/data").resolve()
+    if path.is_relative_to(host_root):
+        path = home / path.relative_to(host_root)
+    elif path.is_relative_to(container_root):
+        mount = container_data_home(home)
+        if mount is None:
+            return None
+        path = mount / path.relative_to(container_root)
+    root = path.resolve()
+    return root if (root / ".git").exists() else None
 
 
 def _atomic_json(path: Path, payload: dict[str, Any]) -> None:

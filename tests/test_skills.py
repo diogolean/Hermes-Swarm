@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -78,8 +79,46 @@ skills:
     links = list((home / "profiles" / "ui-reverse" / "skills").iterdir())
     assert len(links) == 3
     assert all(path.is_symlink() for path in links)
+    for link in links:
+        target = link.readlink()
+        assert not target.is_absolute()
+        assert (link.parent / target / "SKILL.md").is_file()
     state = json.loads((home / "skills-cache" / "registry.json").read_text(encoding="utf-8"))
     assert len(state["skills"]) == 3
+
+
+def test_relative_skill_symlinks_resolve_under_container_mount(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    root = tmp_path / "checkout"
+    root.mkdir()
+    (root / "skills" / "skillui").mkdir(parents=True)
+    (root / "skills" / "skillui" / "SKILL.md").write_text("# skillui\n", encoding="utf-8")
+    manifest = root / "skills" / "manifest.yaml"
+    manifest.write_text(
+        """
+version: 1
+skills:
+  - {name: res, repo: "https://github.com/example/res", commit: "1111111111111111111111111111111111111111", skill_path: "skills/res", profiles: [ui-reverse]}
+""",
+        encoding="utf-8",
+    )
+
+    def fake_git(_repo: str, _commit: str, destination: Path) -> None:
+        folder = destination / "skills" / "res"
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text("# res\n", encoding="utf-8")
+
+    monkeypatch.setattr(skills, "_sync_git", fake_git)
+    host = tmp_path / "srv-hermes"
+    skills.sync_skills(host, manifest, root)
+    container = tmp_path / "opt-data"
+    shutil.copytree(host, container, symlinks=True)
+    link = container / "profiles/ui-reverse/skills/res"
+    assert link.is_symlink()
+    assert (link / "SKILL.md").read_text(encoding="utf-8") == "# res\n"
+    inspected = skills._inspect_skill_link(container, "ui-reverse", "res")
+    assert inspected["error"] == ""
+    assert inspected["target"].startswith("../")
+    assert skills.load_skill(container, "ui-reverse", "res").startswith("# res")
 
 
 def test_named_skill_loads_real_file_and_missing_skill_is_clear(tmp_path: Path):

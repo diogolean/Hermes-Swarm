@@ -59,9 +59,10 @@ Windows notes are in [docs/local-windows.md](docs/local-windows.md). Installatio
    first line, and `git rev-parse HEAD`.
 
 The persistent cache is `/srv/hermes/skills-cache`; profile links are under
-`/srv/hermes/profiles/PROFILE/skills`. The containers see the same paths below
-`/opt/data`. SkillUI is installed locally in that cache with its exact npm
-version and SHA-512 integrity; it is never installed globally.
+`/srv/hermes/profiles/PROFILE/skills` as relative symlinks into that cache so
+they resolve both on the host (`/srv/hermes`) and in containers (`/opt/data`).
+SkillUI is installed locally in that cache with its exact npm version and
+SHA-512 integrity; it is never installed globally.
 
 ## Layout
 
