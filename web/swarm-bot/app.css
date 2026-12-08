@@ -9,7 +9,7 @@
   --shell-bg: #121212;
   --shell-line: #242424;
   --bubble-bg: #141414;
-  --bubble-user-bg: #1a1a1a;
+  --bubble-user-bg: #0d0d0d;
   --sidebar-bg: #000000;
   --sidebar-line: #161616;
   --teal: #1ecad3;
@@ -430,19 +430,20 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   flex-direction: column;
   gap: 14px;
   width: 100%;
-  max-width: min(88%, 50rem);
-  align-self: flex-start;
+  max-width: 100%;
+  align-self: stretch;
 }
 .chat-turn .bubble.assistant {
   align-self: flex-start;
-  width: 100%;
-  max-width: 100%;
+  width: auto;
+  max-width: min(88%, 50rem);
   margin-left: 0;
+  margin-right: auto;
 }
 .chat-turn .bubble.user {
   align-self: flex-end;
   width: auto;
-  max-width: 100%;
+  max-width: min(88%, 50rem);
   margin-left: auto;
   margin-right: 0;
   text-align: left;

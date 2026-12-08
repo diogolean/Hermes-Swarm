@@ -488,16 +488,24 @@ function drawTranscript({ preserveScroll, prevHeight, prevTop } = {}) {
 }
 
 function syncChatTurnWidths() {
-  const box = $("transcript");
-  if (!box) return;
-  for (const turn of box.querySelectorAll(".chat-turn")) {
-    const assistant = turn.querySelector(".bubble.assistant");
-    const user = turn.querySelector(".bubble.user");
-    if (!assistant || !user) continue;
-    user.style.width = "";
-    const width = Math.ceil(assistant.getBoundingClientRect().width);
-    if (width > 0) user.style.width = `${width}px`;
-  }
+  const apply = () => {
+    const box = $("transcript");
+    if (!box) return;
+    for (const turn of box.querySelectorAll(".chat-turn")) {
+      const assistant = turn.querySelector(".bubble.assistant");
+      const user = turn.querySelector(".bubble.user");
+      if (!assistant || !user) continue;
+      user.style.width = "";
+      assistant.style.width = "";
+      const width = Math.ceil(assistant.getBoundingClientRect().width);
+      if (width > 0) {
+        assistant.style.width = `${width}px`;
+        user.style.width = `${width}px`;
+      }
+    }
+  };
+  apply();
+  requestAnimationFrame(apply);
 }
 
 function showTranscriptLoading() {
