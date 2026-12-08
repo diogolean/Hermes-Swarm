@@ -398,8 +398,16 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   line-height: 1.5;
 }
 .bubble.assistant {
+  width: min(88%, 50rem);
+  max-width: min(88%, 50rem);
   border: 1px solid var(--herdz-turquoise-border);
   box-shadow: none;
+  overflow-x: clip;
+}
+.bubble.assistant > * {
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
 }
 .vision-seal { margin: 10px 0 0; color: var(--muted); font-size: 0.75rem; letter-spacing: 0.01em; }
 .bubble.user {
@@ -418,11 +426,12 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   word-break: break-word;
 }
 .bubble pre {
-  overflow-x: hidden;
-  overflow-y: visible;
+  display: block;
+  overflow: hidden;
   white-space: pre-wrap;
   width: 100%;
   max-width: 100%;
+  min-width: 0;
   box-sizing: border-box;
   margin: 12px 0 2px;
   background: #0a0a0a;
@@ -430,11 +439,15 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   border-radius: 12px;
   border: 1px solid #2a2a2a;
 }
+.bubble.assistant pre {
+  word-break: break-all;
+}
 .bubble pre code {
   display: block;
   white-space: inherit;
   overflow-wrap: anywhere;
-  word-break: break-word;
+  word-break: inherit;
+  max-width: 100%;
 }
 .send-status {
   display: flex; align-items: center; gap: 10px;
@@ -797,6 +810,7 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
   .model-pill--active { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .transcript { gap: 16px; padding-inline: 10px; }
   .bubble { max-width: 94%; }
+  .bubble.assistant { width: min(94%, 50rem); max-width: min(94%, 50rem); }
   .bubble.user { max-width: 88%; }
   .composer { padding: 0 10px max(10px, env(safe-area-inset-bottom)); }
   .composer textarea, .model-query, .login input { font-size: 16px; }
