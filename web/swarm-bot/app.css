@@ -889,6 +889,83 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 }
 .info-tabs button:hover { color: #d8d8d8; }
 .info-tabs button.is-active { background: #1c1c1c; color: #f2f2f2; }
+.session-context-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.session-context-head h3 { margin: 0 0 6px; font-size: 15px; }
+.session-clear {
+  flex: 0 0 auto;
+  border: 1px solid #5a3030;
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  background: color-mix(in srgb, #5a3030 45%, transparent);
+  color: #f0d6d2;
+  cursor: pointer;
+}
+.session-clear:hover:not(:disabled) {
+  background: color-mix(in srgb, #7a3838 62%, #2a1212);
+}
+.session-clear:disabled { opacity: 0.45; cursor: not-allowed; }
+.session-context-list {
+  display: grid;
+  gap: 8px;
+  max-height: min(58vh, 28rem);
+  overflow: auto;
+  padding-right: 4px;
+}
+.ctx-row {
+  border: 1px solid var(--shell-line);
+  border-radius: 10px;
+  padding: 8px 10px;
+  background: color-mix(in srgb, var(--shell-bg) 92%, #0a0a0a);
+}
+.ctx-row-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.ctx-role {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 2px 7px;
+  border-radius: 6px;
+}
+.ctx-role--user { background: #243538; color: #b8e8ee; }
+.ctx-role--assistant { background: #2a2620; color: #e8dcc0; }
+.ctx-chars { margin-left: auto; font-size: 11px; color: var(--muted); }
+.ctx-delete {
+  border: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: color-mix(in srgb, #5a3030 40%, transparent);
+  color: #e8cbc6;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ctx-delete:hover { background: color-mix(in srgb, #7a3838 55%, #2a1212); }
+.ctx-preview {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #cfcfcf;
+  max-height: 6.5rem;
+  overflow: hidden;
+}
 .info-body { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
 .media-buckets { margin-bottom: 6px; }
 .media-grid {

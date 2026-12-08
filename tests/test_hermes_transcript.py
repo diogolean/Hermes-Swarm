@@ -14,6 +14,7 @@ from hermes_swarm.google_connect import load_google_client, write_hermes_token
 from hermes_swarm.hermes_transcript import (
     append_turn,
     bind_thread,
+    clear_panel_session_context,
     deactivate_message,
     delete_panel_message,
     find_thread_session,
@@ -114,6 +115,19 @@ def test_read_transcript_page_returns_newest_window_and_older_pages(tmp_path: Pa
     older = read_transcript_page(db, "tg-general", limit=10, before_id=int(messages[0]["id"]))
     assert older["has_more"] is True
     assert older["messages"][0]["text"] == "msg-32"
+
+
+def test_clear_panel_session_context_soft_deletes_all_rows(tmp_path: Path):
+    home = tmp_path / "home"
+    home.mkdir()
+    db = home / "state.db"
+    _db(db)
+    agent = Agent(id="general", name="G", description="", instructions="", topic_id="1")
+    append_turn(db, "tg-general", "one", "reply-one")
+    append_turn(db, "tg-general", "two", "reply-two")
+    result = clear_panel_session_context(home, agent)
+    assert result["messages_cleared"] >= 2
+    assert read_transcript(db, "tg-general") == []
 
 
 def test_deactivate_message_hides_row_from_context(tmp_path: Path):

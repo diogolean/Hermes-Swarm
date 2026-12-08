@@ -605,6 +605,14 @@ async function deleteTranscriptMessage(messageId, item) {
     body: JSON.stringify({ agent: state.current, message_id: String(messageId) }),
   });
   state.transcript = history().filter((row) => String(row.id) !== String(messageId));
+  if (infoState.tab === "session") {
+    try {
+      await loadSessionContext();
+      renderInfo();
+    } catch (error) {
+      /* sidebar refresh is best-effort */
+    }
+  }
   drawTranscript();
   bumpAgent(state.current);
 }
@@ -2394,8 +2402,27 @@ $("agent-icon").addEventListener("change", async () => {
 });
 
 const infoKey = "cadu-info";
-const INFO_TABS = new Set(["context", "media", "runlog", "memory", "models", "cron", "mcp", "skills"]);
-const infoState = { tab: "context", filter: "all", mediaBucket: "inbound", query: "", shown: 24, data: null, avatarAgent: "", runFocus: "" };
+const INFO_TABS = new Set(["dash", "session", "media", "runlog", "models", "cron", "mcp", "skills"]);
+const infoState = {
+  tab: "dash",
+  filter: "all",
+  mediaBucket: "inbound",
+  query: "",
+  shown: 24,
+  data: null,
+  avatarAgent: "",
+  runFocus: "",
+  sessionAgent: "",
+  sessionMessages: null,
+  sessionHasMore: false,
+  sessionMeta: null,
+};
+
+function normalizeInfoTab(tab) {
+  if (tab === "context") return "dash";
+  if (tab === "memory") return "session";
+  return tab;
+}
 
 function saveInfo() {
   const saved = readBox(infoKey);
@@ -2409,7 +2436,8 @@ function applyInfo() {
   const saved = readBox(infoKey);
   const width = Math.min(520, Math.max(280, Number(saved.width) || 340));
   document.documentElement.style.setProperty("--info-width", `${width}px`);
-  infoState.tab = INFO_TABS.has(saved.tab) ? saved.tab : "context";
+  const storedTab = normalizeInfoTab(saved.tab || "");
+  infoState.tab = INFO_TABS.has(storedTab) ? storedTab : "dash";
   const open = Boolean(saved.open);
   $("app").classList.toggle("has-info", open);
   $("info-panel").hidden = !open;
@@ -2442,16 +2470,16 @@ function renderInfo() {
   }
   const body = $("info-body");
   if (infoState.tab === "runlog") body.innerHTML = runLogHtml(data);
-  else if (infoState.tab === "memory") body.innerHTML = memoryHtml(data);
+  else if (infoState.tab === "session") body.innerHTML = sessionContextHtml();
   else if (infoState.tab === "models") body.innerHTML = modelsHtml(agent, data);
   else if (infoState.tab === "cron") body.innerHTML = jobsHtml(data);
   else if (infoState.tab === "mcp") body.innerHTML = mcpHtml(data);
   else if (infoState.tab === "skills") body.innerHTML = skillsHtml(data);
   else if (infoState.tab === "media") body.innerHTML = mediaHtml(data);
-  else body.innerHTML = contextHtml(data, agent);
+  else body.innerHTML = dashHtml(data, agent);
 }
 
-function contextHtml(data, agent) {
+function dashHtml(data, agent) {
   const danger = agent.id === "general" ? "" : `
     <details class="info-danger">
       <summary>Danger zone</summary>
@@ -2462,7 +2490,7 @@ function contextHtml(data, agent) {
   return `<form id="context-form" class="info-card info-form">
     <label>Display name<input name="name" value="${escapeHtml(agent.name)}"></label>
     <label>Description<textarea name="description" rows="2">${escapeHtml(data.description || "")}</textarea></label>
-    <label>Agent context<textarea name="instructions" rows="10">${escapeHtml(data.instructions || "")}</textarea></label>
+    <label>Agent instructions<textarea name="instructions" rows="10">${escapeHtml(data.instructions || "")}</textarea></label>
     <button type="submit">Save changes</button>
     <span class="info-save-status" role="status"></span>
   </form>${danger}`;
@@ -2540,13 +2568,87 @@ function jobsHtml(data) {
     </form>`;
 }
 
-function memoryHtml(data) {
-  return `<form id="memory-form" class="info-card info-form">
-    <label>Memory<textarea name="memory" rows="12">${escapeHtml(data.memory || "")}</textarea></label>
-    <label class="check"><input name="enabled" type="checkbox" ${data.memory_enabled ? "checked" : ""}> Enable memory for this agent</label>
-    <button type="submit">Save memory</button>
-    <span class="info-save-status" role="status"></span>
-  </form>`;
+function sessionContextHtml() {
+  const rows = (infoState.sessionMessages || []).filter((row) => matchesQuery(row.text));
+  const totalChars = rows.reduce((sum, row) => sum + String(row.text || "").length, 0);
+  const estTokens = Math.round(totalChars / 4);
+  const sessionLabel = escapeHtml(String(infoState.sessionMeta?.session || "—"));
+  const windowNote =
+    rows.length > 40
+      ? `<p class="hint">Each turn sends the latest <strong>40</strong> active messages to the model. Older rows stay in storage until you delete them.</p>`
+      : "";
+  const list = rows
+    .map((row) => {
+      const preview = String(row.text || "").replace(/\s+/g, " ").trim();
+      const short = preview.length > 240 ? `${preview.slice(0, 240)}…` : preview;
+      const chars = String(row.text || "").length.toLocaleString();
+      return `<article class="ctx-row">
+      <header class="ctx-row-head">
+        <span class="ctx-role ctx-role--${escapeHtml(row.role)}">${escapeHtml(row.role)}</span>
+        <span class="ctx-chars">${chars} chars</span>
+        <button type="button" class="ctx-delete" data-session-delete="${escapeHtml(String(row.id))}" title="Delete message" aria-label="Delete message">×</button>
+      </header>
+      <pre class="ctx-preview">${escapeHtml(short)}</pre>
+    </article>`;
+    })
+    .join("");
+  return `<section class="info-card session-context-card">
+    <div class="session-context-head">
+      <div>
+        <h3>Session context</h3>
+        <p class="hint">Hermes chat history for this agent (<code>state.db</code>). Shared with the linked Telegram topic when one exists.</p>
+        <p class="hint">${rows.length} messages · ~${estTokens.toLocaleString()} est. tokens · session <code>${sessionLabel}</code>${infoState.sessionHasMore ? " · showing latest page" : ""}</p>
+      </div>
+      <button type="button" class="session-clear" id="session-clear-all" ${rows.length ? "" : "disabled"}>Delete all context</button>
+    </div>
+    ${windowNote}
+    <div class="session-context-list">${list || `<p class="hint">No messages stored for this session yet.</p>`}</div>
+  </section>`;
+}
+
+async function loadSessionContext() {
+  const agent = currentAgent();
+  if (!agent) return;
+  const data = await api(`/api/transcript?agent=${encodeURIComponent(agent.id)}&limit=120`);
+  infoState.sessionAgent = agent.id;
+  infoState.sessionMessages = data.messages || [];
+  infoState.sessionHasMore = Boolean(data.has_more);
+  infoState.sessionMeta = { session: data.session || "", profile: data.profile || "" };
+}
+
+async function clearAllSessionContext() {
+  if (
+    !window.confirm(
+      "Delete all session context for this agent? Every stored user and assistant message will be removed from model history. Linked output files for these turns will be removed. Uploaded inbox files are kept. This cannot be undone.",
+    )
+  ) {
+    return;
+  }
+  await api("/api/transcript/clear", {
+    method: "POST",
+    body: JSON.stringify({ agent: state.current }),
+  });
+  infoState.sessionMessages = [];
+  await loadTranscript({ preserveLocal: false });
+  await loadSessionContext();
+  renderInfo();
+  drawTranscript();
+  bumpAgent(state.current);
+}
+
+async function deleteSessionContextMessage(messageId) {
+  const item = (infoState.sessionMessages || []).find((row) => String(row.id) === String(messageId));
+  if (!item) return;
+  if (!window.confirm(deleteMessageConfirmText(item))) return;
+  await api("/api/transcript/delete", {
+    method: "POST",
+    body: JSON.stringify({ agent: state.current, message_id: String(messageId) }),
+  });
+  state.transcript = history().filter((row) => String(row.id) !== String(messageId));
+  await loadSessionContext();
+  renderInfo();
+  drawTranscript();
+  bumpAgent(state.current);
 }
 
 function mcpHtml(data) {
@@ -2639,7 +2741,12 @@ async function loadInfo() {
   const agent = currentAgent();
   if (!agent) return;
   try {
+    if (infoState.sessionAgent && infoState.sessionAgent !== agent.id) {
+      infoState.sessionMessages = null;
+      infoState.sessionAgent = "";
+    }
     infoState.data = await api(`/api/agent-panel?agent=${encodeURIComponent(agent.id)}`);
+    if (infoState.tab === "session") await loadSessionContext();
     $("info-error").textContent = "";
     renderInfo();
   } catch (error) {
@@ -2769,12 +2876,19 @@ $("info-query").addEventListener("input", () => {
   infoState.query = $("info-query").value;
   renderInfo();
 });
-$("info-tabs").addEventListener("click", (event) => {
+$("info-tabs").addEventListener("click", async (event) => {
   const tab = event.target.closest("button");
   if (!tab) return;
-  infoState.tab = tab.dataset.info;
+  infoState.tab = normalizeInfoTab(tab.dataset.info || "");
   infoState.shown = 1;
   saveInfo();
+  if (infoState.tab === "session") {
+    try {
+      await loadSessionContext();
+    } catch (error) {
+      $("info-error").textContent = error.message;
+    }
+  }
   renderInfo();
 });
 $("info-body").addEventListener("click", async (event) => {
@@ -2810,6 +2924,15 @@ $("info-body").addEventListener("click", async (event) => {
     if (cron.dataset.cron === "pause" || cron.dataset.cron === "resume" || cron.dataset.cron === "run") {
       await panelAction({ kind: `cron-${cron.dataset.cron}`, id });
     }
+    return;
+  }
+  if (event.target.id === "session-clear-all") {
+    await clearAllSessionContext();
+    return;
+  }
+  const sessionDelete = event.target.closest("[data-session-delete]");
+  if (sessionDelete) {
+    await deleteSessionContextMessage(sessionDelete.dataset.sessionDelete || "");
     return;
   }
   if (event.target.id === "info-archive") {
@@ -2891,14 +3014,6 @@ $("info-body").addEventListener("submit", async (event) => {
       await loadInfo();
       const status = $("info-body").querySelector(".info-save-status");
       if (status) status.textContent = "Installed";
-      return;
-    }
-    if (form.id === "memory-form") {
-      const agent = currentAgent();
-      await api("/api/settings", { method: "POST", body: JSON.stringify({ agent: agent.id, kind: "memory", enabled: form.enabled.checked }) });
-      await panelAction({ kind: "memory", text: form.memory.value });
-      const status = $("info-body").querySelector(".info-save-status");
-      if (status) status.textContent = "Saved";
       return;
     }
     if (form.id === "context-form") {

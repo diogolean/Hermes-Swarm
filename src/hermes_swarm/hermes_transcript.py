@@ -197,6 +197,55 @@ def deactivate_message(db: Path, session_id: str, message_id: str) -> bool:
         return False
 
 
+def deactivate_session_messages(db: Path, session_id: str) -> int:
+    if not db.is_file() or not session_id:
+        return 0
+    try:
+        connection = sqlite3.connect(db)
+        try:
+            columns = _columns(connection, "messages")
+            if "session_id" not in columns:
+                return 0
+            if "active" in columns:
+                cur = connection.execute(
+                    "update messages set active = 0 where session_id = ? and role in ('user', 'assistant') and ifnull(active, 1) = 1",
+                    (session_id,),
+                )
+            else:
+                cur = connection.execute(
+                    "delete from messages where session_id = ? and role in ('user', 'assistant')",
+                    (session_id,),
+                )
+            connection.commit()
+            return int(cur.rowcount or 0)
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        return 0
+
+
+def clear_panel_session_context(home: Path | None, agent: Agent) -> dict[str, object]:
+    if home is None:
+        raise ValueError("hermes home is not configured")
+    api_profile, session_id = resolve_chat_target(home, agent)
+    db = db_for_profile(home, api_profile)
+    path = _run_links_path(home, agent.id)
+    _runs, exports = _load_panel_sidecar(path)
+    removed_files = 0
+    for export in exports.values():
+        if isinstance(export, dict) and export.get("path"):
+            if _unlink_attachment_file(home, str(export["path"])):
+                removed_files += 1
+    _save_panel_sidecar(path, {}, {})
+    cleared = deactivate_session_messages(db, session_id)
+    return {
+        "ok": True,
+        "session": session_id,
+        "messages_cleared": cleared,
+        "removed_export_files": removed_files,
+    }
+
+
 def delete_panel_message(home: Path | None, agent: Agent, message_id: str) -> dict[str, object]:
     """Remove one stored message from model context. Drops output files linked to that turn."""
     if home is None:
