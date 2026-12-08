@@ -753,11 +753,15 @@ button.turn-meta-download {
   cursor: not-allowed;
 }
 #composer .chat-stop .stop-icon-fill { fill: #e84545; }
-#composer .chat-stop:not(.is-live) {
-  opacity: 0.72;
-}
-#composer .chat-stop.is-live {
+#composer .chat-stop:not(.is-live) { opacity: 0.82; }
+#composer .chat-stop:hover {
   opacity: 1;
+  background: #222;
+  border-color: color-mix(in srgb, #c85050 52%, #888);
+  box-shadow: 0 0 0 1px color-mix(in srgb, #e06060 22%, transparent);
+}
+#composer .chat-stop:not(.is-live):hover .stop-icon-fill { fill: #f25555; }
+#composer .chat-stop.is-live {
   border-color: #a05050;
   background: #2a1414;
   box-shadow: 0 0 0 1px rgba(255, 120, 120, 0.22);
@@ -768,6 +772,14 @@ button.turn-meta-download {
   box-shadow: 0 0 0 1px rgba(255, 150, 150, 0.35);
 }
 #composer .chat-stop.is-live .stop-icon-fill { fill: #ff5555; }
+#composer .send .send-arrow {
+  transition: transform 0.14s ease;
+  transform-origin: center;
+}
+#composer .send:active:not(:disabled) .send-arrow,
+#composer .send.is-pressed .send-arrow {
+  transform: translateY(3px);
+}
 .qa-arm {
   border: 1px solid #2a2a2a; background: #1e1e1e; color: #cfcfcf; border-radius: 999px;
   padding: 4px 10px; font-size: 11px; height: 34px; flex: 0 0 auto;
