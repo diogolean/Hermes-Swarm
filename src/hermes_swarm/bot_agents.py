@@ -217,6 +217,38 @@ def parse_model_command(text: str) -> str | None:
     return None
 
 
+def parse_qa_command(text: str) -> str | None:
+    from hermes_swarm.model_catalog import valid_model_id
+
+    parts = text.strip().split()
+    if len(parts) >= 2 and parts[0].lower() == "/qa" and valid_model_id(parts[1]):
+        return parts[1]
+    return None
+
+
+def parse_per_turn_models(message: str) -> tuple[dict[str, str], str]:
+    """One-shot /modelo, /flash, /v4, /hydrogen and /qa lines are stripped and do not change saved defaults."""
+    overrides: dict[str, str] = {}
+    kept: list[str] = []
+    for line in (message or "").splitlines():
+        text = line.strip()
+        if not text:
+            kept.append(line)
+            continue
+        qa = parse_qa_command(text)
+        if qa:
+            overrides["qa"] = qa
+            continue
+        if text.split()[0].startswith("/"):
+            model = parse_model_command(text)
+            if model is not None:
+                overrides["principal"] = model
+                continue
+        kept.append(line)
+    cleaned = "\n".join(kept).strip()
+    return overrides, cleaned if cleaned else (message or "").strip()
+
+
 def gateway_override(model: str) -> dict[str, str] | None:
     """Persisted gateway override. Flash clears it so the config default stays flash."""
     from hermes_swarm.model_catalog import valid_model_id

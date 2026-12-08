@@ -16,6 +16,7 @@ from pathlib import Path
 from hermes_swarm.bot_agents import Agent
 from hermes_swarm.hermes_transcript import read_transcript, resolve_chat_target, db_for_profile
 from hermes_swarm.native_settings import NativeSettingsError, profile_root, view
+from hermes_swarm.agent_models import public_agent_models
 from hermes_swarm.run_log import list_runs
 
 _CRON = re.compile(r"^(\S+\s+){4}\S+$")
@@ -64,6 +65,7 @@ def panel_view(home: Path, agent: Agent) -> dict:
         "run_logs": list_runs(home, agent.id, limit=8),
         "library": library_files(home, agent.id, session_id),
         "jobs": [_public_job(job) for job in _jobs(home, agent.id)],
+        "models": public_agent_models(home, agent.id),
     }
 
 

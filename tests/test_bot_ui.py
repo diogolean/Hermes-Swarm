@@ -283,7 +283,7 @@ def test_ui_login_model_toggle_and_loopback(tmp_path: Path):
     assert "DeepSeek V4 Flash" in page
     assert "Gerar BUILD.md" not in page
     assert "Attach file" in page
-    assert "pass through Gemini vision" in page
+    assert "provedores com chave" in page
     assert "Toolsets" in page
     assert "Memory" in page
     assert "Cron Jobs" in page

@@ -1,5 +1,5 @@
 const tools = ["web", "memory", "todo", "clarify", "file", "terminal", "vision"];
-const state = { agents: [], current: "general", model: "deepseek-flash", creating: false, transcript: [], catalog: { models: [], favorites: [] } };
+const state = { agents: [], current: "general", model: "deepseek-flash", creating: false, transcript: [], catalog: { models: [], favorites: [], chat_models: [] }, agentModels: { principal: "deepseek-flash", qa: "deepseek-flash", qa_enabled: false, qa_rounds: 1, available: [] }, qaArm: false };
 let lastRetry = null;
 const KNOWN_MODELS = {
   "deepseek-flash": "DeepSeek V4 Flash",
@@ -149,11 +149,13 @@ function bubbleHtml(item) {
   if (item.role === "error") {
     return `<p class="chat-error">${escapeHtml(text)}</p><button type="button" class="chat-retry" data-retry="1">Retry</button>`;
   }
-  const mark = text.match(/\n\n(lido por Gemini [^\n]+)\s*$/);
-  const body = mark ? text.slice(0, mark.index) : text;
+  const qaSplit = text.split(/\nQA \(/);
+  const mark = (qaSplit[0] || "").match(/\n\n(lido por Gemini [^\n]+)\s*$/);
+  const body = mark ? qaSplit[0].slice(0, mark.index) : qaSplit[0];
   const rendered = item.role === "assistant" ? renderMarkdown(body) : escapeHtml(body);
   const seal = mark ? `<p class="vision-seal">${escapeHtml(mark[1])}</p>` : "";
-  return rendered + seal;
+  const qa = qaSplit[1] ? `<aside class="qa-card"><strong>QA</strong><pre>${escapeHtml("QA (" + qaSplit.slice(1).join("\nQA ("))}</pre></aside>` : "";
+  return rendered + seal + qa;
 }
 
 function drawTranscript() {
@@ -408,9 +410,20 @@ async function selectAgent(id) {
   drawTranscript();
   const data = await api(`/api/model?session=${encodeURIComponent(sessionKey())}`);
   showModel(data.model);
+  await loadAgentModels();
   document.body.dataset.agent = id;
   $("sidebar").classList.remove("is-open");
   if (!$("info-panel").hidden) await loadInfo();
+}
+
+async function loadAgentModels() {
+  try {
+    const data = await api(`/api/settings?agent=${encodeURIComponent(state.current)}`);
+    if (data.models) state.agentModels = data.models;
+    drawQaArm();
+  } catch (error) {
+    drawQaArm();
+  }
 }
 
 async function setModel(model, provider) {
@@ -596,8 +609,17 @@ async function sendComposerMessage(text, files) {
     }
     const data = await api("/api/chat", {
       method: "POST",
-      body: JSON.stringify({ agent: state.current, message: trimmed, session: sessionKey(), staged, progress }),
+      body: JSON.stringify({
+        agent: state.current,
+        message: trimmed,
+        session: sessionKey(),
+        staged,
+        progress,
+        qa: state.qaArm || Boolean(state.agentModels.qa_enabled),
+      }),
     });
+    state.qaArm = false;
+    drawQaArm();
     pendingFiles.splice(0, pendingFiles.length);
     $("message").value = "";
     growMessage();
@@ -628,6 +650,21 @@ async function sendComposerMessage(text, files) {
     drawTranscript();
   }
 }
+
+function drawQaArm() {
+  const button = $("qa-arm");
+  if (!button) return;
+  const name = labelOf(state.agentModels.qa || "deepseek-flash");
+  const on = state.qaArm || Boolean(state.agentModels.qa_enabled);
+  button.textContent = on ? `QA · ${name}` : `QA`;
+  button.title = on ? `QA on · ${name}` : `QA off · ${name}`;
+  button.setAttribute("aria-pressed", on ? "true" : "false");
+}
+
+$("qa-arm").addEventListener("click", () => {
+  state.qaArm = !state.qaArm;
+  drawQaArm();
+});
 
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -777,13 +814,38 @@ $("regen").addEventListener("click", async () => {
   drawAgents();
   fillEditor();
 });
+function chatModelOptions() {
+  const rows = (state.agentModels.available || []).length
+    ? state.agentModels.available
+    : (state.catalog.chat_models || state.catalog.models || []).filter((item) => item.kind !== "media");
+  return rows;
+}
+
+function fillAgentModelSelects(principalSelect, qaSelect, saved) {
+  const rows = chatModelOptions();
+  const principal = (saved && saved.principal) || state.model || state.agentModels.principal || "deepseek-flash";
+  const qa = (saved && saved.qa) || state.agentModels.qa || "deepseek-flash";
+  const options = (selected) => rows.map((item) => `<option value="${escapeHtml(item.id)}" ${item.id === selected ? "selected" : ""}>${escapeHtml(item.label || item.id)}</option>`).join("");
+  if (principalSelect) principalSelect.innerHTML = options(principal) || `<option value="${escapeHtml(principal)}">${escapeHtml(labelOf(principal))}</option>`;
+  if (qaSelect) qaSelect.innerHTML = options(qa) || `<option value="${escapeHtml(qa)}">${escapeHtml(labelOf(qa))}</option>`;
+}
+
 function renderConfig(data) {
-  const skills = (data.skills || []).map((item) => `<li>${escapeHtml(item.name)} <button type="button" data-skill="${escapeHtml(item.name)}" data-enabled="${item.enabled ? "0" : "1"}">${item.enabled ? "Disable" : "Enable"}</button></li>`).join("") || "<li>No skills installed</li>";
+  const skills = (data.skills || []).map((item) => {
+    const status = item.status || (item.enabled ? "enabled" : "disabled");
+    const note = item.error || item.note || item.description || status;
+    return `<li>${escapeHtml(item.name)} <span class="skill-status">${escapeHtml(status)}</span> ${item.enabled ? "" : ""}<small>${escapeHtml(note)}</small> <button type="button" data-skill="${escapeHtml(item.name)}" data-enabled="${item.enabled ? "0" : "1"}">${item.enabled ? "Disable" : "Enable"}</button></li>`;
+  }).join("") || "<li>No skills installed</li>";
   const mcp = (data.mcp || []).map((item) => `<li>${escapeHtml(item.name)} ${escapeHtml(item.url)} <button type="button" data-mcp="${escapeHtml(item.name)}">Remove</button></li>`).join("") || "<li>No MCP servers</li>";
   const enabled = ((data.toolsets && data.toolsets.enabled) || []).map((name) => `<li>${escapeHtml(name)} <button type="button" data-tool="${escapeHtml(name)}" data-enabled="0">Disable</button></li>`).join("");
   const disabled = ((data.toolsets && data.toolsets.disabled) || []).map((name) => `<li>${escapeHtml(name)} <button type="button" data-tool="${escapeHtml(name)}" data-enabled="1">Enable</button></li>`).join("");
-  $("cfg-agent").textContent = data.agent || state.current;
+  if ($("cfg-agent")) $("cfg-agent").textContent = data.agent || state.current;
   $("cfg-skills").innerHTML = skills;
+  if (data.models) state.agentModels = data.models;
+  fillAgentModelSelects($("cfg-principal"), $("cfg-qa"), data.models);
+  if ($("cfg-qa-enabled") && data.models) $("cfg-qa-enabled").checked = Boolean(data.models.qa_enabled);
+  if ($("cfg-qa-rounds") && data.models) $("cfg-qa-rounds").value = String(data.models.qa_rounds || 1);
+  drawQaArm();
   $("cfg-mcp").innerHTML = mcp;
   $("cfg-tools").innerHTML = enabled + disabled || "<li>No toolsets available</li>";
   $("cfg-memory").checked = Boolean(data.memory_enabled);
@@ -808,8 +870,10 @@ async function openSettings() {
       api("/api/tasks"),
     ]);
     renderConfig(native);
+    state.catalog = { ...state.catalog, ...models };
     const providers = models.providers || [];
     $("cfg-models").innerHTML = providers.map((item) => `<li>${escapeHtml(item.label || item.id)}: ${escapeHtml(item.status || (item.connected ? "Connected" : "Not connected"))}</li>`).join("") || "<li>No providers</li>";
+    fillAgentModelSelects($("cfg-principal"), $("cfg-qa"), native.models);
     const pending = [...(tasks.approvals || []), ...(tasks.tasks || [])];
     $("tasks").innerHTML = pending.length
       ? pending.map((item) => `<li>${escapeHtml(item.title || item.name || "task")}</li>`).join("")
@@ -890,6 +954,33 @@ $("cfg-cron-toggle").addEventListener("click", async () => {
   const enabled = $("cfg-cron").dataset.enabled !== "1";
   try {
     renderConfig(await api("/api/settings", { method: "POST", body: JSON.stringify({ agent: state.current, kind: "toolset", name: "cronjob", enabled }) }));
+  } catch (error) {
+    $("cfg-error").textContent = error.message;
+  }
+});
+$("cfg-agent-models").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const principal = $("cfg-principal").value;
+  const qa = $("cfg-qa").value;
+  if (principal === qa) {
+    $("cfg-error").textContent = "Principal and QA cannot be the same model";
+    return;
+  }
+  try {
+    const saved = await api("/api/settings", {
+      method: "POST",
+      body: JSON.stringify({
+        agent: state.current,
+        kind: "models",
+        principal,
+        qa,
+        qa_enabled: $("cfg-qa-enabled").checked,
+        qa_rounds: Number($("cfg-qa-rounds").value || 1),
+      }),
+    });
+    renderConfig(saved);
+    await setModel(principal, providerOf(principal));
+    $("cfg-error").textContent = "";
   } catch (error) {
     $("cfg-error").textContent = error.message;
   }
@@ -1320,14 +1411,18 @@ function mcpHtml(data) {
 }
 
 function skillsHtml(data) {
-  const skills = (data.skills || []).filter((item) => matchesQuery(item.name)).map((item) => `
+  const skills = (data.skills || []).filter((item) => matchesQuery(item.name)).map((item) => {
+    const status = item.status || (item.enabled ? "enabled" : item.installed ? "installed" : "error");
+    const detail = [status, item.note || item.error || item.description || ""].filter(Boolean).join(" · ");
+    return `
     <label class="lib-row skill-row ${item.enabled ? "" : "is-disabled"}">
-      <input type="checkbox" data-skill="${escapeHtml(item.name)}" ${item.enabled ? "checked" : ""}>
+      <input type="checkbox" data-skill="${escapeHtml(item.name)}" ${item.enabled ? "checked" : ""} ${status === "disabled" && !item.installed ? "disabled" : ""}>
       <span class="skill-copy">
-        <span class="skill-heading"><strong>${escapeHtml(item.name)}</strong>${item.sha ? `<code>${escapeHtml(item.sha.slice(0, 7))}</code>` : ""}</span>
-        <small>${escapeHtml(item.description || item.status || "Installed")}</small>
+        <span class="skill-heading"><strong>${escapeHtml(item.name)}</strong><code class="skill-status">${escapeHtml(status)}</code>${item.sha ? `<code>${escapeHtml(item.sha.slice(0, 7))}</code>` : ""}</span>
+        <small>${escapeHtml(detail)}</small>
       </span>
-    </label>`).join("");
+    </label>`;
+  }).join("");
   const enabled = new Set((data.toolsets && data.toolsets.enabled) || []);
   const disabled = (data.toolsets && data.toolsets.disabled) || [];
   const names = [...enabled, ...disabled].filter((name) => matchesQuery(name));
@@ -1360,7 +1455,10 @@ function runLogHtml(data) {
 }
 
 function modelsHtml(agent, data) {
-  const options = Object.entries(KNOWN_MODELS).map(([id, label]) => `<option value="${id}" ${id === state.model ? "selected" : ""}>${escapeHtml(label)}</option>`).join("");
+  if (data.models) state.agentModels = data.models;
+  const saved = data.models || state.agentModels;
+  const rows = (saved.available || chatModelOptions());
+  const optionList = (selected) => (rows.length ? rows : Object.entries(KNOWN_MODELS).map(([id, label]) => ({ id, label }))).map((item) => `<option value="${escapeHtml(item.id)}" ${item.id === selected ? "selected" : ""}>${escapeHtml(item.label || item.id)}</option>`).join("");
   const config = data.study_config || {};
   const selected = (value, fallback) => (value || fallback);
   const study = agent.id === "ui-reverse" ? `
@@ -1369,7 +1467,10 @@ function modelsHtml(agent, data) {
     <label>BUILD.md writer<select name="reason_model"><option value="deepseek-v4-pro" ${selected(config.reason_model, "deepseek-v4-pro") === "deepseek-v4-pro" ? "selected" : ""}>DeepSeek V4 Pro</option><option value="deepseek-flash" ${config.reason_model === "deepseek-flash" ? "selected" : ""}>DeepSeek V4 Flash</option><option value="gemini-4-hydrogen" ${config.reason_model === "gemini-4-hydrogen" ? "selected" : ""}>Gemini 4 Hydrogen · Google</option></select></label>
     <label>Reasoning effort<select name="reasoning_effort"><option value="low" ${config.reasoning_effort === "low" ? "selected" : ""}>Low</option><option value="high" ${selected(config.reasoning_effort, "high") === "high" ? "selected" : ""}>High</option><option value="max" ${config.reasoning_effort === "max" ? "selected" : ""}>Max</option></select></label>` : "";
   return `<form id="models-form" class="info-card info-form">
-    <label>Conversation model<select name="model">${options}</select></label>
+    <label>Modelo principal<select name="principal">${optionList(saved.principal || state.model || "deepseek-flash")}</select></label>
+    <label>Modelo QA<select name="qa">${optionList(saved.qa || "deepseek-flash")}</select></label>
+    <label class="check"><input name="qa_enabled" type="checkbox" ${saved.qa_enabled ? "checked" : ""}> QA (modelo juiz)</label>
+    <label>Rodadas QA<select name="qa_rounds"><option value="1" ${String(saved.qa_rounds || 1) === "1" ? "selected" : ""}>1</option><option value="2" ${String(saved.qa_rounds) === "2" ? "selected" : ""}>2</option></select></label>
     ${study}
     <button type="submit">Save models</button>
     <span class="info-save-status" role="status"></span>
@@ -1591,8 +1692,26 @@ $("info-body").addEventListener("submit", async (event) => {
     }
     if (form.id === "models-form") {
       const agent = currentAgent();
-      const model = form.model.value;
-      if (model && model !== state.model) await setModel(model, providerOf(model));
+      const principal = form.principal.value;
+      const qa = form.qa.value;
+      if (principal === qa) {
+        $("info-error").textContent = "Principal and QA cannot be the same model";
+        return;
+      }
+      await api("/api/settings", {
+        method: "POST",
+        body: JSON.stringify({
+          agent: agent.id,
+          kind: "models",
+          principal,
+          qa,
+          qa_enabled: form.qa_enabled.checked,
+          qa_rounds: Number(form.qa_rounds.value || 1),
+        }),
+      });
+      await setModel(principal, providerOf(principal));
+      state.agentModels = { ...state.agentModels, principal, qa, qa_enabled: form.qa_enabled.checked, qa_rounds: Number(form.qa_rounds.value || 1) };
+      drawQaArm();
       if (agent.id === "ui-reverse" && form.vision_model) {
         await api("/api/ui-reverse/config", {
           method: "POST",

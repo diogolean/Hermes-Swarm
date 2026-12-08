@@ -1127,6 +1127,7 @@ class BotHandler(BaseHTTPRequestHandler):
             raise BotUIError(str(exc)) from None
 
     def _save_settings(self) -> None:
+        from hermes_swarm.agent_models import AgentModelError, connected_chat_models, public_agent_models, save_agent_models
         from hermes_swarm.native_settings import (
             NativeSettingsError,
             add_mcp,
@@ -1134,6 +1135,7 @@ class BotHandler(BaseHTTPRequestHandler):
             set_memory,
             set_skill,
             set_toolset,
+            view,
         )
 
         body = self._read_json()
@@ -1151,9 +1153,24 @@ class BotHandler(BaseHTTPRequestHandler):
                 saved = set_toolset(home, agent, str(body.get("name") or ""), bool(body.get("enabled")))
             elif kind == "memory":
                 saved = set_memory(home, agent, bool(body.get("enabled")))
+            elif kind == "models":
+                available = [item["id"] for item in connected_chat_models(home)]
+                save_agent_models(
+                    home,
+                    agent,
+                    principal=str(body.get("principal") or ""),
+                    qa=str(body.get("qa") or ""),
+                    qa_enabled=bool(body.get("qa_enabled")),
+                    qa_rounds=int(body.get("qa_rounds") or 1),
+                    available=available or None,
+                )
+                set_session_model(self.directory.sessions, f"panel:{agent}", str(body.get("principal") or ""))
+                self.directory.save()
+                saved = view(home, agent)
+                saved["models"] = public_agent_models(home, agent)
             else:
                 raise BotUIError("setting kind is invalid")
-        except NativeSettingsError as exc:
+        except (NativeSettingsError, AgentModelError) as exc:
             raise BotUIError(str(exc)) from None
         self._json(200, saved)
 
@@ -1187,13 +1204,17 @@ class BotHandler(BaseHTTPRequestHandler):
         if runner is not None:
             return runner(source, output, model)
         from hermes_swarm.cli import _file_secret
-        from hermes_swarm.skills import load_skill
+        from hermes_swarm.skills import SkillNotFound, load_skill
         from hermes_swarm.ui_reverse import run_study
 
         chosen = study_config(options)
         home = getattr(self, "hermes_home", None)
         if home is None:
             raise BotUIError("study output is not configured")
+        try:
+            method_skill = load_skill(home, "ui-reverse", "res")
+        except SkillNotFound as exc:
+            raise BotUIError(str(exc)) from None
         return run_study(
             source,
             output,
@@ -1203,7 +1224,7 @@ class BotHandler(BaseHTTPRequestHandler):
             vision_model=chosen["vision_model"],
             review_model=chosen["review_model"],
             reasoning_effort=chosen["reasoning_effort"],
-            method_skill=load_skill(home, "ui-reverse", "res"),
+            method_skill=method_skill,
         )
 
     def _models_view(self) -> dict:
@@ -1222,6 +1243,9 @@ class BotHandler(BaseHTTPRequestHandler):
         opener = getattr(self, "urlopen", urllib.request.urlopen)
         view = catalog_view(home, opener=opener)
         view.pop("owners", None)
+        from hermes_swarm.agent_models import connected_chat_models
+
+        view["chat_models"] = connected_chat_models(home)
         return view
 
     def _remember_model_provider(self, model: str, provider: str) -> None:
@@ -1268,11 +1292,13 @@ class BotHandler(BaseHTTPRequestHandler):
     def _read_chat_body(self) -> tuple[str, str, str, list[tuple[str, bytes]], str, str]:
         from hermes_swarm.attachments import parse_chat_upload
 
+        self._qa_this_turn = False
         content_type = self.headers.get("Content-Type") or ""
         if "multipart/form-data" in content_type:
             length = int(self.headers.get("Content-Length") or "0")
             self._upload_too_large(length)
             fields, files = parse_chat_upload(content_type, self.rfile.read(length))
+            self._qa_this_turn = str(fields.get("qa") or "").lower() in {"1", "true", "yes"}
             return (
                 str(fields.get("agent") or ""),
                 str(fields.get("message") or "").strip(),
@@ -1282,6 +1308,7 @@ class BotHandler(BaseHTTPRequestHandler):
                 str(fields.get("progress") or ""),
             )
         body = self._read_json()
+        self._qa_this_turn = bool(body.get("qa"))
         return (
             str(body.get("agent") or ""),
             str(body.get("message") or "").strip(),
@@ -1603,6 +1630,8 @@ class BotHandler(BaseHTTPRequestHandler):
                     session_key=session_key,
                     reply_prefix=prefix,
                     reply_footer=str(vision.get("seal") or ""),
+                    qa=bool(getattr(self, "_qa_this_turn", False)),
+                    files=[Path(item[0]).name for item in (prepared or [])],
                 )
             except BotUIError as exc:
                 if progress and home is not None:
@@ -1632,10 +1661,31 @@ class BotHandler(BaseHTTPRequestHandler):
                     progress,
                     "model",
                     "ok",
-                    model=model,
+                    model=result.get("model") or model,
                     ms=(time_mod.time() - model_started) * 1000,
                     secrets=secrets,
                 )
+            qa_block = result.get("qa") if isinstance(result.get("qa"), dict) else None
+            if progress and home is not None and qa_block:
+                for step in qa_block.get("steps") or []:
+                    if not isinstance(step, dict):
+                        continue
+                    tokens = step.get("tokens") if isinstance(step.get("tokens"), dict) else {}
+                    add_step(
+                        home,
+                        profile,
+                        progress,
+                        str(step.get("name") or "qa"),
+                        "ok",
+                        model=str(step.get("model") or ""),
+                        cost=str(step.get("cost") or ""),
+                        tokens={
+                            "prompt": int(tokens.get("prompt") or 0),
+                            "completion": int(tokens.get("completion") or 0),
+                        },
+                        detail=str((result.get("qa") or {}).get("verdict") or ""),
+                        secrets=secrets,
+                    )
             if prepared:
                 line = citation(prepared)
                 if line and line not in (result.get("reply") or ""):
@@ -2221,13 +2271,30 @@ def answer_agent(
     session_key: str = "",
     reply_prefix: str = "",
     reply_footer: str = "",
-) -> dict[str, str]:
+    qa: bool = False,
+    files: list[str] | None = None,
+    complete: Callable | None = None,
+) -> dict:
     """One turn for this agent. The same session Telegram already uses."""
+    from hermes_swarm.agent_models import load_agent_models
     from hermes_swarm.hermes_transcript import append_turn, bind_thread, db_for_profile, read_transcript, resolve_chat_target
     from hermes_swarm.model_catalog import complete_direct, load_owners, provider_for, read_provider_key
-    from hermes_swarm.skills import SkillNotFound, requested_skills_context
+    from hermes_swarm.bot_agents import parse_per_turn_models
+    from hermes_swarm.qa import QAError, format_qa_footer, run_qa_turn
+    from hermes_swarm.skills import SkillNotFound, load_skill, requested_skill_names, requested_skills_context
 
-    model = directory.active_model(session_key or f"panel:{agent.id}")
+    saved = load_agent_models(home, agent.id) if home is not None else {"principal": directory.active_model(session_key or f"panel:{agent.id}"), "qa": FLASH_MODEL, "qa_enabled": False, "qa_rounds": 1}
+    overrides, operator_text = parse_per_turn_models(message)
+    default_principal = str(saved.get("principal") or "") if home is not None else ""
+    model = (
+        overrides.get("principal")
+        or default_principal
+        or directory.active_model(session_key or f"panel:{agent.id}")
+    )
+    qa_model = overrides.get("qa") or str(saved["qa"])
+    qa_wanted = bool(qa or saved.get("qa_enabled") or overrides.get("qa"))
+    if qa_wanted and model == qa_model:
+        raise BotUIError("principal and QA cannot be the same model")
     if os.environ.get("HERMES_SWARM_BOT_DEMO") == "1":
         return {"model": model, "reply": f"pong\n\n```python\nprint({agent.id!r})\n```", "session": session_key or agent.id}
     owners = load_owners(home / "swarm-bot" / "model-owners.json") if home is not None else {}
@@ -2238,48 +2305,93 @@ def answer_agent(
     prior: list[dict[str, str]] = []
     if home is not None:
         prior = read_transcript(db_for_profile(home, api_profile), session_id)
-    prompt = message
+    prompt = operator_text
+    skill_text = ""
     if home is not None:
         try:
-            skill_context = requested_skills_context(home, agent.id, message)
+            skill_context = requested_skills_context(home, agent.id, operator_text)
         except SkillNotFound as exc:
             return {"model": model, "reply": str(exc), "session": session_id}
         if skill_context:
-            prompt = skill_context + "\n\nOperator request:\n" + message
+            prompt = skill_context + "\n\nOperator request:\n" + operator_text
+            names = requested_skill_names(operator_text)
+            if agent.id == "ui-reverse":
+                names = ["res", *names]
+            for name in names:
+                try:
+                    skill_text = load_skill(home, agent.id, name)
+                    break
+                except SkillNotFound:
+                    continue
     if agent.id == "general":
         prompt = orchestrator_roster(directory.agents) + "\n\n" + prompt
     messages = [{"role": item["role"], "content": item["text"]} for item in prior[-40:]]
     messages.append({"role": "user", "content": prompt})
     runtime: dict[str, str] = {"provider": "", "model": "", "source": ""}
-    print(f"panel chat route provider={provider or '-'} requested={model}", file=sys.stderr)
-    if provider not in {"", "deepseek"}:
-        if home is None:
-            raise BotUIError("study output is not configured")
-        reply = complete_direct(
-            provider,
-            model,
-            messages,
-            read_provider_key(home, provider),
-            opener=opener,
-            images=images or None,
-            runtime=runtime,
-        )
-        print(
-            f"panel chat direct provider={runtime.get('provider') or '-'} model={runtime.get('model') or '-'} source={runtime.get('source') or '-'}",
-            file=sys.stderr,
-        )
-    else:
-        if not api_key:
-            raise BotUIError("gateway api is not configured")
-        if images:
-            from hermes_swarm.attachments import image_content_parts
 
-            messages[-1]["content"] = [{"type": "text", "text": prompt}, *image_content_parts(images)]
-        request = completion_request(api_base, api_key, api_profile, model, messages, provider or "deepseek")
-        reply, failure, runtime = gateway_reply(request, opener, api_key)
-        if not reply:
-            raise BotUIError(format_gateway_failure(failure) if "Model returned" in failure else f"Model error: {failure}")
+    def run_complete(chosen: str, payload: list[dict[str, str]]) -> dict:
+        if complete is not None:
+            return complete(chosen, payload)
+        chosen_provider = provider_for(chosen, owners)
+        chosen_runtime: dict[str, str] = {"provider": "", "model": "", "source": ""}
+        if chosen_provider not in {"", "deepseek"}:
+            if home is None:
+                raise BotUIError("study output is not configured")
+            text = complete_direct(
+                chosen_provider,
+                chosen,
+                payload,
+                read_provider_key(home, chosen_provider),
+                opener=opener,
+                images=images or None if chosen == model else None,
+                runtime=chosen_runtime,
+            )
+        else:
+            if not api_key:
+                raise BotUIError("gateway api is not configured")
+            request = completion_request(api_base, api_key, api_profile, chosen, payload, chosen_provider or "deepseek")
+            text, failure, chosen_runtime = gateway_reply(request, opener, api_key)
+            if not text:
+                raise BotUIError(format_gateway_failure(failure) if "Model returned" in failure else f"Model error: {failure}")
+        return {
+            "text": text,
+            "model": chosen_runtime.get("model") or chosen,
+            "tokens": {
+                "prompt": int(chosen_runtime.get("prompt_tokens") or 0),
+                "completion": int(chosen_runtime.get("completion_tokens") or 0),
+            },
+            "cost": str(chosen_runtime.get("cost") or ""),
+            "runtime": chosen_runtime,
+        }
+
+    print(f"panel chat route provider={provider or '-'} requested={model}", file=sys.stderr)
+    first = run_complete(model, messages)
+    reply = str(first.get("text") or "")
+    runtime = first.get("runtime") or runtime
+    print(
+        f"panel chat served provider={runtime.get('provider') or '-'} model={runtime.get('model') or '-'} source={runtime.get('source') or '-'}",
+        file=sys.stderr,
+    )
+    qa_result = None
+    if qa_wanted:
+        try:
+            qa_result = run_qa_turn(
+                request=operator_text,
+                reply=reply,
+                principal=model,
+                qa_model=qa_model,
+                rounds=int(saved.get("qa_rounds") or 1),
+                files=files or [],
+                skill_text=skill_text,
+                complete=run_complete,
+                secrets=[api_key] if api_key else [],
+            )
+        except QAError as exc:
+            raise BotUIError(str(exc)) from None
+        reply = str(qa_result.get("reply") or reply)
     reply_footer = "\n".join(part for part in (reply_footer, model_stamp(runtime, provider or "deepseek", model)) if part)
+    if qa_result is not None:
+        reply_footer = "\n".join(part for part in (reply_footer, format_qa_footer(qa_result, model, qa_model)) if part)
     if reply_prefix:
         reply = reply_prefix.strip() + "\n\n" + reply
     if reply_footer and reply_footer not in reply:
@@ -2288,7 +2400,14 @@ def answer_agent(
         db = db_for_profile(home, api_profile)
         bind_thread(db, session_id, agent.id, directory.chat_id, agent.topic_id)
         append_turn(db, session_id, message, reply)
-    return {"model": model, "reply": reply, "session": session_id}
+    payload = {"model": model, "reply": reply, "session": session_id, "qa_model": qa_model if qa_wanted else ""}
+    if qa_result is not None:
+        payload["qa"] = {
+            "verdict": (qa_result.get("verdict") or {}).get("verdict"),
+            "changed": bool(qa_result.get("changed")),
+            "steps": qa_result.get("steps") or [],
+        }
+    return payload
 
 
 def consume_telegram_commands(directory: AgentDirectory, home: Path) -> int:
@@ -2343,7 +2462,7 @@ def consume_ui_reverse_uploads(directory: AgentDirectory, home: Path) -> int:
     """Run a study when topic 24 received a photo or zip the gateway already cached."""
     from hermes_swarm.cli import _file_secret
     from hermes_swarm.model_catalog import label_for
-    from hermes_swarm.skills import load_skill
+    from hermes_swarm.skills import SkillNotFound, load_skill
     from hermes_swarm.ui_reverse import load_study_config, run_study, save_last_ledger
     from hermes_swarm.ui_reverse_inbox import load_upload_state, pending_bundle, save_upload_state, send_build, stage_media
 
@@ -2376,6 +2495,11 @@ def consume_ui_reverse_uploads(directory: AgentDirectory, home: Path) -> int:
     inbox = home / "ui-reverse" / "inbox" / f"telegram-{newest_id}"
     output = home / "ui-reverse" / "out" / "telegram-latest"
     try:
+        method_skill = load_skill(home, "ui-reverse", "res")
+    except SkillNotFound as exc:
+        print(f"ui-reverse telegram {exc}", file=sys.stderr)
+        return 0
+    try:
         result = run_study(
             stage_media(files, inbox),
             output,
@@ -2385,7 +2509,7 @@ def consume_ui_reverse_uploads(directory: AgentDirectory, home: Path) -> int:
             vision_model=options["vision_model"],
             review_model=options["review_model"],
             reasoning_effort=options["reasoning_effort"],
-            method_skill=load_skill(home, "ui-reverse", "res"),
+            method_skill=method_skill,
         )
     except UiReverseError as exc:
         print(f"ui-reverse telegram {str(exc)[:120]}", file=sys.stderr)

@@ -23,6 +23,7 @@ def test_repository_manifest_pins_the_three_expected_commits():
     rows = skills.load_manifest(root / "skills" / "manifest.yaml")
     assert {row["name"]: row["commit"] for row in rows} == EXPECTED
     skillui = next(row for row in rows if row["name"] == "skillui")
+    assert skillui.get("enabled", True) is True
     assert skillui["npm"]["version"] == "1.3.4"
     assert skillui["npm"]["integrity"].startswith("sha512-")
     assert (root / skillui["skill_path"] / "SKILL.md").is_file()
@@ -87,6 +88,48 @@ skills:
     assert len(state["skills"]) == 3
 
 
+def test_register_links_all_three_from_real_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    root = Path(__file__).parents[1]
+    (root / "skills" / "skillui" / "SKILL.md").write_text("# skillui\n", encoding="utf-8") if not (root / "skills" / "skillui" / "SKILL.md").is_file() else None
+
+    def fake_git(repo: str, commit: str, destination: Path) -> None:
+        if destination.name == "res":
+            folder = destination / "skills/reverse-engineering-saas"
+        elif destination.name == "frontend-design":
+            folder = destination / "skills/frontend-design"
+        else:
+            return
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "SKILL.md").write_text(f"# {destination.name}\n", encoding="utf-8")
+
+    monkeypatch.setattr(skills, "_sync_git", fake_git)
+    monkeypatch.setattr(
+        skills,
+        "_sync_npm",
+        lambda _destination, spec: {"package": spec["package"], "version": spec["version"], "integrity": spec["integrity"]},
+    )
+    monkeypatch.setattr(
+        skills,
+        "_skill_sha",
+        lambda directory, _home: (EXPECTED.get(directory.name, EXPECTED["res"]), "https://github.com/example"),
+    )
+    home = tmp_path / "home"
+    skills.sync_skills(home, root / "skills" / "manifest.yaml", root)
+    npm_dir = home / "skills-cache/npm/skillui"
+    npm_dir.mkdir(parents=True, exist_ok=True)
+    (npm_dir / ".verified.json").write_text(
+        '{"package":"skillui","version":"1.3.4","integrity":"sha512-test"}\n',
+        encoding="utf-8",
+    )
+    binary = npm_dir / "node_modules/.bin/skillui"
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_text("#!/bin/sh\n", encoding="utf-8")
+    listed = skills.register_profile_skills(home, "ui-reverse", root / "skills" / "manifest.yaml", root)
+    assert {row["name"] for row in listed} == {"frontend-design", "res", "skillui"}
+    doctor = skills.doctor_rows(home, root / "skills" / "manifest.yaml", "ui-reverse")
+    assert all(row["status"] == "installed" for row in doctor)
+
+
 def test_relative_skill_symlinks_resolve_under_container_mount(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     root = tmp_path / "checkout"
     root.mkdir()
@@ -132,6 +175,42 @@ def test_named_skill_loads_real_file_and_missing_skill_is_clear(tmp_path: Path):
     assert "# Real res" in context
     with pytest.raises(skills.SkillNotFound, match="skill missing não encontrada"):
         skills.requested_skills_context(tmp_path, "ui-reverse", "use a skill missing")
+    context = skills.requested_skills_context(tmp_path, "ui-reverse", "please reverse this panel")
+    assert "# Real res" in context
+
+
+def test_skills_doctor_prints_name_path_first_line_and_git_head(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
+    root = tmp_path / "checkout"
+    (root / "skills").mkdir(parents=True)
+    manifest = root / "skills" / "manifest.yaml"
+    manifest.write_text(
+        """
+version: 1
+skills:
+  - {name: res, repo: "https://github.com/example/res", commit: "1111111111111111111111111111111111111111", skill_path: "skills/res", profiles: [ui-reverse]}
+""",
+        encoding="utf-8",
+    )
+
+    def fake_git(_repo: str, _commit: str, destination: Path) -> None:
+        folder = destination / "skills" / "res"
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text("# reverse-engineering-saas\n", encoding="utf-8")
+
+    monkeypatch.setattr(skills, "_sync_git", fake_git)
+    monkeypatch.setattr(skills, "_skill_sha", lambda _directory, _home: ("1111111111111111111111111111111111111111", "https://github.com/example/res"))
+    home = tmp_path / "home"
+    skills.sync_skills(home, manifest, root)
+    from hermes_swarm.cli import main
+
+    code = main(["skills", "doctor", "--home", str(home), "--root", str(root), "--manifest", str(manifest), "--profile", "ui-reverse"])
+    captured = capsys.readouterr().out
+    assert code == 0
+    assert "name=res" in captured
+    assert "profile=ui-reverse" in captured
+    assert "first_line=\"# reverse-engineering-saas\"" in captured
+    assert "git_rev_parse_HEAD=1111111111111111111111111111111111111111" in captured
+    assert "path=" in captured
 
 
 def test_skillui_rejects_input_outside_the_persistent_agent_trees(tmp_path: Path):

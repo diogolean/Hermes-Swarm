@@ -84,6 +84,8 @@ def load_manifest(path: Path) -> list[dict[str, Any]]:
         row["name"] = name
         row["commit"] = commit
         row["profiles"] = [str(profile) for profile in profiles]
+        row["enabled"] = bool(row.get("enabled", True))
+        row["note"] = str(row.get("note") or "")
         seen.add(name)
         parsed.append(row)
     return parsed
@@ -102,6 +104,19 @@ def sync_skills(home: Path, manifest: Path, project_root: Path) -> list[dict[str
     installed: list[dict[str, Any]] = []
     for entry in entries:
         name = entry["name"]
+        if not entry.get("enabled", True):
+            installed.append(
+                {
+                    "name": name,
+                    "commit": entry["commit"],
+                    "path": "",
+                    "profiles": list(entry["profiles"]),
+                    "enabled": False,
+                    "status": "disabled",
+                    "note": str(entry.get("note") or "adaptador pendente"),
+                }
+            )
+            continue
         clone = git_cache / name
         _sync_git(str(entry["repo"]), str(entry["commit"]), clone)
         if entry.get("source") == "local-wrapper":
@@ -135,6 +150,9 @@ def sync_skills(home: Path, manifest: Path, project_root: Path) -> list[dict[str
                 "commit": entry["commit"],
                 "path": _path_under_home(home, skill_dir / "SKILL.md"),
                 "profiles": list(entry["profiles"]),
+                "enabled": True,
+                "status": "installed",
+                "note": str(entry.get("note") or ""),
             }
         )
     state = {"version": 1, "manifest": str(manifest.resolve()), "skills": installed}
@@ -179,10 +197,98 @@ def discover_skills(home: Path, profile: str) -> list[dict[str, Any]]:
                 "enabled": enabled,
                 "status": status if enabled else "disabled",
                 "error": error,
+                "note": "",
                 "link_target": link.get("target", ""),
                 "resolved": link.get("resolved", ""),
             }
     return [found[name] for name in sorted(found)]
+
+
+def listed_skills(home: Path, profile: str, manifest: Path | None = None) -> list[dict[str, Any]]:
+    """Disk skills plus manifest entries (including disabled pending adapters)."""
+    found = {row["name"]: row for row in discover_skills(home, profile)}
+    path = manifest if manifest is not None else default_manifest()
+    if not path.is_file():
+        return [found[name] for name in sorted(found)]
+    try:
+        entries = load_manifest(path)
+    except SkillsError:
+        return [found[name] for name in sorted(found)]
+    for entry in entries:
+        if profile not in entry["profiles"]:
+            continue
+        current = found.get(entry["name"])
+        if current is None:
+            note = str(entry.get("note") or "")
+            disabled = not entry.get("enabled", True)
+            found[entry["name"]] = {
+                "name": entry["name"],
+                "description": note,
+                "path": "",
+                "sha": "",
+                "source": str(entry.get("repo") or ""),
+                "installed": False,
+                "enabled": False,
+                "status": "disabled" if disabled else "error",
+                "error": note if disabled else "SKILL.md not installed",
+                "note": note,
+                "link_target": "",
+                "resolved": "",
+            }
+            continue
+        current["note"] = str(entry.get("note") or current.get("note") or "")
+        if not entry.get("enabled", True):
+            current["enabled"] = False
+            current["status"] = "disabled"
+            current["error"] = current.get("note") or current.get("error") or ""
+    return [found[name] for name in sorted(found)]
+
+
+def register_profile_skills(home: Path, profile: str, manifest: Path | None = None, project_root: Path | None = None) -> list[dict[str, Any]]:
+    """Link every enabled manifest skill for this profile from the verified cache."""
+    path = manifest if manifest is not None else default_manifest()
+    if not path.is_file() or not _NAME.fullmatch(profile or ""):
+        return listed_skills(home, profile, path if path.is_file() else None)
+    try:
+        entries = load_manifest(path)
+    except SkillsError:
+        return listed_skills(home, profile, path)
+    root = project_root or path.parent.parent
+    for entry in entries:
+        if profile not in entry["profiles"] or not entry.get("enabled", True):
+            continue
+        source = _cached_skill_dir(home, entry, root)
+        if source is None:
+            continue
+        destination = home / "profiles" / profile / "skills" / entry["name"]
+        if destination.is_symlink() or (destination.is_dir() and (destination / "SKILL.md").is_file()):
+            continue
+        try:
+            _link_skill(home, source, destination)
+        except SkillsError:
+            continue
+    return listed_skills(home, profile, path)
+
+
+def _cached_skill_dir(home: Path, entry: dict[str, Any], project_root: Path) -> Path | None:
+    name = str(entry["name"])
+    if entry.get("source") == "local-wrapper":
+        wrapper = home / "skills-cache" / "wrappers" / name
+        if (wrapper / "SKILL.md").is_file():
+            return wrapper
+        local = (project_root / str(entry["skill_path"])).resolve()
+        skills_root = (project_root / "skills").resolve()
+        if skills_root in local.parents and (local / "SKILL.md").is_file():
+            return local
+        return None
+    clone = home / "skills-cache" / "git" / name
+    skill_dir = (clone / str(entry["skill_path"])).resolve()
+    try:
+        if clone.resolve() in skill_dir.parents and (skill_dir / "SKILL.md").is_file():
+            return skill_dir
+    except OSError:
+        return None
+    return None
 
 
 def requested_skill_names(message: str) -> list[str]:
@@ -208,9 +314,38 @@ def load_skill(home: Path, profile: str, name: str) -> str:
 
 def requested_skills_context(home: Path, profile: str, message: str) -> str:
     chunks = []
-    for name in requested_skill_names(message):
+    seen: set[str] = set()
+    names = requested_skill_names(message)
+    if profile == "ui-reverse" and "res" not in {item.lower() for item in names}:
+        names = ["res", *names]
+    for name in names:
+        key = name.lower()
+        if key in seen:
+            continue
+        seen.add(key)
         chunks.append(f"<enabled_skill name={name!r}>\n{load_skill(home, profile, name)}\n</enabled_skill>")
     return "\n\n".join(chunks)
+
+
+def skill_checklist(text: str) -> str:
+    """Keep the checklist-shaped lines from a SKILL.md for the QA judge."""
+    lines = []
+    grabbing = False
+    for raw in (text or "").splitlines():
+        stripped = raw.strip()
+        lowered = stripped.lower().lstrip("#").strip()
+        if lowered.startswith("checklist") or lowered.startswith("aceit") or lowered.startswith("acceptance"):
+            grabbing = True
+            lines.append(stripped)
+            continue
+        if grabbing and stripped.startswith("#"):
+            break
+        if stripped.startswith(("- [", "- ", "* ", "1.", "2.", "3.")) or grabbing:
+            if stripped:
+                lines.append(stripped)
+    if lines:
+        return "\n".join(lines[:80])
+    return "\n".join(item.strip() for item in (text or "").splitlines() if item.strip().startswith(("- ", "* ")))[:2000]
 
 
 def enable_cached_skill(home: Path, profile: str, name: str) -> bool:
@@ -267,6 +402,22 @@ def run_skillui(home: Path, input_directory: Path, name: str = "") -> Path:
     return generated
 
 
+def skillui_npm_status(home: Path) -> dict[str, str]:
+    stamp = home / "skills-cache" / "npm" / "skillui" / ".verified.json"
+    binary = home / "skills-cache" / "npm" / "skillui" / "node_modules" / ".bin" / "skillui"
+    row: dict[str, str] = {"npm_version": "", "npm_integrity": "", "verified": "missing"}
+    if stamp.is_file():
+        try:
+            payload = json.loads(stamp.read_text(encoding="utf-8"))
+            if isinstance(payload, dict):
+                row["npm_version"] = str(payload.get("version") or "")
+                row["npm_integrity"] = str(payload.get("integrity") or "")[:20]
+                row["verified"] = "ok" if binary.is_file() else "binary missing"
+        except (OSError, json.JSONDecodeError):
+            row["verified"] = "invalid"
+    return row
+
+
 def doctor_rows(
     home: Path,
     manifest: Path,
@@ -288,6 +439,21 @@ def doctor_rows(
             container_link = (
                 _inspect_skill_link(mount, current, entry["name"]) if mount is not None and mount.is_dir() else {"error": ""}
             )
+            if not entry.get("enabled", True):
+                rows.append(
+                    {
+                        "name": entry["name"],
+                        "profile": current,
+                        "status": "disabled",
+                        "path": "",
+                        "first_line": "",
+                        "sha": "",
+                        "expected_sha": entry["commit"],
+                        "link_target": "",
+                        "error": str(entry.get("note") or "adaptador pendente"),
+                    }
+                )
+                continue
             if row is None:
                 rows.append(
                     {
@@ -314,21 +480,27 @@ def doctor_rows(
             if actual != entry["commit"]:
                 sha_err = f"expected {entry['commit']}, got {actual or '(none)'}"
                 error = sha_err if not error else f"{error}; {sha_err}"
-            rows.append(
-                {
-                    "name": entry["name"],
-                    "profile": current,
-                    "status": "installed" if not error else "error",
-                    "path": row["path"],
-                    "first_line": first[0] if first else "",
-                    "sha": actual,
-                    "expected_sha": entry["commit"],
-                    "link_target": link.get("target", ""),
-                    "resolved": link.get("resolved", ""),
-                    "container_resolved": container_link.get("resolved", ""),
-                    "error": error,
-                }
-            )
+            item = {
+                "name": entry["name"],
+                "profile": current,
+                "status": "installed" if not error else "error",
+                "path": row["path"],
+                "first_line": first[0] if first else "",
+                "sha": actual,
+                "expected_sha": entry["commit"],
+                "link_target": link.get("target", ""),
+                "resolved": link.get("resolved", ""),
+                "container_resolved": container_link.get("resolved", ""),
+                "error": error,
+            }
+            if entry["name"] == "skillui":
+                npm = skillui_npm_status(home)
+                item["npm_version"] = npm.get("npm_version", "")
+                item["npm_verified"] = npm.get("verified", "")
+                if npm.get("verified") != "ok" and not error:
+                    item["status"] = "error"
+                    item["error"] = f"npm {npm.get('verified')}" if not error else f"{error}; npm {npm.get('verified')}"
+            rows.append(item)
     return rows
 
 

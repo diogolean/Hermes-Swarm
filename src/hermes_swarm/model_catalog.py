@@ -406,6 +406,7 @@ def complete_direct(
             runtime["provider"] = provider
             runtime["model"] = str(payload.get("modelVersion") or payload.get("model") or model)
             runtime["source"] = "response"
+            _fill_runtime_usage(runtime, provider, payload)
         return text.strip()
     choices = payload.get("choices") if isinstance(payload, dict) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
@@ -418,4 +419,35 @@ def complete_direct(
         runtime["provider"] = provider
         runtime["model"] = str(payload.get("model") or model)
         runtime["source"] = "response"
+        _fill_runtime_usage(runtime, provider, payload)
     return content.strip()
+
+
+def _fill_runtime_usage(runtime: dict, provider: str, payload: dict) -> None:
+    prompt = 0
+    completion = 0
+    if provider == "gemini":
+        meta = payload.get("usageMetadata") if isinstance(payload, dict) else None
+        if isinstance(meta, dict):
+            prompt = int(meta.get("promptTokenCount") or 0)
+            completion = int(meta.get("candidatesTokenCount") or 0)
+    else:
+        usage = payload.get("usage") if isinstance(payload, dict) else None
+        if isinstance(usage, dict):
+            prompt = int(usage.get("prompt_tokens") or 0)
+            completion = int(usage.get("completion_tokens") or 0)
+    runtime["prompt_tokens"] = str(prompt)
+    runtime["completion_tokens"] = str(completion)
+    if prompt or completion:
+        try:
+            from hermes_swarm.inference.deepseek import estimate_cost
+            from hermes_swarm.inference.usage import Usage
+
+            usd, _basis = estimate_cost(
+                str(runtime.get("model") or ""),
+                Usage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=prompt + completion),
+            )
+            if usd:
+                runtime["cost"] = usd
+        except Exception:
+            pass

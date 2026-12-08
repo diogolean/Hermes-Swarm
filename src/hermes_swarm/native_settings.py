@@ -12,7 +12,9 @@ from pathlib import Path
 
 import yaml
 
-from hermes_swarm.skills import discover_skills, enable_cached_skill
+from hermes_swarm.agent_models import public_agent_models
+from hermes_swarm.paths import repo_root
+from hermes_swarm.skills import enable_cached_skill, register_profile_skills
 
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,48}$")
 
@@ -40,11 +42,12 @@ def view(home: Path, agent_id: str) -> dict:
     memory = config.get("memory") if isinstance(config.get("memory"), dict) else {}
     return {
         "agent": agent_id,
-        "skills": discover_skills(home, agent_id),
+        "skills": register_profile_skills(home, agent_id, repo_root() / "skills" / "manifest.yaml", repo_root()),
         "mcp": _mcp(root),
         "toolsets": {"enabled": enabled, "disabled": disabled},
         "memory_enabled": bool(memory.get("memory_enabled")),
         "cron": "desligado" if "cronjob" in disabled else "ligado",
+        "models": public_agent_models(home, agent_id),
     }
 
 

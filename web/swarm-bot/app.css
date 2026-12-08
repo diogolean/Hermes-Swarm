@@ -226,6 +226,13 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 }
 .clip svg, #composer .send svg { width: 18px; height: 18px; }
 #composer .send:hover, .clip:hover { background: #2a2a2a; color: #fff; }
+.qa-arm {
+  border: 1px solid #2a2a2a; background: #1e1e1e; color: #cfcfcf; border-radius: 999px;
+  padding: 4px 10px; font-size: 11px; height: 34px; flex: 0 0 auto;
+}
+.qa-arm[aria-pressed="true"] { background: #f2f2f2; color: #111; border-color: #f2f2f2; }
+.qa-card { margin-top: 10px; padding: 8px 10px; background: #1e1e1e; border-radius: 10px; font-size: 12px; color: #cfcfcf; }
+.skill-status { color: #8d8d8d; font-size: 10px; text-transform: lowercase; }
 .composer textarea { flex: 1; border: 0; background: transparent; padding: 10px 4px; min-height: 88px; max-height: 40vh; line-height: 22px; font-size: 15px; }
 .attach-list { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 0; padding: 0; }
 .attach-list:empty { display: none; }

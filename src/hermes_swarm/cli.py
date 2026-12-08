@@ -248,6 +248,8 @@ def _skills(args: argparse.Namespace) -> int:
             f"first_line={json.dumps(row['first_line'], ensure_ascii=False)} "
             f"git_rev_parse_HEAD={row['sha'] or '-'}"
         )
+        if row.get("npm_version"):
+            detail += f" npm_version={row['npm_version']} npm_verified={row.get('npm_verified') or '-'}"
         if row["error"]:
             detail += f" error={row['error']}"
         print(detail)
