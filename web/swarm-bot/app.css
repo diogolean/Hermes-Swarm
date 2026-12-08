@@ -773,8 +773,19 @@ button.turn-meta-download {
   padding: 4px 10px; font-size: 11px; height: 34px; flex: 0 0 auto;
 }
 .qa-arm[aria-pressed="true"] { background: #f2f2f2; color: #111; border-color: #f2f2f2; }
-:root[data-theme="light"] #composer .chat-stop { border-color: var(--line); background: var(--surface-2); color: var(--muted); }
-:root[data-theme="light"] #composer .chat-stop.is-live { border-color: #c77; background: #fdeaea; color: #9b2020; }
+:root[data-theme="light"] #composer .composer-circle-btn {
+  border-color: var(--line);
+  background: var(--surface-2);
+  color: var(--text);
+}
+:root[data-theme="light"] #composer .send:hover:not(:disabled) {
+  background: var(--surface);
+  border-color: color-mix(in srgb, var(--herdz-turquoise-border) 45%, var(--line));
+}
+:root[data-theme="light"] #composer .chat-stop.is-live {
+  border-color: #d88;
+  background: #fdeaea;
+}
 .qa-arm-wrap { position: relative; flex: 0 0 auto; }
 .qa-menu {
   position: fixed; z-index: 45; min-width: 280px; max-width: min(520px, calc(100vw - 16px));
