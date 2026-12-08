@@ -11,6 +11,8 @@ import pytest
 
 from hermes_swarm.attachments import (
     AttachmentError,
+    MAX_UPLOAD_FILE_BYTES,
+    PANEL_UPLOAD_LIMIT,
     describe_image,
     model_sees_images,
     parse_chat_upload,
@@ -25,6 +27,14 @@ def test_model_vision_follows_the_provider():
     assert model_sees_images("openai", "gpt-4o")
     assert not model_sees_images("deepseek", "deepseek-v4-pro")
     assert not model_sees_images("openai", "gpt-3.5-turbo")
+
+
+def test_upload_limit_allows_100_mb_files(monkeypatch: pytest.MonkeyPatch):
+    assert MAX_UPLOAD_FILE_BYTES == 100 * 1024 * 1024
+    assert PANEL_UPLOAD_LIMIT > MAX_UPLOAD_FILE_BYTES
+    monkeypatch.setattr("hermes_swarm.attachments.CHAT_LIMIT", 100)
+    with pytest.raises(AttachmentError, match="100 MB"):
+        parse_chat_upload("multipart/form-data; boundary=x", b"x" * 200)
 
 
 def test_parse_chat_upload_accepts_documents_and_other_files():

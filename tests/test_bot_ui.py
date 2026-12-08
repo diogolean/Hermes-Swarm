@@ -150,6 +150,64 @@ def test_avatars_are_unique_and_palette_bound():
     assert ".model-v4.is-active" in css
 
 
+def test_large_zip_upload_stages_on_panel(tmp_path: Path):
+    import io
+    import zipfile
+
+    home = tmp_path / "hermes"
+    directory = AgentDirectory(tmp_path / "agents.json", tmp_path / "sessions.json", hermes_home=home)
+    server = make_server(
+        "127.0.0.1",
+        0,
+        directory,
+        "ui-pass",
+        b"session-secret",
+        "http://127.0.0.1:9",
+        "panel-gateway-key",
+        hermes_home=home,
+    )
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    login = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/login",
+        data=json.dumps({"username": "diogo", "password": "ui-pass"}).encode(),
+        method="POST",
+    )
+    with urllib.request.urlopen(login, timeout=5) as response:
+        cookie = (response.headers.get("Set-Cookie") or "").split(";", 1)[0]
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as zipped:
+        zipped.writestr("readme.txt", "panel upload check\n")
+        zipped.writestr("bulk.bin", b"z" * (12 * 1024 * 1024))
+    boundary = "----large"
+    body = (
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"session\"\r\n\r\npanel:ui-reverse\r\n".encode()
+        + f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"large.zip\"\r\nContent-Type: application/zip\r\n\r\n".encode()
+        + archive.getvalue()
+        + f"\r\n--{boundary}--\r\n".encode()
+    )
+    upload = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/attachments",
+        data=body,
+        method="POST",
+        headers={"Cookie": cookie, "Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+    with urllib.request.urlopen(upload, timeout=120) as response:
+        payload = json.loads(response.read().decode())
+    assert payload["id"]
+    assert any("readme.txt" in item["name"] for item in payload["files"])
+    server.shutdown()
+
+
+def test_upload_limit_error_names_100_mb():
+    from hermes_swarm.attachments import PANEL_UPLOAD_LIMIT
+    from hermes_swarm.bot_ui import BotHandler, BotUIError
+
+    handler = BotHandler.__new__(BotHandler)
+    with pytest.raises(BotUIError, match="100 MB"):
+        handler._upload_too_large(PANEL_UPLOAD_LIMIT + 1)
+
+
 def test_uploaded_png_replaces_the_generated_star(tmp_path: Path):
     directory = AgentDirectory(tmp_path / "agents.json", tmp_path / "sessions.json", hermes_home=tmp_path / "home")
     png = b"\x89PNG\r\n\x1a\n" + b"x" * 40

@@ -13,9 +13,10 @@ from email.policy import default
 from pathlib import Path
 from urllib.request import Request
 
+from hermes_swarm.attachments import PANEL_UPLOAD_LIMIT
 from hermes_swarm.ui_reverse import IMAGE_SUFFIXES, UiReverseError
 
-UPLOAD_LIMIT = 40_000_000
+UPLOAD_LIMIT = PANEL_UPLOAD_LIMIT
 _MEDIA_SUFFIXES = IMAGE_SUFFIXES | {".zip"}
 _CACHE_PARTS = (
     ("cache", "images"),

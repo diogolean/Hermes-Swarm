@@ -27,7 +27,9 @@ from urllib.request import Request
 
 from hermes_swarm.ui_reverse import IMAGE_SUFFIXES, vision_url
 
-CHAT_LIMIT = 20_000_000
+MAX_UPLOAD_FILE_BYTES = 100 * 1024 * 1024
+PANEL_UPLOAD_LIMIT = MAX_UPLOAD_FILE_BYTES + (5 * 1024 * 1024)
+CHAT_LIMIT = PANEL_UPLOAD_LIMIT
 NOTE_LIMIT = 48_000
 IMAGE_CHAT = IMAGE_SUFFIXES | {".gif", ".bmp"}
 TEXT_SUFFIXES = {".txt", ".md", ".csv", ".json"}
@@ -120,7 +122,7 @@ def mime_for(name: str) -> str:
 def parse_chat_upload(content_type: str, body: bytes) -> tuple[dict[str, str], list[tuple[str, bytes]]]:
     """Multipart fields plus files. The tool checkbox is not consulted."""
     if len(body) > CHAT_LIMIT:
-        raise AttachmentError("upload is too large")
+        raise AttachmentError(f"upload is too large (max {MAX_UPLOAD_FILE_BYTES // (1024 * 1024)} MB per request)")
     if "multipart/form-data" not in content_type:
         raise AttachmentError("upload is not a form")
     header = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode()
@@ -405,7 +407,7 @@ def _zip_members(name: str, data: bytes) -> list[tuple[str, bytes]]:
     stem = Path(name).stem or "zip"
     with archive:
         for info in archive.infolist():
-            if info.is_dir() or info.file_size > 15_000_000:
+            if info.is_dir() or info.file_size > MAX_UPLOAD_FILE_BYTES:
                 continue
             member = Path(info.filename)
             if member.is_absolute() or ".." in member.parts:

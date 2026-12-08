@@ -27,14 +27,36 @@ function renderMarkdown(text) {
   }).join("");
 }
 
+function errorFromResponse(status, text, data) {
+  if (data && typeof data.error === "string" && data.error.trim()) return data.error.trim();
+  if (text && text.length < 600 && !text.trim().startsWith("<")) return text.trim();
+  if (status === 413) return "Upload is too large (max 100 MB).";
+  if (status === 502 || status === 503) return `Server error (HTTP ${status}). Try again in a moment.`;
+  if (status === 401) return "Sign in required.";
+  if (status) return `Request failed (HTTP ${status}).`;
+  return "Request failed: connection lost (the panel may have restarted). Try again.";
+}
+
 async function api(path, options = {}) {
-  const response = await fetch(path, {
-    credentials: "same-origin",
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-    ...options,
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || "request failed");
+  let response;
+  try {
+    response = await fetch(path, {
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+      ...options,
+    });
+  } catch (error) {
+    const hint = error && error.message ? `: ${error.message}` : "";
+    throw new Error(`Request failed: connection lost${hint}`);
+  }
+  const text = await response.text();
+  let data = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch (error) {
+    data = {};
+  }
+  if (!response.ok) throw new Error(errorFromResponse(response.status, text, data));
   return data;
 }
 
@@ -490,6 +512,7 @@ function uploadPending(files, onProgress) {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", "/api/attachments");
     xhr.withCredentials = true;
+    xhr.timeout = 600000;
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable && event.total) onProgress(event.loaded / event.total);
     };
@@ -497,9 +520,10 @@ function uploadPending(files, onProgress) {
       let data = {};
       try { data = JSON.parse(xhr.responseText || "{}"); } catch (error) { data = {}; }
       if (xhr.status >= 200 && xhr.status < 300 && data.id) resolve(data);
-      else reject(new Error(data.error || "Files could not be uploaded"));
+      else reject(new Error(errorFromResponse(xhr.status, xhr.responseText || "", data)));
     };
-    xhr.onerror = () => reject(new Error("Files could not be uploaded"));
+    xhr.onerror = () => reject(new Error("Upload failed: connection lost (the panel may have restarted). Your files are still attached — try send again."));
+    xhr.ontimeout = () => reject(new Error("Upload timed out after 10 minutes. Try a smaller zip or send again."));
     xhr.send(body);
   });
 }
@@ -528,8 +552,9 @@ $("composer").addEventListener("submit", async (event) => {
   if ((!text && !files.length) || $("send").disabled) return;
   const shown = [text, files.length ? files.map((file) => file.name).join(", ") : ""].filter(Boolean).join("\n");
   const prior = history();
+  const savedMessage = $("message").value;
+  const savedFiles = files.slice();
   state.transcript = prior.concat([{ role: "user", text: shown }]);
-  $("message").value = "";
   growMessage();
   drawTranscript();
   $("send").disabled = true;
@@ -573,7 +598,8 @@ $("composer").addEventListener("submit", async (event) => {
     setStatus("");
   } catch (error) {
     state.transcript = prior;
-    $("message").value = text;
+    $("message").value = savedMessage;
+    pendingFiles.splice(0, pendingFiles.length, ...savedFiles);
     growMessage();
     drawPending();
     setStatus(error.message || "Message was not sent", true);

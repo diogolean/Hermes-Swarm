@@ -640,9 +640,22 @@ class BotHandler(BaseHTTPRequestHandler):
     api_key: str
     web_root: Path
     catalog: Catalog | None = None
+    timeout = 600
 
     def log_message(self, fmt: str, *args) -> None:
         return
+
+    def _upload_limit(self) -> int:
+        from hermes_swarm.attachments import PANEL_UPLOAD_LIMIT
+
+        return PANEL_UPLOAD_LIMIT
+
+    def _upload_too_large(self, length: int) -> None:
+        from hermes_swarm.attachments import MAX_UPLOAD_FILE_BYTES
+
+        if length <= 0 or length > self._upload_limit():
+            limit_mb = MAX_UPLOAD_FILE_BYTES // (1024 * 1024)
+            raise BotUIError(f"upload is empty or too large (max {limit_mb} MB)")
 
     def _send(
         self,
@@ -908,8 +921,7 @@ class BotHandler(BaseHTTPRequestHandler):
         from hermes_swarm.ui_reverse_inbox import parse_upload, write_upload
 
         length = int(self.headers.get("Content-Length") or "0")
-        if length <= 0 or length > 40_000_000:
-            raise BotUIError("upload is empty or too large")
+        self._upload_too_large(length)
         body = self.rfile.read(length)
         query = parse_qs(urlparse(self.path).query)
         requested = (query.get("model") or [""])[0]
@@ -1171,8 +1183,7 @@ class BotHandler(BaseHTTPRequestHandler):
         content_type = self.headers.get("Content-Type") or ""
         if "multipart/form-data" in content_type:
             length = int(self.headers.get("Content-Length") or "0")
-            if length <= 0 or length > 20_000_000:
-                raise BotUIError("upload is empty or too large")
+            self._upload_too_large(length)
             fields, files = parse_chat_upload(content_type, self.rfile.read(length))
             return (
                 str(fields.get("agent") or ""),
@@ -1198,8 +1209,7 @@ class BotHandler(BaseHTTPRequestHandler):
 
         content_type = self.headers.get("Content-Type") or ""
         length = int(self.headers.get("Content-Length") or "0")
-        if length <= 0 or length > 20_000_000:
-            raise BotUIError("upload is empty or too large")
+        self._upload_too_large(length)
         _fields, files = parse_chat_upload(content_type, self.rfile.read(length))
         if not files:
             raise BotUIError("os anexos não foram gravados")
