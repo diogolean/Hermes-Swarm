@@ -478,11 +478,25 @@ function drawTranscript({ preserveScroll, prevHeight, prevTop } = {}) {
     ? groupTranscriptTurns(items).map((turn) => turnToHtml(turn)).join("")
     : `<p class="empty-chat">No messages yet.</p>`;
   $("transcript").innerHTML = head + body;
+  syncChatTurnWidths();
   if (preserveScroll && prevHeight != null) {
     const box = $("transcript");
     box.scrollTop = box.scrollHeight - prevHeight + (prevTop || 0);
   } else {
     scrollTranscriptToEnd();
+  }
+}
+
+function syncChatTurnWidths() {
+  const box = $("transcript");
+  if (!box) return;
+  for (const turn of box.querySelectorAll(".chat-turn")) {
+    const assistant = turn.querySelector(".bubble.assistant");
+    const user = turn.querySelector(".bubble.user");
+    if (!assistant || !user) continue;
+    user.style.width = "";
+    const width = Math.ceil(assistant.getBoundingClientRect().width);
+    if (width > 0) user.style.width = `${width}px`;
   }
 }
 

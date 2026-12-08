@@ -429,17 +429,22 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  width: fit-content;
+  width: 100%;
   max-width: min(88%, 50rem);
   align-self: flex-start;
 }
-.chat-turn .bubble {
-  align-self: stretch;
+.chat-turn .bubble.assistant {
+  align-self: flex-start;
   width: 100%;
   max-width: 100%;
   margin-left: 0;
 }
 .chat-turn .bubble.user {
+  align-self: flex-end;
+  width: auto;
+  max-width: 100%;
+  margin-left: auto;
+  margin-right: 0;
   text-align: left;
 }
 .see-more {
@@ -643,9 +648,9 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 }
 .info-avatar {
   display: grid; place-items: center;
-  width: min(100%, 185px);
-  height: 185px;
-  min-height: 185px;
+  width: min(100%, 172px);
+  height: 172px;
+  min-height: 172px;
   margin: -18px auto 0;
   padding: 0;
   border: 0;
@@ -663,10 +668,10 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 .info-avatar svg,
 .info-avatar .mark-logo,
 .info-avatar .agent-icon {
-  width: min(174px, 100%);
-  height: min(174px, 100%);
-  max-width: min(174px, 100%);
-  max-height: min(174px, 100%);
+  width: min(162px, 100%);
+  height: min(162px, 100%);
+  max-width: min(162px, 100%);
+  max-height: min(162px, 100%);
   object-fit: contain;
 }
 #info-avatar-art .mark-logo img,
