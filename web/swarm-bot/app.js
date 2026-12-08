@@ -1516,8 +1516,8 @@ function drawQaArm() {
   const judgeId = state.agentModels.qa || "deepseek-flash";
   const name = shortLabelOf(judgeId);
   const on = Boolean(state.agentModels.qa_enabled);
-  button.textContent = on ? `QA Layer · ${name}` : "QA Layer";
-  button.title = on ? `QA Layer on · ${labelOf(judgeId)}` : "QA Layer off · open to choose judge";
+  button.textContent = on ? `QA Judge · ${name}` : "QA Judge";
+  button.title = on ? `QA Judge on · ${labelOf(judgeId)}` : "QA Judge off · open to choose judge";
   button.setAttribute("aria-pressed", on ? "true" : "false");
   const toggle = $("qa-enabled-toggle");
   const label = $("qa-toggle-label");
