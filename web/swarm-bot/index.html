@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="application-name" content="HERDZ">
+  <meta name="apple-mobile-web-app-title" content="HERDZ">
+  <title>HERDZ</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon-192.png" sizes="192x192">
+  <link rel="icon" href="/icon-512.png" sizes="512x512">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="stylesheet" href="/app.css?v=20251208-view-log-toast">
+</head>
+<body>
+  <div id="boot-loading" class="boot-loading" hidden aria-busy="true">
+    <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+  </div>
+  <div id="login" class="login">
+    <div class="login-brand" id="login-brand">
+      <img class="login-brand-logo" src="/assets/herdz-logo.webp" width="330" height="330" alt="">
+      <p class="login-brand-name">HERDZ</p>
+      <div class="login-slot">
+        <form id="login-form" class="login-form">
+          <h1>Sign in</h1>
+          <label>Username <input name="username" autocomplete="username" value="diogo" required></label>
+          <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+          <button type="submit">Enter</button>
+          <p id="login-error" class="error"></p>
+        </form>
+        <div id="login-loading" class="login-loading" hidden aria-busy="true">
+          <span class="dots dots--herdz" aria-hidden="true"><i></i><i></i><i></i></span>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div id="app" class="app" hidden>
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-mobile-bar">
+        <button id="close-sidebar" class="icon-button" type="button" aria-label="Close agents">×</button>
+      </div>
+      <div class="sidebar-top">
+        <button id="agent-search" class="round-btn" type="button" aria-label="Search agents">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m16 16 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
+        <button id="sidebar-add-top" class="round-btn" type="button" aria-label="New agent">+</button>
+      </div>
+      <div id="agent-filter-wrap" hidden>
+        <input id="agent-filter" type="search" placeholder="Search agents" autocomplete="off">
+      </div>
+      <ul id="agents"></ul>
+      <div class="sidebar-foot">
+        <button id="sidebar-add" class="foot-btn" type="button" aria-label="More actions">+</button>
+        <button id="open-connections" class="foot-btn" type="button" aria-label="Connections">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12h8M10 8H7a4 4 0 0 0 0 8h3M14 8h3a4 4 0 0 1 0 8h-3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        </button>
+        <button id="theme-toggle" class="foot-btn" type="button" title="Modo claro" aria-label="Ativar modo claro">
+          <svg class="icon-to-light" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 2.5v2.2M12 19.3v2.2M4.2 12H2M22 12h-2.2M5.8 5.8 4.3 4.3M19.7 19.7l-1.5-1.5M18.2 5.8l1.5-1.5M5.8 18.2l-1.5 1.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          <svg class="icon-to-dark" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 14.5A8.5 8.5 0 0 1 9.5 3 7 7 0 1 0 21 14.5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+        </button>
+        <button id="open-settings" class="foot-btn" type="button" aria-label="Settings" title="Settings">
+          <svg class="icon-gear" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="currentColor" d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l1.94-1.52c.17-.14.22-.39.13-.6l-1.85-3.2c-.09-.21-.33-.3-.55-.24l-2.28.92a7.06 7.06 0 0 0-1.63-.94l-.34-2.45A.51.51 0 0 0 13.96 2h-3.92c-.24 0-.45.17-.49.41l-.34 2.45c-.58.22-1.12.53-1.62.94l-2.28-.92a.51.51 0 0 0-.55.24l-1.85 3.2c-.09.21-.04.46.13.6l1.94 1.52c-.04.31-.06.63-.06.94s.02.63.06.94l-1.94 1.52a.51.51 0 0 0-.13.6l1.85 3.2c.09.21.33.3.55.24l2.28-.92c.5.41 1.04.72 1.62.94l.34 2.45c.04.24.25.41.49.41h3.92c.24 0 .45-.17.49-.41l.34-2.45c.58-.22 1.12-.53 1.63-.94l2.28.92c.22.09.46 0 .55-.24l1.85-3.2c.09-.21.04-.46-.13-.6l-1.94-1.52Z"/>
+            <circle class="gear-hole" cx="12" cy="12" r="3.35"/>
+          </svg>
+        </button>
+        <button id="sidebar-collapse" class="foot-btn" type="button" aria-label="Collapse sidebar">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6 4 12l5 6M14 6h6M14 12h6M14 18h6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <div id="add-menu" class="add-menu" hidden>
+          <button id="new-agent" type="button">New agent</button>
+        </div>
+      </div>
+      <div id="sidebar-resizer" class="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar"></div>
+    </aside>
+    <input id="agent-icon" type="file" accept="image/png,image/webp,image/jpeg" hidden>
+    <main class="chat">
+      <header class="chat-bar">
+        <button id="open-sidebar" class="icon-button" type="button" aria-label="Agents">☰</button>
+        <button id="open-info" class="name-hit" type="button" aria-label="Open agent panel">
+          <h2 id="agent-name">General</h2>
+        </button>
+        <p id="agent-desc" hidden></p>
+        <div class="model-switch">
+          <div class="model-active-wrap">
+            <button id="model-pill" class="model-pill model-pill--active" type="button" aria-haspopup="dialog" aria-expanded="false" title="Choose a model">DeepSeek V4 Flash</button>
+            <div id="model-menu" class="model-menu" hidden>
+              <div id="tier-pairs" class="tier-pairs"></div>
+              <div class="model-menu-tools">
+                <input id="model-query" class="model-query" type="search" placeholder="Search all models" autocomplete="off">
+                <div class="model-overlay-filters" role="tablist">
+                  <button type="button" class="model-pill is-active" data-tier-kind="reasoning">Reasoning</button>
+                  <button type="button" class="model-pill" data-tier-kind="media">Media</button>
+                </div>
+              </div>
+              <ul id="model-results" class="model-results"></ul>
+              <button id="pin-favorite" type="button" class="model-choice model-menu-meta">Pin current model</button>
+            </div>
+          </div>
+        </div>
+        <button id="info-toggle" class="round-btn" type="button" aria-label="Agent panel" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M13 4v16" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+        </button>
+      </header>
+      <p id="model-line" class="model-line" hidden>Active model: deepseek-flash</p>
+      <div class="chat-body">
+        <div id="transcript" class="transcript"></div>
+        <div class="composer-stack">
+          <div class="composer-fade" aria-hidden="true"></div>
+          <div id="send-status" class="send-status" hidden>
+            <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span id="send-status-text"></span>
+            <button id="send-retry" type="button" class="send-retry" hidden>Retry</button>
+            <button id="send-fix-now" type="button" class="send-fix" hidden>Fix Now</button>
+          </div>
+          <form id="composer" class="composer">
+            <div class="input-shell">
+              <ul id="attach-list" class="attach-list"></ul>
+              <div class="input-row">
+                <button id="attach-button" class="clip" type="button" aria-label="Attach file">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 8-6.5 6.5a2.5 2.5 0 0 1-3.5-3.5L13 4.5a4 4 0 0 1 5.7 5.7L11.5 17.5a5.5 5.5 0 0 1-7.8-7.8L11 2.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+                <textarea id="message" rows="3" placeholder="Message"></textarea>
+                <div class="qa-arm-wrap">
+                  <button id="qa-arm" class="qa-arm" type="button" aria-haspopup="dialog" aria-expanded="false" aria-pressed="false" title="QA Layer — choose judge">QA Layer</button>
+                  <div id="qa-menu" class="qa-menu" hidden>
+                    <div class="qa-menu-head">
+                      <span class="qa-menu-title">QA Layer</span>
+                      <label class="qa-toggle">
+                        <span>QA</span>
+                        <input id="qa-enabled-toggle" type="checkbox">
+                        <span class="qa-toggle-track" aria-hidden="true"><i></i></span>
+                        <span id="qa-toggle-label">Off</span>
+                      </label>
+                    </div>
+                    <p class="qa-menu-hint">Economy · Advanced pairs (per provider)</p>
+                    <div id="qa-tier-pairs" class="tier-pairs qa-tier-pairs"></div>
+                    <p id="qa-menu-error" class="qa-menu-error" hidden></p>
+                  </div>
+                </div>
+                <button id="chat-stop" class="chat-stop" type="button" aria-label="Stop run" title="Stop the current run">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.2" fill="currentColor"/></svg>
+                </button>
+                <button id="send" class="send" type="submit" aria-label="Send">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V6M7 11l5-5 5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+              </div>
+            </div>
+            <input id="attach" type="file" multiple hidden>
+          </form>
+        </div>
+      </div>
+      <section id="connections" class="connections" hidden>
+        <h2 class="gold">Connections</h2>
+        <form id="google-client" class="connection-form">
+          <label>Google OAuth client (Desktop app)
+            <input id="google-client-file" type="file" accept="application/json,.json" required>
+          </label>
+          <button class="is-primary" type="submit">Save client</button>
+          <p id="google-client-status" class="status"></p>
+        </form>
+        <form id="telegram-secrets" class="connection-form">
+          <label>API ID <input id="telegram-api-id" type="password" autocomplete="off" inputmode="numeric" required></label>
+          <label>API hash <input id="telegram-api-hash" type="password" autocomplete="off" required></label>
+          <label>Phone <input id="telegram-phone" type="password" autocomplete="off" required></label>
+          <button class="is-primary" type="submit">Save Telegram</button>
+          <p id="telegram-secret-status" class="status"></p>
+        </form>
+        <form id="provider-key" class="connection-form">
+          <label>Model provider
+            <select id="provider-name">
+              <option value="deepseek">DeepSeek</option>
+              <option value="gemini">Google Gemini</option>
+              <option value="openai">OpenAI</option>
+              <option value="openrouter">OpenRouter</option>
+              <option value="deepinfra">DeepInfra</option>
+              <option value="together">Together.ai</option>
+            </select>
+          </label>
+          <label>Key <input id="provider-secret" type="password" autocomplete="off" required></label>
+          <button class="is-primary" type="submit">Save key</button>
+          <p id="provider-status" class="status"></p>
+        </form>
+        <form id="google-paste" hidden>
+          <label>Google callback URL <input id="google-redirect" autocomplete="off" placeholder="http://127.0.0.1:53682/oauth/google/callback?..."></label>
+          <button class="is-primary" type="submit">Finish</button>
+        </form>
+        <form id="telegram-login" hidden>
+          <label>Telegram code <input id="telegram-code" inputmode="numeric" autocomplete="one-time-code"></label>
+          <label>Cloud password, if requested <input id="telegram-password" type="password" autocomplete="current-password"></label>
+          <button class="is-primary" type="submit">Sign in</button>
+        </form>
+        <p id="connection-error" class="error"></p>
+        <div id="connection-list"></div>
+        <form id="connection-form" class="connection-form">
+          <label>Name <input id="connection-title" required></label>
+          <label>Kind
+            <select id="connection-kind">
+              <option value="remote">MCP URL</option>
+              <option value="stdio">Pinned command</option>
+              <option value="rest">REST token</option>
+            </select>
+          </label>
+          <label>URL or pinned package <input id="connection-target" required></label>
+          <label>Secret name <input id="connection-secret" placeholder="BILLING_TOKEN"></label>
+          <button type="submit">Add</button>
+        </form>
+      </section>
+      <section id="settings" class="connections" hidden>
+        <h2>Settings</h2>
+        <div id="usage-host"></div>
+        <section class="connection">
+          <h3>Telemetry</h3>
+          <div id="usage-telemetry" class="usage-telemetry"></div>
+        </section>
+        <section class="connection">
+          <h3>Skills</h3>
+          <ul id="cfg-skills"></ul>
+        </section>
+        <section class="connection">
+          <h3>MCP</h3>
+          <ul id="cfg-mcp"></ul>
+          <form id="cfg-mcp-form" class="connection-form">
+            <label>Name <input id="cfg-mcp-name" required></label>
+            <label>URL <input id="cfg-mcp-url" type="url" placeholder="https://" required></label>
+            <button type="submit">Add MCP</button>
+          </form>
+        </section>
+        <section class="connection">
+          <h3>Principal and judge models</h3>
+          <form id="cfg-agent-models" class="connection-form">
+            <label>Principal model <select id="cfg-principal"></select></label>
+            <label>Judge model <select id="cfg-qa"></select></label>
+            <label class="check"><input id="cfg-qa-enabled" type="checkbox"> Judge enabled</label>
+            <label>Judge rounds
+              <select id="cfg-qa-rounds">
+                <option value="1" selected>1</option>
+                <option value="2">2</option>
+              </select>
+            </label>
+            <button type="submit">Save models</button>
+          </form>
+          <ul id="cfg-models"></ul>
+          <p class="hint">Only providers with a saved key appear. OpenAI shows up after you save a key. Principal and judge may be the same model with different prompts. QA is off by default.</p>
+        </section>
+        <section class="connection">
+          <h3>Toolsets</h3>
+          <ul id="cfg-tools"></ul>
+        </section>
+        <section class="connection">
+          <h3>Memory</h3>
+          <label><input id="cfg-memory" type="checkbox"> Enable memory for this agent</label>
+        </section>
+        <section class="connection">
+          <h3>Cron</h3>
+          <p id="cfg-cron" class="status"></p>
+          <button id="cfg-cron-toggle" type="button">Toggle cron</button>
+        </section>
+        <section class="tasks">
+          <h3>Approvals</h3>
+          <ul id="tasks"><li>No pending approvals</li></ul>
+        </section>
+        <p id="cfg-error" class="error"></p>
+      </section>
+    </main>
+    <aside id="info-panel" class="info-panel" hidden>
+      <div id="info-resizer" class="info-resizer" role="separator" aria-orientation="vertical" aria-label="Resize panel"></div>
+      <div class="info-top">
+        <button id="info-search" class="round-btn" type="button" aria-label="Search this panel" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m16 16 4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        </button>
+        <button id="info-close" class="round-btn" type="button" aria-label="Close">×</button>
+      </div>
+      <div id="info-query-wrap" hidden>
+        <input id="info-query" type="search" placeholder="Search" autocomplete="off">
+      </div>
+      <button id="info-avatar" class="info-avatar" type="button" aria-label="Edit avatar">
+        <span id="info-avatar-art"></span>
+      </button>
+      <div id="avatar-actions" class="avatar-actions" hidden>
+        <button id="info-icon" type="button">Change icon</button>
+        <span id="avatar-status" role="status"></span>
+      </div>
+      <h2 id="info-name" spellcheck="false" title="Click to edit display name"></h2>
+      <div id="info-tabs" class="info-tabs" role="tablist">
+        <button type="button" data-info="context">Context</button>
+        <button type="button" data-info="media">Media</button>
+        <button type="button" data-info="memory">Memory</button>
+        <button type="button" data-info="models">Models</button>
+        <button type="button" data-info="cron">Cron Jobs</button>
+        <button type="button" data-info="mcp">MCP</button>
+        <button type="button" data-info="skills">Skills</button>
+        <button type="button" data-info="runlog">Logs</button>
+      </div>
+      <div id="info-body" class="info-body"></div>
+      <p id="info-error" class="error"></p>
+    </aside>
+    <aside id="editor-drawer" class="drawer" hidden>
+      <div id="drawer-resizer" class="drawer-resizer" role="separator" aria-orientation="vertical" aria-label="Resize editor"></div>
+      <div class="brand">
+        <span>Edit agent</span>
+        <button id="close-editor" class="icon-button" type="button" aria-label="Close editor">×</button>
+      </div>
+      <div class="tabs" role="tablist">
+        <button type="button" class="tab is-active" data-tab="geral">General</button>
+        <button type="button" class="tab" data-tab="missao">Context</button>
+        <button type="button" class="tab" data-tab="memoria">Memory</button>
+        <button type="button" class="tab" data-tab="conexoes">Connections</button>
+        <button type="button" class="tab" data-tab="ferramentas">Tools</button>
+        <button type="button" class="tab" data-tab="modelo">Model</button>
+      </div>
+      <form id="editor">
+        <div class="pane" data-pane="geral">
+          <div id="avatar" class="avatar"></div>
+          <button id="regen" type="button" class="ghost">Regenerate avatar</button>
+          <label>Name <input id="field-name" required></label>
+          <label>Description <textarea id="field-desc" rows="2"></textarea></label>
+        </div>
+        <div class="pane" data-pane="missao" hidden>
+          <label>Mission and context <textarea id="field-soul" rows="8"></textarea></label>
+        </div>
+        <div class="pane" data-pane="memoria" hidden>
+          <label><input id="memory-enabled" type="checkbox"> Enable memory for this agent</label>
+        </div>
+        <div class="pane" data-pane="modelo" hidden>
+          <p id="model-pane" class="hint"></p>
+        </div>
+        <div class="row">
+          <button type="submit">Save</button>
+          <button id="archive" type="button" class="ghost">Archive</button>
+          <button id="delete-agent" type="button" class="ghost danger">Delete</button>
+        </div>
+        <div id="delete-confirm" hidden>
+          <p>Delete removes the profile and Telegram topic. Archive only closes the topic.</p>
+          <label>Type the agent name <input id="delete-name" autocomplete="off"></label>
+          <button id="delete-go" type="button" class="danger">Delete now</button>
+        </div>
+        <p id="form-error" class="error"></p>
+      </form>
+      <div class="pane" data-pane="conexoes" hidden>
+        <div id="settings-body"></div>
+        <form id="settings-mcp" class="connection-form">
+          <label>MCP name <input id="settings-mcp-name"></label>
+          <label>URL <input id="settings-mcp-url" type="url" placeholder="https://"></label>
+          <button type="submit">Add MCP</button>
+        </form>
+        <p id="settings-error" class="error"></p>
+      </div>
+      <div class="pane" data-pane="ferramentas" hidden>
+        <div id="tools"></div>
+        <p class="hint">Native toolsets available to this profile.</p>
+      </div>
+    </aside>
+  </div>
+  <script src="/app.js?v=20251208-view-log-toast"></script>
+</body>
+</html>

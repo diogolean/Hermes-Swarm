@@ -499,8 +499,39 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   max-width: 100%;
 }
 .turn-meta {
+  position: relative;
   display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
   margin-top: 12px; padding-top: 0; border: 0;
+}
+.turn-meta-log-toast {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  max-width: min(17rem, 72vw);
+  padding: 7px 11px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: #f3ddd9;
+  background: rgba(48, 24, 24, 0.96);
+  border: 1px solid #5a3030;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 6;
+  animation: turn-meta-toast-in 0.22s ease forwards;
+}
+.turn-meta-log-toast.is-out {
+  animation: turn-meta-toast-out 0.38s ease forwards;
+}
+@keyframes turn-meta-toast-in {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes turn-meta-toast-out {
+  from { opacity: 1; transform: translateY(0); }
+  to { opacity: 0; transform: translateY(-4px); }
 }
 .turn-meta-model {
   flex: 1 1 12rem;

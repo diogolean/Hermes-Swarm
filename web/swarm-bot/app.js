@@ -1446,7 +1446,7 @@ $("transcript").addEventListener("click", async (event) => {
   const logButton = event.target.closest(".turn-meta-log");
   if (logButton) {
     event.preventDefault();
-    await openRunLog(logButton.dataset.runLog || "", logButton.dataset.messageId || "");
+    await openRunLog(logButton.dataset.runLog || "", logButton.dataset.messageId || "", logButton);
     return;
   }
   if (event.target.closest("[data-fix-now]")) {
@@ -2372,14 +2372,27 @@ async function openInfo(tab, agentId) {
   await loadInfo();
 }
 
-async function openRunLog(runId, messageId) {
+let runLogToastTimer = 0;
+
+function showRunLogToast(button, message) {
+  if (!button || !message) return;
+  const footer = button.closest(".turn-meta");
+  if (!footer) return;
+  footer.querySelectorAll(".turn-meta-log-toast").forEach((node) => node.remove());
+  clearTimeout(runLogToastTimer);
+  const tip = document.createElement("span");
+  tip.className = "turn-meta-log-toast";
+  tip.setAttribute("role", "status");
+  tip.textContent = message;
+  footer.append(tip);
+  runLogToastTimer = window.setTimeout(() => {
+    tip.classList.add("is-out");
+    window.setTimeout(() => tip.remove(), 400);
+  }, 3200);
+}
+
+async function openRunLog(runId, messageId, button) {
   let id = (runId || "").trim();
-  infoState.tab = "runlog";
-  $("info-panel").hidden = false;
-  $("app").classList.add("has-info");
-  $("info-toggle").setAttribute("aria-pressed", "true");
-  saveInfo();
-  await loadInfo();
   if (!id && messageId) {
     try {
       const link = await api(
@@ -2387,16 +2400,21 @@ async function openRunLog(runId, messageId) {
       );
       id = (link.run_id || "").trim();
     } catch (error) {
-      $("info-error").textContent = error.message || "Could not resolve run log";
+      showRunLogToast(button, error.message || "Could not resolve run log");
+      return;
     }
   }
   if (!id) {
-    renderInfo();
-    $("info-error").textContent =
-      "No execution log is linked to this turn yet. New replies record a run automatically.";
+    showRunLogToast(button, "No log for this turn yet. New replies record a run automatically.");
     return;
   }
+  infoState.tab = "runlog";
   infoState.runFocus = id;
+  $("info-panel").hidden = false;
+  $("app").classList.add("has-info");
+  $("info-toggle").setAttribute("aria-pressed", "true");
+  saveInfo();
+  await loadInfo();
   renderInfo();
   let target = $("info-body").querySelector(`details[data-run-id="${CSS.escape(id)}"]`);
   if (!target) {
@@ -2408,14 +2426,13 @@ async function openRunLog(runId, messageId) {
         renderInfo();
         target = $("info-body").querySelector(`details[data-run-id="${CSS.escape(id)}"]`);
       } else if (!row.run) {
-        $("info-error").textContent = "Run log file not found on disk for this turn.";
+        showRunLogToast(button, "Run log file not found on disk for this turn.");
       }
     } catch (error) {
-      $("info-error").textContent = error.message || "Could not load run log";
+      showRunLogToast(button, error.message || "Could not load run log");
     }
   }
   if (target) {
-    $("info-error").textContent = "";
     target.open = true;
     target.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }
