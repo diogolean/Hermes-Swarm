@@ -721,16 +721,53 @@ button.turn-meta-download {
   display: flex; gap: 4px; align-items: center; margin-left: auto; min-width: 0; flex-wrap: nowrap;
 }
 .input-row .qa-arm-wrap { flex: 0 0 auto; }
-.clip, #composer .send, #composer .chat-stop {
+.clip {
   width: 34px; height: 34px; border-radius: 50%; border: 0; background: transparent; color: #d0d0d0;
-  display: grid; place-items: center; padding: 0; flex: 0 0 auto;
+  display: grid; place-items: center; padding: 0; flex: 0 0 auto; cursor: pointer;
 }
-#composer .chat-stop { border-radius: 8px; border: 1px solid #3a3a3a; background: #1a1a1a; color: #c8c8c8; }
-#composer .chat-stop.is-live { border-color: #a05050; background: #3a1818; color: #ffb8b8; box-shadow: 0 0 0 1px rgba(255, 140, 140, 0.25); }
-#composer .chat-stop.is-live:hover { background: #4a2020; color: #fff; }
-#composer .chat-stop:not(.is-live):hover { background: #262626; color: #ececec; }
-.clip svg, #composer .send svg, #composer .chat-stop svg { width: 18px; height: 18px; }
-#composer .send:hover, .clip:hover { background: #2a2a2a; color: #fff; }
+.clip svg { width: 18px; height: 18px; }
+.clip:hover { background: #2a2a2a; color: #fff; }
+#composer .composer-circle-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1px solid #3a3a3a;
+  background: #121212;
+  color: #d8d8d8;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  flex: 0 0 auto;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, opacity 0.16s ease;
+}
+#composer .composer-circle-btn svg { width: 18px; height: 18px; }
+#composer .send:hover:not(:disabled) {
+  background: #222;
+  border-color: color-mix(in srgb, var(--herdz-turquoise-border) 55%, #888);
+  color: #fff;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--herdz-turquoise-border) 28%, transparent);
+}
+#composer .send:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+#composer .chat-stop .stop-icon-fill { fill: #e84545; }
+#composer .chat-stop:not(.is-live) {
+  opacity: 0.72;
+}
+#composer .chat-stop.is-live {
+  opacity: 1;
+  border-color: #a05050;
+  background: #2a1414;
+  box-shadow: 0 0 0 1px rgba(255, 120, 120, 0.22);
+}
+#composer .chat-stop.is-live:hover {
+  background: #3d1818;
+  border-color: #c86868;
+  box-shadow: 0 0 0 1px rgba(255, 150, 150, 0.35);
+}
+#composer .chat-stop.is-live .stop-icon-fill { fill: #ff5555; }
 .qa-arm {
   border: 1px solid #2a2a2a; background: #1e1e1e; color: #cfcfcf; border-radius: 999px;
   padding: 4px 10px; font-size: 11px; height: 34px; flex: 0 0 auto;
