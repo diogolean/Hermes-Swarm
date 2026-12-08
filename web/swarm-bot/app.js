@@ -429,41 +429,74 @@ function tierCatalogPool() {
   });
 }
 
-function pickModelFromTier(id, provider) {
-  closeTierModal();
-  $("model-menu").hidden = true;
-  $("model-pill").setAttribute("aria-expanded", "false");
-  setModel(id, provider || providerOf(id));
+const PROVIDER_LABEL = {
+  openai: "OpenAI",
+  gemini: "Gemini",
+  deepseek: "DeepSeek",
+  deepinfra: "DeepInfra",
+  openrouter: "OpenRouter",
+  together: "Together",
+  fal: "fal",
+};
+
+function modelTitle(item) {
+  let text = String((item && item.label) || (item && item.id) || "");
+  const prefix = PROVIDER_LABEL[item && item.provider] || "";
+  if (prefix && text.toLowerCase().startsWith(`${prefix.toLowerCase()} `)) text = text.slice(prefix.length).trim();
+  return text;
 }
 
-function closeTierModal() {
-  const modal = $("tier-modal");
-  const toggle = $("tier-toggle");
-  if (modal) modal.hidden = true;
-  if (toggle) toggle.setAttribute("aria-expanded", "false");
+function providerTag(provider) {
+  const name = PROVIDER_LABEL[provider] || provider || "";
+  if (!name) return "";
+  const kind = String(provider || "other").replace(/[^a-z0-9-]/g, "");
+  return `<span class="prov-tag prov-${kind}">${escapeHtml(name)}</span>`;
 }
 
-function openTierModal() {
-  const modal = $("tier-modal");
-  if (!modal) return;
-  modal.hidden = false;
-  $("tier-toggle")?.setAttribute("aria-expanded", "true");
-  $("model-menu").hidden = true;
-  $("model-pill").setAttribute("aria-expanded", "false");
+function placeModelMenu() {
+  const menu = $("model-menu");
+  const pill = $("model-pill");
+  if (!menu || !pill) return;
+  const rect = pill.getBoundingClientRect();
+  const width = Math.min(680, window.innerWidth - 16);
+  let left = rect.right - width;
+  left = Math.max(8, Math.min(left, window.innerWidth - width - 8));
+  const top = Math.round(rect.bottom + 6);
+  menu.style.position = "fixed";
+  menu.style.top = `${top}px`;
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.width = `${Math.round(width)}px`;
+  menu.style.maxHeight = `${Math.max(320, window.innerHeight - top - 12)}px`;
+}
+
+function closeModelMenu() {
+  const menu = $("model-menu");
+  if (menu) menu.hidden = true;
+  $("model-pill")?.setAttribute("aria-expanded", "false");
+}
+
+function openModelMenu() {
+  const menu = $("model-menu");
+  if (!menu) return;
+  menu.hidden = false;
+  $("model-pill")?.setAttribute("aria-expanded", "true");
+  placeModelMenu();
   drawTierPairs();
-  drawTierResults($("tier-query")?.value || "");
+  drawModelResults($("model-query")?.value || "", { menu: true });
+  $("model-query")?.focus();
+}
+
+function pickModelFromTier(id, provider) {
+  closeModelMenu();
+  setModel(id, provider || providerOf(id));
 }
 
 function drawTierPairs() {
   const box = $("tier-pairs");
-  const toggle = $("tier-toggle");
   const tiers = state.catalog.tiers || [];
-  if (toggle) {
-    toggle.hidden = !tiers.length;
-    toggle.textContent = "LLM economy vs advanced";
-  }
   if (!box) return;
   box.innerHTML = "";
+  box.hidden = state.tierModalKind === "media";
   if (state.tierModalKind === "media") return;
   for (const tier of tiers) {
     const row = document.createElement("div");
@@ -492,59 +525,27 @@ function drawTierPairs() {
   }
 }
 
-function drawTierResults(query) {
-  const list = $("tier-results");
-  if (!list) return;
-  const needle = (query || "").trim().toLowerCase();
-  const pool = tierCatalogPool();
-  const rows = pool.filter((item) => {
-    if (!needle) return true;
-    return `${item.label} ${item.id} ${item.provider || ""}`.toLowerCase().includes(needle);
-  });
-  list.innerHTML = "";
-  for (const item of rows) {
-    const entry = document.createElement("li");
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "model-choice";
-    const parts = splitModelRow(item);
-    button.title = `${item.label || parts.title} (${parts.id})`;
-    button.innerHTML = `<span class="model-row-title">${escapeHtml(parts.title)}</span><span class="model-row-price">${escapeHtml(parts.price || item.provider || "")}</span>`;
-    button.addEventListener("click", () => pickModelFromTier(item.id, item.provider));
-    entry.appendChild(button);
-    list.appendChild(entry);
-  }
-}
-
 function drawModelResults(query, { menu = false } = {}) {
   const list = $("model-results");
+  if (!list) return;
   const needle = query.trim().toLowerCase();
-  const rows = modelPickerRows(query, { menu });
+  const pool = menu ? tierCatalogPool() : modelPickerRows(query, { menu });
+  const rows = menu
+    ? pool.filter((item) => !needle || `${item.label} ${item.id} ${item.provider || ""}`.toLowerCase().includes(needle))
+    : pool;
   list.innerHTML = "";
-  if (!menu) {
-    if (!needle && !state.showAllModels && !(state.catalog.curated || []).length) {
-      list.hidden = true;
-      return;
-    }
-    if (!needle && !state.showAllModels && !rows.length) {
-      list.hidden = true;
-      return;
-    }
-  }
   for (const item of rows) {
     const entry = document.createElement("li");
     const button = document.createElement("button");
     button.type = "button";
     button.className = "model-choice";
     const parts = splitModelRow(item);
-    button.title = `${item.label || parts.title} (${parts.id})`;
-    button.innerHTML = `<span class="model-row-title">${escapeHtml(parts.title)}</span><span class="model-row-price">${escapeHtml(parts.price || item.provider || "")}</span>`;
+    const title = modelTitle(item);
+    button.title = `${item.label || title} (${item.id})`;
+    button.innerHTML = `<span class="model-row-title">${escapeHtml(title)}</span><span class="model-row-side">${parts.price ? `<span class="model-row-price">${escapeHtml(parts.price)}</span>` : ""}${providerTag(item.provider)}</span>`;
     button.addEventListener("click", () => {
-      $("model-query").value = "";
-      list.hidden = true;
-      $("model-menu").hidden = true;
-      $("model-pill").setAttribute("aria-expanded", "false");
-      setModel(item.id, item.provider || "");
+      if ($("model-query")) $("model-query").value = "";
+      pickModelFromTier(item.id, item.provider || "");
     });
     entry.appendChild(button);
     list.appendChild(entry);
@@ -557,10 +558,6 @@ async function loadCatalog() {
     const data = await api("/api/models");
     state.catalog = data;
     drawTierPairs();
-    const toggle = $("model-show-all");
-    if (toggle) {
-      toggle.textContent = state.showAllModels ? "Show fewer" : "Search all models";
-    }
     const lines = (data.providers || []).map((item) => `${item.label}: ${item.status}`);
     const status = $("provider-status");
     if (status && !status.dataset.saved) status.textContent = lines.join(" · ");
@@ -1439,43 +1436,20 @@ $("agent-search").addEventListener("click", () => {
   }
 });
 $("agent-filter").addEventListener("input", () => drawAgents());
-$("tier-toggle")?.addEventListener("click", (event) => {
-  event.stopPropagation();
-  const modal = $("tier-modal");
-  if (modal && !modal.hidden) closeTierModal();
-  else openTierModal();
-});
-$("tier-modal-close")?.addEventListener("click", () => closeTierModal());
-$("tier-modal")?.addEventListener("click", (event) => {
-  if (event.target === $("tier-modal")) closeTierModal();
-});
-$("tier-query")?.addEventListener("input", () => drawTierResults($("tier-query").value || ""));
 for (const button of document.querySelectorAll("[data-tier-kind]")) {
-  button.addEventListener("click", () => {
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
     state.tierModalKind = button.dataset.tierKind || "reasoning";
     for (const peer of document.querySelectorAll("[data-tier-kind]")) peer.classList.toggle("is-active", peer === button);
     drawTierPairs();
-    drawTierResults($("tier-query")?.value || "");
+    drawModelResults($("model-query")?.value || "", { menu: true });
   });
 }
 $("model-pill").addEventListener("click", (event) => {
   event.stopPropagation();
   const menu = $("model-menu");
-  menu.hidden = !menu.hidden;
-  $("model-pill").setAttribute("aria-expanded", menu.hidden ? "false" : "true");
-  if (!menu.hidden) {
-    closeTierModal();
-    $("model-query").value = "";
-    state.showAllModels = true;
-    $("model-query").focus();
-    drawModelResults("", { menu: true });
-  }
-});
-$("model-show-all").addEventListener("click", () => {
-  state.showAllModels = !state.showAllModels;
-  const toggle = $("model-show-all");
-  if (toggle) toggle.textContent = state.showAllModels ? "Show fewer" : "Search all models";
-  drawModelResults($("model-query").value || "", { menu: true });
+  if (!menu.hidden) closeModelMenu();
+  else openModelMenu();
 });
 $("model-query")?.addEventListener("input", () => {
   drawModelResults($("model-query").value || "", { menu: true });
@@ -1483,13 +1457,8 @@ $("model-query")?.addEventListener("input", () => {
 document.addEventListener("click", (event) => {
   const inside = $("add-menu").contains(event.target) || event.target === $("sidebar-add") || event.target === $("sidebar-add-top") || event.target.closest("#sidebar-add, #sidebar-add-top");
   if (!inside) $("add-menu").hidden = true;
-  const inModel = $("model-menu")?.contains(event.target) || event.target === $("model-pill") || $("model-active-wrap")?.contains(event.target);
-  const inTierModal = $("tier-modal")?.contains(event.target) || event.target === $("tier-toggle");
-  if (!inModel) {
-    $("model-menu").hidden = true;
-    $("model-pill").setAttribute("aria-expanded", "false");
-  }
-  if (!inTierModal && !$("tier-modal")?.hidden) closeTierModal();
+  const inModel = $("model-menu")?.contains(event.target) || event.target === $("model-pill");
+  if (!inModel) closeModelMenu();
 });
 $("sidebar-collapse").addEventListener("click", () => {
   const saved = readBox(sidebarKey);
