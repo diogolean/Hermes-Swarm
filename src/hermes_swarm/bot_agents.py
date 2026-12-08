@@ -70,10 +70,10 @@ def builtin_agents() -> list[Agent]:
     return [
         Agent(
             id=name,
-            name="🧠⚡CADU" if name == "general" else name.title(),
+            name="🧠⚡HERDZ" if name == "general" else name.title(),
             description=blurb,
             instructions=(
-                "Você é o Cadu, da Cadu AI, o orquestrador. Coordena os outros agentes e pode sugerir qual deles faz o trabalho. Ainda não delega sozinho. " + blurb
+                "Você é o HERDZ, da HERDZ, o orquestrador. Coordena os outros agentes e pode sugerir qual deles faz o trabalho. Ainda não delega sozinho. " + blurb
                 if name == "general"
                 else f"You are the Hermes Swarm {name} agent. {blurb}"
             ),
@@ -98,16 +98,16 @@ def _avatar_seed(path: Path, fallback: str) -> str:
 def profile_title(profile_id: str, heading: str = "") -> str:
     """Human title for a Hermes profile. The id stays the registry key.
 
-    The orchestrator can be renamed like any other agent. The old title Cadu
-    and an empty heading both show as 🧠⚡CADU until someone saves a new name.
+    The orchestrator can be renamed like any other agent. The old titles Cadu
+  / HERDZ and an empty heading both show as 🧠⚡HERDZ until someone saves a new name.
     """
     clean = heading.strip()
     folded = clean.casefold()
     generic = {profile_id.casefold(), profile_id.replace("-", " ").casefold()}
     if profile_id == "general":
-        if clean and folded not in generic | {"cadu", "cadu ai"} and len(clean) <= 48:
+        if clean and folded not in generic | {"cadu", "cadu ai", "herdz"} and len(clean) <= 48:
             return clean
-        return "🧠⚡CADU"
+        return "🧠⚡HERDZ"
     if profile_id == "ui-reverse" and (not clean or folded in generic):
         return "UI Reverse"
     if clean and folded not in generic and len(clean) <= 48:
@@ -382,17 +382,22 @@ def validate_agent(agent: Agent, existing: Mapping[str, Agent]) -> None:
         agent.avatar_seed = agent.id
 
 
+def herd_mark() -> str:
+    """The orchestrator avatar is the HERDZ crown, not a star variation."""
+    return "<span class='mark-logo'><img src='/assets/herdz-logo.webp' alt=''></span>"
+
+
 def cadu_mark() -> str:
-    """The orchestrator avatar is the Cadu crown, not a star variation."""
-    return "<span class='mark-logo'><img src='/assets/cadu-logo.webp' alt=''></span>"
+    """Backward-compatible alias for older imports and tests."""
+    return herd_mark()
 
 
 def orchestrator_roster(agents: Mapping[str, Agent]) -> str:
     """Names and descriptions from the one agent list. The orchestrator does not invent agents."""
     current = agents.get("general")
-    title = current.name if current is not None and current.name.strip() else "🧠⚡CADU"
+    title = current.name if current is not None and current.name.strip() else "🧠⚡HERDZ"
     lines = [
-        f"Você é {title}, orquestrador da Cadu AI. Agentes deste host, lidos agora da lista única. "
+        f"Você é {title}, orquestrador da HERDZ. Agentes deste host, lidos agora da lista única. "
         "Pode sugerir qual deles faz o trabalho. Ainda não delega sozinho. Não invente agentes."
     ]
     for agent in agents.values():

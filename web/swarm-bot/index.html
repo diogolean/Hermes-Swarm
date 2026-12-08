@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#000000">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="application-name" content="Cadu">
-  <meta name="apple-mobile-web-app-title" content="Cadu">
-  <title>Cadu AI</title>
+  <meta name="application-name" content="HERDZ">
+  <meta name="apple-mobile-web-app-title" content="HERDZ">
+  <title>HERDZ</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon-192.png">
   <link rel="apple-touch-icon" href="/icon-192.png">
@@ -18,14 +18,20 @@
     <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
   </div>
   <div id="login" class="login">
-    <form id="login-form">
-      <p class="mark"><img class="mark-logo" src="/assets/cadu-logo.webp" alt="">Cadu AI</p>
-      <h1>Sign in</h1>
-      <label>Username <input name="username" autocomplete="username" value="diogo" required></label>
-      <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
-      <button type="submit">Enter</button>
-      <p id="login-error" class="error"></p>
-    </form>
+    <div class="login-brand" id="login-brand">
+      <img class="login-brand-logo" src="/assets/herdz-logo.webp" width="150" height="150" alt="">
+      <p class="login-brand-name">HERDZ</p>
+      <div id="login-loading" class="login-loading" hidden aria-busy="true">
+        <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+      </div>
+      <form id="login-form" class="login-card">
+        <h1>Sign in</h1>
+        <label>Username <input name="username" autocomplete="username" value="diogo" required></label>
+        <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+        <button type="submit">Enter</button>
+        <p id="login-error" class="error"></p>
+      </form>
+    </div>
   </div>
   <div id="app" class="app" hidden>
     <aside id="sidebar" class="sidebar">

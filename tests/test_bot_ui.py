@@ -140,7 +140,7 @@ def test_avatars_are_unique_and_palette_bound():
     assert "--hue:" in first
     assert polygon_svg("developer") == first
     mark = Agent(id="general", name="Cadu", description="", instructions="").public()["avatar"]
-    assert "cadu-logo.webp" in mark
+    assert "herdz-logo.webp" in mark
     assert "avatar-star.webp" not in mark
     css = (repo_root() / "web" / "swarm-bot" / "app.css").read_text(encoding="utf-8")
     assert "#e0b44c" in css
@@ -277,7 +277,7 @@ def test_ui_login_model_toggle_and_loopback(tmp_path: Path):
     assert PRO_MODEL in body
     status, page, _cookie = call("/")
     assert status == 200
-    assert "Cadu AI" in page
+    assert "HERDZ" in page
     assert "Hermes Swarm Bot" not in page
     assert "Connections" in page
     assert "DeepSeek V4 Flash" in page

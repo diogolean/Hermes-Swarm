@@ -57,24 +57,44 @@ button { cursor: pointer; }
 }
 .gold { filter: drop-shadow(0 0 8px rgba(224, 180, 76, 0.55)); }
 .login, .app { min-height: 100%; }
-.login { display: grid; place-items: center; padding: 24px; background: #000; }
-.login .mark {
-  background: none;
-  background-image: none;
-  -webkit-background-clip: border-box;
-  background-clip: border-box;
-  color: #d4b07a;
-  -webkit-text-fill-color: #d4b07a;
-  filter: none;
-  font-weight: 700;
-  font-size: 22px;
+.login { display: grid; place-items: center; padding: 32px 24px; background: #000; min-height: 100dvh; }
+.login-brand {
+  width: min(440px, 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  text-align: center;
 }
-.login form, .panel, .sidebar {
+.login-brand-logo { width: 150px; height: 150px; object-fit: contain; }
+.login-brand-name {
+  margin: 0;
+  font-size: 1.65rem;
+  font-weight: 700;
+  letter-spacing: 0.32em;
+  text-indent: 0.32em;
+  color: #d4b07a;
+}
+.login-loading { min-height: 28px; display: grid; place-items: center; }
+.login.is-busy .login-card { display: none; }
+.login.is-busy .login-loading { display: grid; }
+.login-card, .panel, .sidebar {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 18px;
 }
-.login form { width: min(420px, 100%); padding: 28px; box-shadow: none; display: grid; gap: 12px; background: #000; border-color: transparent; }
+.login-card {
+  width: min(420px, 100%);
+  margin-top: 4px;
+  padding: 24px 26px 28px;
+  box-shadow: none;
+  display: grid;
+  gap: 12px;
+  background: #0a0a0a;
+  border-color: #1e1e1e;
+  text-align: left;
+}
+.login-card h1 { text-align: center; font-size: 1.05rem; color: var(--muted); font-weight: 600; }
 h1, h2 { margin: 0; font-weight: 600; }
 label { display: grid; gap: 6px; color: var(--muted); font-size: 0.92rem; }
 input, textarea {
@@ -125,6 +145,9 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 #agent-filter { border-radius: 14px; padding: 8px 12px; background: #161616; }
 .mark { display: inline-flex; align-items: center; gap: 8px; }
 .login .mark-logo { width: 56px; height: 56px; object-fit: contain; background: transparent; }
+:root[data-theme="light"] .login { background: #f2f4f7; }
+:root[data-theme="light"] .login-card { background: #fff; border-color: var(--line); }
+:root[data-theme="light"] .login-brand-name { color: #8a6a3a; }
 #agents {
   list-style: none; margin: 0; padding: 0 2px 8px; min-height: 0; flex: 1; overflow: auto;
   display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 0;

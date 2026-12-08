@@ -585,7 +585,7 @@ class AgentDirectory:
         if current is None:
             raise AgentError("agent not found")
         if agent_id == "general":
-            raise AgentError("o Cadu permanece")
+            raise AgentError("o HERDZ permanece")
         if confirm.strip() != current.name:
             raise AgentError("digite o nome do agente para deletar")
         self.close_topic(current)
@@ -604,7 +604,7 @@ class AgentDirectory:
         if current is None:
             raise AgentError("agent not found")
         if agent_id == "general":
-            raise AgentError("o Cadu permanece")
+            raise AgentError("o HERDZ permanece")
         current.archived = True
         self.close_topic(current)
         try:
@@ -874,7 +874,7 @@ class BotHandler(BaseHTTPRequestHandler):
             self._send(200, self._index_body(), "text/html; charset=utf-8", cache=_SHELL_CACHE)
             return
         name = path.lstrip("/")
-        if name in {"assets/avatar-star.webp", "assets/cadu-logo.webp"}:
+        if name in {"assets/avatar-star.webp", "assets/cadu-logo.webp", "assets/herdz-logo.webp"}:
             self._file(name, "image/webp", cache="no-store")
             return
         if name.startswith("avatars/") and name.count("/") == 1:

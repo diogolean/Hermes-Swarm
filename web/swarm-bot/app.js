@@ -779,17 +779,23 @@ async function boot() {
   flushPendingTranscriptScroll();
 }
 
+function setLoginBusy(busy) {
+  $("login").classList.toggle("is-busy", busy);
+  $("login-loading").hidden = !busy;
+}
+
 $("login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = new FormData(event.target);
   $("login-error").textContent = "";
-  $("boot-loading").hidden = false;
+  setLoginBusy(true);
   try {
     await api("/api/login", { method: "POST", body: JSON.stringify({ username: form.get("username"), password: form.get("password") }) });
     $("login").hidden = true;
+    setLoginBusy(false);
     await boot();
   } catch (error) {
-    $("boot-loading").hidden = true;
+    setLoginBusy(false);
     $("login-error").textContent = "Sign in failed";
   }
 });
