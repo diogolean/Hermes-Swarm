@@ -522,12 +522,12 @@ def test_panel_list_comes_from_installed_profiles(tmp_path: Path):
     assert retired == ["field-notes"]
     assert "field-notes" not in [item["id"] for item in directory.list_public()]
     assert discover_agents(home)["ui-reverse"].name == "UI Reverse"
-    assert discover_agents(home)["general"].name == "🧠⚡CADU"
+    assert discover_agents(home)["general"].name == "🧠⚡HERDZ"
     (home / "profiles" / "general").mkdir(parents=True)
     (home / "profiles" / "general" / "SOUL.md").write_text("# Mesa\n\nOrquestra.\n", encoding="utf-8")
     assert discover_agents(home)["general"].name == "Mesa"
     (home / "profiles" / "general" / "SOUL.md").write_text("# Cadu\n\nOrquestra.\n", encoding="utf-8")
-    assert discover_agents(home)["general"].name == "🧠⚡CADU"
+    assert discover_agents(home)["general"].name == "🧠⚡HERDZ"
 
 
 def test_telegram_command_is_not_replayed_then_creates(tmp_path: Path):
