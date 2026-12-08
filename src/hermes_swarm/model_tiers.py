@@ -54,7 +54,7 @@ def _price_in(row: dict[str, Any]) -> float:
 
 def _deepinfra_chat_score(model_id: str) -> int:
     lowered = model_id.lower()
-    if any(token in lowered for token in ("embed", "whisper", "tts", "image", "video", "seedream", "ltx", "flux")):
+    if any(token in lowered for token in ("embed", "e5-", "/e5", "whisper", "tts", "image", "video", "seedream", "ltx", "flux", "rerank")):
         return -100
     if "instruct" not in lowered and "chat" not in lowered and "deepseek" not in lowered and "llama" not in lowered:
         if "glm" not in lowered and "qwen" not in lowered:
