@@ -282,9 +282,14 @@ def resolve_prompt_models(
         text = (text[: model_line.start()] + text[model_line.end() :]).strip()
     elif re.search(r"(?i)\buse\s+([\w./@+-]+)\b", text) and "judge" not in text.lower():
         short = re.search(r"(?i)\buse\s+([\w./@+-]+)\b", text)
-        if short and short.group(1).lower() not in {"the", "model"}:
-            pick(short.group(1), "principal")
-            text = (text[: short.start()] + text[short.end() :]).strip()
+        if short:
+            token = short.group(1).strip()
+            lower = token.lower()
+            stop = {"the", "model", "a", "an", "this", "my", "our", "your", "skill", "skills", "res"}
+            looks_like_model = "/" in token or "." in token or any(ch.isdigit() for ch in token) or len(token) >= 8
+            if lower not in stop and looks_like_model:
+                pick(token, "principal")
+                text = (text[: short.start()] + text[short.end() :]).strip()
 
     # Drop resolved lines that only carried the instruction
     cleaned_lines = []

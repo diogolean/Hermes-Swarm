@@ -110,13 +110,13 @@ def model_sees_images(provider: str, model: str) -> bool:
         return True
     if provider == "gemini":
         return True
-    if provider == "openai" and (
-        any(name.startswith(prefix) for prefix in ("gpt-4o", "gpt-4.1", "gpt-5", "o3", "o4", "chatgpt-4o"))
+    if provider in {"openai", "openrouter"} and (
+        any(name.startswith(prefix) for prefix in ("gpt-4o", "gpt-4.1", "gpt-5", "gpt-6", "o3", "o4", "chatgpt-4o", "openai/"))
         or any(token in name for token in ("luna", "sol", "terra"))
     ):
-        return True
+        return "nano" not in name or "vision" in name
     if provider == "openrouter" and (
-        name.startswith("openai/") or name.startswith("anthropic/") or "vision" in name or "-vl" in name
+        name.startswith("anthropic/") or "vision" in name or "-vl" in name
     ):
         return "nano" not in name or "vision" in name
     return False
@@ -261,6 +261,7 @@ def prepare_context(
             image_reads += 1
             if sees:
                 images.append((Path(name).name, mime_for(name), data))
+                continue
             image_jobs.append((name, data, where))
             continue
         if kind == "video":
@@ -292,11 +293,24 @@ def prepare_context(
     text = (message or "").strip() or "Olhe os anexos."
     extra = "\n\n".join(note for note in notes if note).strip()
     if extra:
+        if sees and images:
+            text = (
+                f"{text}\n\nFiles were saved on the agent disk. "
+                f"{len(images)} image(s) are attached for the chat model to read directly. "
+                "Additional file notes:\n\n"
+                f"{extra}"
+            )
+        else:
+            text = (
+                f"{text}\n\nFiles were saved on the agent disk. "
+                "The notes below are from Gemini vision and apply when the chat model cannot see images. "
+                "Do not claim the bytes never arrived.\n\n"
+                f"{extra}"
+            )
+    elif sees and images:
         text = (
-            f"{text}\n\nOs arquivos foram gravados no disco do agente. "
-            "A leitura abaixo é do Gemini e não depende do modelo escolhido no topo. "
-            "Não diga que os bytes não chegaram.\n\n"
-            f"{extra}"
+            f"{text}\n\nFiles were saved on the agent disk. "
+            f"{len(images)} image(s) are attached for the chat model to read directly."
         )
     return text[:NOTE_LIMIT], images, vision
 

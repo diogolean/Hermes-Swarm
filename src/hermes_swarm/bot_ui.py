@@ -156,16 +156,17 @@ def response_runtime(payload: dict) -> dict[str, str]:
     return {"provider": "", "model": "", "source": ""}
 
 
-def model_stamp(runtime: dict[str, str], requested_provider: str, requested_model: str) -> str:
+def model_stamp(runtime: dict[str, str], requested_provider: str, requested_model: str, *, cost: str = "") -> str:
     served_model = runtime.get("model") or ""
     served_provider = runtime.get("provider") or ""
     if not served_model:
         return "Model for this turn: the API did not return model metadata."
     served = f"{served_provider} {served_model}".strip()
     asked = f"{requested_provider} {requested_model}".strip()
+    cost_bit = f" Est. cost: {cost.strip()}." if (cost or "").strip() else ""
     if served_model != requested_model and served_provider and served_provider != requested_provider:
-        return f"Model for this turn: {served}. Selected in the panel: {asked}."
-    return f"Model for this turn: {served}."
+        return f"Model for this turn: {served}. Selected in the panel: {asked}.{cost_bit}"
+    return f"Model for this turn: {served}.{cost_bit}"
 
 
 def completion_text(raw: str) -> str:
@@ -2708,7 +2709,14 @@ def answer_agent(
         except QAError as exc:
             raise BotUIError(str(exc)) from None
         reply = str(qa_result.get("reply") or reply)
-    reply_footer = "\n".join(part for part in (reply_footer, model_stamp(runtime, provider or "deepseek", model)) if part)
+    reply_footer = "\n".join(
+        part
+        for part in (
+            reply_footer,
+            model_stamp(runtime, provider or "deepseek", model, cost=str(first.get("cost") or "")),
+        )
+        if part
+    )
     if qa_result is not None:
         reply_footer = "\n".join(part for part in (reply_footer, format_qa_footer(qa_result, model, qa_model)) if part)
     if reply_prefix:

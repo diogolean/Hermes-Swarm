@@ -26,6 +26,17 @@ const KNOWN_MODELS = {
 
 const $ = (id) => document.getElementById(id);
 
+function applyTheme(mode) {
+  const theme = mode === "light" ? "light" : "dark";
+  document.documentElement.dataset.theme = theme;
+  localStorage.setItem("swarm-theme", theme);
+}
+
+applyTheme(localStorage.getItem("swarm-theme") || "dark");
+$("theme-toggle")?.addEventListener("click", () => {
+  applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
+});
+
 function escapeHtml(text) {
   return text.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 }

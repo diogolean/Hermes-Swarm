@@ -14,6 +14,24 @@
   color-scheme: dark;
   font-family: "Segoe UI", "Helvetica Neue", sans-serif;
 }
+:root[data-theme="light"] {
+  --bg: #f2f4f6;
+  --surface: #ffffff;
+  --surface-2: #eef1f4;
+  --line: #cfd8de;
+  --text: #121417;
+  --muted: #5a6770;
+  --shadow: 0 12px 32px rgba(0, 0, 0, 0.12);
+  color-scheme: light;
+}
+:root[data-theme="light"] html,
+:root[data-theme="light"] body {
+  background: #eceff2;
+  color: var(--text);
+}
+#theme-toggle .icon-theme-light { display: none; }
+:root[data-theme="light"] #theme-toggle .icon-theme-dark { display: none; }
+:root[data-theme="light"] #theme-toggle .icon-theme-light { display: block; }
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }

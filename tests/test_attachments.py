@@ -25,6 +25,7 @@ from hermes_swarm.bot_ui import AgentDirectory, consume_topic_attachments, make_
 def test_model_vision_follows_the_provider():
     assert model_sees_images("gemini", "gemini-3.5-flash-lite")
     assert model_sees_images("openai", "gpt-4o")
+    assert model_sees_images("openrouter", "openai/gpt-6.2-sol")
     assert not model_sees_images("deepseek", "deepseek-v4-pro")
     assert not model_sees_images("openai", "gpt-3.5-turbo")
 
@@ -72,8 +73,9 @@ def test_text_model_receives_a_gemini_description_and_a_vision_model_receives_by
     assert vision["seal"] == "lido por Gemini gemini-3.5-flash-lite"
     text, images, vision = prepare_context("oi", [("tela.png", b"\x89PNG")], sees=True, describe=describe)
     assert images[0][1] == "image/png"
-    assert seen == ["tela.png", "tela.png"]
-    assert vision["read"] == 1
+    assert seen == ["tela.png"]
+    assert vision["read"] == 0
+    assert "attached for the chat model" in text
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w") as zipped:
         zipped.writestr("word/document.xml", "<w:t>Olá do doc</w:t>")
@@ -109,16 +111,12 @@ def test_zip_images_are_saved_and_described_before_the_text_model(tmp_path: Path
         home=tmp_path,
         session="panel:general",
     )
-    assert calls == [
-        ("msedge_01.png", "gemini-3.5-flash-lite"),
-        ("chrome_02.png", "gemini-3.5-flash-lite"),
-    ]
-    assert "quadrado vermelho" in text
-    assert "circulo azul" in text
-    assert "/opt/data/attachments/" in text
+    assert calls == []
+    assert len(images) == 2
+    assert "attached for the chat model" in text
     assert len(list((tmp_path / "attachments").rglob("*.png"))) == 2
-    assert vision["read"] == 2
-    assert images
+    assert vision["read"] == 0
+    assert len(images) == 2
 
 
 def test_a_failed_gemini_read_is_not_described_as_success():
