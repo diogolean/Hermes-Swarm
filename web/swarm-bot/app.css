@@ -230,10 +230,10 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   --card-line: transparent;
   display: flex; gap: 10px; align-items: center; width: 100%;
   text-align: left; background: transparent; border: 0;
-  border-radius: 12px; padding: 3px 7px; box-shadow: none;
-  height: 70px; min-height: 70px; max-height: 70px;
+  border-radius: 12px; padding: 2px 7px; box-shadow: none;
+  height: 68px; min-height: 68px; max-height: 68px;
 }
-.agent.is-orchestrator { height: 70px; min-height: 70px; max-height: 70px; }
+.agent.is-orchestrator { height: 68px; min-height: 68px; max-height: 68px; }
 .agent.is-active { background: #161616; border-color: transparent; box-shadow: none; }
 .agent.is-active strong { color: #f7f7f7; }
 .agent.is-archived { opacity: 0.55; }
@@ -280,8 +280,8 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 .agent-menu button { border: 0; background: transparent; text-align: left; padding: 8px 10px; border-radius: 8px; }
 .agent-menu button:hover { color: #9ff6fb; }
 .inline-name { padding: 4px 6px; border-radius: 8px; }
-.avatar, .avatar .star, .star, .avatar .mark-logo { width: 70px; height: 70px; flex: 0 0 auto; }
-.agent.is-orchestrator .avatar, .agent.is-orchestrator .mark-logo { width: 70px; height: 70px; }
+.avatar, .avatar .star, .star, .avatar .mark-logo { width: 71px; height: 71px; flex: 0 0 auto; }
+.agent.is-orchestrator .avatar, .agent.is-orchestrator .mark-logo { width: 71px; height: 71px; }
 .avatar .mark-logo, .mark-logo img, .avatar .agent-icon, .star img, .agent-icon {
   width: 100%; height: 100%; object-fit: contain; border-radius: 0; background: transparent;
   image-rendering: auto;
@@ -495,13 +495,13 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
   border-radius: 999px; padding: 8px 12px;
 }
 .info-avatar {
-  display: grid; place-items: center; width: 72px; height: 72px; min-height: 72px;
-  margin: 4px auto 0; padding: 4px; border: 0; border-radius: 22px;
+  display: grid; place-items: center; width: 100px; height: 100px; min-height: 100px;
+  margin: -6px auto 0; padding: 4px; border: 0; border-radius: 24px;
   background: transparent; transition: background 0.16s ease, transform 0.16s ease;
 }
 .info-avatar:hover, .info-avatar[aria-expanded="true"] { background: #151515; transform: scale(1.02); }
 .info-avatar img, .info-avatar svg, .info-avatar .mark-logo, .info-avatar .agent-icon {
-  width: 64px; height: 64px; object-fit: contain;
+  width: 84px; height: 84px; object-fit: contain;
 }
 .avatar-actions {
   min-height: 28px; display: flex; align-items: center; justify-content: center; gap: 8px;
@@ -514,7 +514,10 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 #avatar-status { color: #8f8f8f; font-size: 12px; }
 #avatar-status.is-success { color: #8ed3a8; }
 #avatar-status.is-error { color: #ef9a9a; }
-#info-name { text-align: center; font-size: 18px; font-weight: 650; margin: 0; }
+#info-name {
+  text-align: center; font-size: 18px; font-weight: 650;
+  margin: 12px 0 10px; line-height: 1.25; padding: 0 8px;
+}
 .info-tabs { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin: 2px 0 6px; }
 .info-tabs button {
   border: 0; background: transparent; color: #858585; border-radius: 999px;
