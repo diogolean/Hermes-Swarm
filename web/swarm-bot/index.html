@@ -12,7 +12,7 @@
   <link rel="icon" href="/icon-192.png" sizes="192x192">
   <link rel="icon" href="/icon-512.png" sizes="512x512">
   <link rel="apple-touch-icon" href="/icon-192.png">
-  <link rel="stylesheet" href="/app.css?v=20251208-view-log-toast">
+  <link rel="stylesheet" href="/app.css?v=20251208-composer">
 </head>
 <body>
   <div id="boot-loading" class="boot-loading" hidden aria-busy="true">
@@ -118,11 +118,14 @@
           <form id="composer" class="composer">
             <div class="input-shell">
               <ul id="attach-list" class="attach-list"></ul>
+              <div class="input-editor">
+                <textarea id="message" rows="2" placeholder="Message"></textarea>
+              </div>
               <div class="input-row">
                 <button id="attach-button" class="clip" type="button" aria-label="Attach file">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 8-6.5 6.5a2.5 2.5 0 0 1-3.5-3.5L13 4.5a4 4 0 0 1 5.7 5.7L11.5 17.5a5.5 5.5 0 0 1-7.8-7.8L11 2.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
                 </button>
-                <textarea id="message" rows="3" placeholder="Message"></textarea>
+                <div class="input-row-end">
                 <div class="qa-arm-wrap">
                   <button id="qa-arm" class="qa-arm" type="button" aria-haspopup="dialog" aria-expanded="false" aria-pressed="false" title="QA Layer — choose judge">QA Layer</button>
                   <div id="qa-menu" class="qa-menu" hidden>
@@ -146,6 +149,7 @@
                 <button id="send" class="send" type="submit" aria-label="Send">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V6M7 11l5-5 5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
                 </button>
+                </div>
               </div>
             </div>
             <input id="attach" type="file" multiple hidden>
@@ -354,6 +358,6 @@
       </div>
     </aside>
   </div>
-  <script src="/app.js?v=20251208-view-log-toast"></script>
+  <script src="/app.js?v=20251208-composer"></script>
 </body>
 </html>

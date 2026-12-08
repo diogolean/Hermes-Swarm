@@ -1103,13 +1103,25 @@ function uploadPending(files, onProgress, runId) {
   });
 }
 
+const COMPOSER_MIN_HEIGHT = 48;
+const COMPOSER_MAX_HEIGHT = 224;
+
 function growMessage() {
   const box = $("message");
+  if (!box) return;
   box.style.height = "auto";
-  const max = Math.max(88, Math.round(window.innerHeight * 0.4));
+  const max = Math.min(COMPOSER_MAX_HEIGHT, Math.round(window.innerHeight * 0.32));
   const next = Math.min(box.scrollHeight, max);
-  box.style.height = `${Math.max(next, 88)}px`;
+  box.style.height = `${Math.max(next, COMPOSER_MIN_HEIGHT)}px`;
   box.style.overflowY = box.scrollHeight > max ? "auto" : "hidden";
+}
+
+function resetComposerField() {
+  const box = $("message");
+  if (!box) return;
+  box.value = "";
+  box.style.height = `${COMPOSER_MIN_HEIGHT}px`;
+  box.style.overflowY = "hidden";
 }
 
 $("message").addEventListener("input", growMessage);
@@ -1130,8 +1142,9 @@ async function sendComposerMessage(text, files) {
   const savedFiles = attachments.slice();
   lastRetry = { message: savedMessage, files: savedFiles };
   state.transcript = prior.concat([{ role: "user", text: shown }]);
-  growMessage();
+  resetComposerField();
   drawTranscript();
+  scrollTranscriptToEnd();
   $("send").disabled = true;
   setComposerBusy(true);
   setStatus(attachments.length ? `Uploading ${attachments.length} ${attachments.length === 1 ? "file" : "files"}…` : "Thinking…");

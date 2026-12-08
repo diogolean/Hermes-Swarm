@@ -1853,6 +1853,7 @@ class BotHandler(BaseHTTPRequestHandler):
             owner=profile_owner(home) if home is not None else None,
             prepared=prepared,
             on_progress=on_progress,
+            native_vision_model=model if sees else "",
         )
 
     def _chat(self) -> None:

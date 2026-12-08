@@ -241,6 +241,7 @@ def prepare_context(
     owner: tuple[int, int] | None = None,
     prepared: list[tuple[str, bytes, str, str]] | None = None,
     on_progress=None,
+    native_vision_model: str = "",
 ) -> tuple[str, list[tuple[str, str, bytes]], dict]:
     """Text the model reads, optional native image bytes, and the Gemini ledger.
 
@@ -287,13 +288,14 @@ def prepare_context(
         else:
             notes.append(_located(name, where, "arquivo gravado. Este tipo não é lido pelo Gemini."))
     if (image_jobs or (sees and images)) and on_progress:
+        vision_label = IMAGE_MODEL if image_jobs else (native_vision_model.strip() if sees and images else "")
         on_progress(
             {
                 "phase": "reading",
                 "images": len(image_jobs) if image_jobs else len(images),
                 "read": 0,
                 "files": len(stored),
-                "model": IMAGE_MODEL if image_jobs else "",
+                "model": vision_label,
                 "native_vision": sees and bool(images),
             }
         )

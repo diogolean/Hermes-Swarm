@@ -579,13 +579,24 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 }
 .composer { display: flex; gap: 8px; padding: 0 16px 16px; border-top: 0; align-items: stretch; }
 .input-shell {
-  flex: 1; display: grid; gap: 6px;
+  flex: 1; display: grid; gap: 4px;
   background: var(--shell-bg);
   border: 1px solid var(--shell-line);
-  border-radius: 24px; padding: 8px 8px 8px 6px; min-width: 0;
+  border-radius: 24px; padding: 10px 12px 8px; min-width: 0;
 }
-.input-row { display: flex; gap: 4px; align-items: flex-end; min-width: 0; flex-wrap: nowrap; }
-.input-row .qa-arm-wrap { flex: 0 0 auto; align-self: flex-end; margin-bottom: 2px; }
+.input-editor {
+  min-width: 0;
+  max-height: min(14rem, 32vh);
+  overflow: hidden;
+}
+.input-row {
+  display: flex; gap: 6px; align-items: center; justify-content: space-between;
+  min-width: 0; flex-wrap: nowrap; padding-top: 2px;
+}
+.input-row-end {
+  display: flex; gap: 4px; align-items: center; margin-left: auto; min-width: 0; flex-wrap: nowrap;
+}
+.input-row .qa-arm-wrap { flex: 0 0 auto; }
 .clip, #composer .send, #composer .chat-stop {
   width: 34px; height: 34px; border-radius: 50%; border: 0; background: transparent; color: #d0d0d0;
   display: grid; place-items: center; padding: 0; flex: 0 0 auto;
@@ -636,7 +647,18 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 }
 .qa-card { margin-top: 10px; padding: 8px 10px; background: #1e1e1e; border-radius: 10px; font-size: 12px; color: #cfcfcf; }
 .skill-status { color: #8d8d8d; font-size: 10px; text-transform: lowercase; }
-.composer textarea { flex: 1; border: 0; background: transparent; padding: 10px 4px; min-height: 88px; max-height: 40vh; line-height: 22px; font-size: 15px; }
+.composer textarea {
+  display: block; width: 100%; box-sizing: border-box;
+  border: 0; outline: none; background: transparent;
+  padding: 4px 6px 6px; min-height: 48px; max-height: min(14rem, 32vh);
+  line-height: 1.45; font-size: 15px; color: var(--text);
+  scrollbar-width: thin; scrollbar-color: #2a2a2a var(--shell-bg);
+}
+.composer textarea:focus { outline: none; box-shadow: none; }
+.composer textarea::-webkit-scrollbar { width: 7px; }
+.composer textarea::-webkit-scrollbar-track { background: var(--shell-bg); }
+.composer textarea::-webkit-scrollbar-thumb { background: #252525; border-radius: 6px; border: 2px solid var(--shell-bg); }
+:root[data-theme="light"] .composer textarea::-webkit-scrollbar-thumb { background: #c5ced6; border-color: var(--shell-bg); }
 .attach-list { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 0; padding: 0; }
 .attach-list:empty { display: none; }
 .attach-list li { position: relative; display: flex; align-items: center; gap: 6px; border: 1px solid #2a2a2a; border-radius: 12px; padding: 4px 8px; font-size: 0.8rem; background: #0e0e0e; overflow: hidden; }
