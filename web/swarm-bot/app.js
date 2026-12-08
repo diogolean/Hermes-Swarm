@@ -560,6 +560,9 @@ function downloadClientExport(exp) {
 const TURN_COPY_ICON =
   '<svg class="turn-copy-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
 
+const TURN_DELETE_ICON =
+  '<svg class="turn-delete-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>';
+
 function assistantCopyKey(item, index) {
   return item?.id ? String(item.id) : `idx:${index}`;
 }
@@ -571,6 +574,39 @@ function assistantPlaintext(item) {
 function turnCopyButton(copyKey, extraClass = "") {
   const cls = extraClass ? `turn-copy ${extraClass}` : "turn-copy";
   return `<button type="button" class="${cls}" data-copy-assistant="${escapeHtml(copyKey)}" title="Copy message text" aria-label="Copy message text">${TURN_COPY_ICON}</button>`;
+}
+
+function turnDeleteButton(item) {
+  if (!item?.id) return "";
+  return `<button type="button" class="turn-delete" data-delete-message="${escapeHtml(String(item.id))}" data-delete-role="${escapeHtml(item.role || "")}" title="Delete message" aria-label="Delete message">${TURN_DELETE_ICON}</button>`;
+}
+
+function bubbleTopActions(item, index) {
+  const parts = [];
+  const del = turnDeleteButton(item);
+  if (del) parts.push(del);
+  if (item.role === "assistant") parts.push(turnCopyButton(assistantCopyKey(item, index), "turn-copy--top"));
+  if (!parts.length) return "";
+  return `<div class="bubble-top-actions">${parts.join("")}</div>`;
+}
+
+function deleteMessageConfirmText(item) {
+  const hasExport = Boolean(item?.export?.url || item?.export?.path);
+  if (item?.role === "assistant" && hasExport) {
+    return "Delete this assistant message from history? The model will not see it on future turns. The generated output file for this turn will also be removed. Uploaded input attachments are kept. This cannot be undone.";
+  }
+  return "Delete this message from history? The model will not see it on future turns. Uploaded input attachments are kept. This cannot be undone.";
+}
+
+async function deleteTranscriptMessage(messageId, item) {
+  if (!messageId || !window.confirm(deleteMessageConfirmText(item))) return;
+  await api("/api/transcript/delete", {
+    method: "POST",
+    body: JSON.stringify({ agent: state.current, message_id: String(messageId) }),
+  });
+  state.transcript = history().filter((row) => String(row.id) !== String(messageId));
+  drawTranscript();
+  bumpAgent(state.current);
 }
 
 function turnMetaHtml(item, meta, userItem, copyKey) {
@@ -610,11 +646,15 @@ function bubbleHtml(item, index, userItem = null) {
   if (item.role === "assistant") {
     const split = splitAssistantMessage(text);
     const copyKey = assistantCopyKey(item, index);
-    const rendered = `<div class="bubble-body-wrap">${turnCopyButton(copyKey, "turn-copy--top")}<div class="bubble-body">${renderMarkdown(split.body)}</div></div>`;
+    const rendered = `<div class="bubble-body-wrap">${bubbleTopActions(item, index)}<div class="bubble-body">${renderMarkdown(split.body)}</div></div>`;
     const qa = split.qaTail ? `<aside class="qa-card"><strong>Judge</strong><pre>${escapeHtml(split.qaTail)}</pre></aside>` : "";
     return rendered + qa + turnMetaHtml(item, split.meta, userItem, copyKey);
   }
-  if (item.role === "user") return userBubbleHtml(item, index);
+  if (item.role === "user") {
+    const inner = userBubbleHtml(item, index);
+    if (!item.id) return inner;
+    return `<div class="bubble-body-wrap bubble-body-wrap--user">${bubbleTopActions(item, index)}<div class="bubble-user-text">${inner}</div></div>`;
+  }
   return escapeHtml(text);
 }
 
@@ -1670,6 +1710,16 @@ $("transcript").addEventListener("click", async (event) => {
     })();
     const exp = item ? inferClientExport(item, priorUser) : null;
     if (exp?.clientBody) downloadClientExport(exp);
+    return;
+  }
+  const deleteButton = event.target.closest("[data-delete-message]");
+  if (deleteButton) {
+    event.preventDefault();
+    const messageId = deleteButton.dataset.deleteMessage || "";
+    const item =
+      history().find((row) => messageId && String(row.id) === messageId) ||
+      history().find((row) => row.id && String(row.id) === messageId);
+    if (item) await deleteTranscriptMessage(messageId, item);
     return;
   }
   const copyButton = event.target.closest("[data-copy-assistant]");

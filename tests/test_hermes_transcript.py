@@ -12,11 +12,15 @@ from hermes_swarm.bot_agents import Agent
 from hermes_swarm.bot_ui import AgentDirectory, make_server
 from hermes_swarm.google_connect import load_google_client, write_hermes_token
 from hermes_swarm.hermes_transcript import (
+    append_turn,
     bind_thread,
+    deactivate_message,
+    delete_panel_message,
     find_thread_session,
     read_transcript,
     read_transcript_page,
     resolve_chat_target,
+    save_panel_export_link,
     telegram_session_key,
 )
 
@@ -112,9 +116,52 @@ def test_read_transcript_page_returns_newest_window_and_older_pages(tmp_path: Pa
     assert older["messages"][0]["text"] == "msg-32"
 
 
-def test_a_repeated_reply_is_kept_when_the_user_text_is_new(tmp_path: Path):
-    from hermes_swarm.hermes_transcript import append_turn
+def test_deactivate_message_hides_row_from_context(tmp_path: Path):
+    db = tmp_path / "state.db"
+    _db(db)
+    append_turn(db, "tg-general", "keep-me", "reply-a")
+    append_turn(db, "tg-general", "drop-me", "reply-b")
+    page = read_transcript_page(db, "tg-general", limit=20)
+    drop_id = next(item["id"] for item in page["messages"] if item["text"] == "drop-me")
+    assert deactivate_message(db, "tg-general", drop_id)
+    after = read_transcript(db, "tg-general")
+    assert all(item["text"] != "drop-me" for item in after)
+    assert any(item["text"] == "keep-me" for item in after)
 
+
+def test_delete_panel_message_removes_linked_export_file(tmp_path: Path):
+    home = tmp_path / "home"
+    home.mkdir()
+    db = home / "state.db"
+    _db(db)
+    agent = Agent(id="general", name="G", description="", instructions="", topic_id="1")
+    message_id = append_turn(db, "tg-general", "build md", "# BUILD.md\nlong body " * 10)
+    assert message_id
+    out_dir = home / "attachments" / "panel-general" / "outputs"
+    out_dir.mkdir(parents=True)
+    out_file = out_dir / "BUILD.md"
+    out_file.write_text("export", encoding="utf-8")
+    save_panel_export_link(
+        home,
+        agent.id,
+        message_id,
+        {
+            "name": "BUILD.md",
+            "path": "panel-general/outputs/BUILD.md",
+            "url": "/api/agent-panel/file?agent=general&path=panel-general/outputs/BUILD.md",
+            "kind": "md",
+        },
+    )
+    result = delete_panel_message(home, agent, message_id)
+    assert result["ok"] is True
+    assert result["removed_export_file"] is True
+    assert not out_file.is_file()
+    remaining = read_transcript(db, "tg-general")
+    assert any(item["text"] == "build md" for item in remaining)
+    assert not any("long body" in item["text"] for item in remaining)
+
+
+def test_a_repeated_reply_is_kept_when_the_user_text_is_new(tmp_path: Path):
     db = tmp_path / "state.db"
     _db(db)
     append_turn(db, "tg-general", "first", "pong")

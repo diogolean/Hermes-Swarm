@@ -407,17 +407,49 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   position: relative;
   max-width: 100%;
 }
-.bubble-body-wrap .turn-copy--top {
+.bubble-top-actions {
   position: absolute;
   top: 2px;
   right: 2px;
   z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.bubble-body-wrap--user {
+  position: relative;
+  padding-right: 2.25rem;
+}
+.bubble-user-text {
+  display: block;
 }
 .bubble.assistant .bubble-body {
   display: block;
   max-width: 100%;
   box-sizing: border-box;
   padding-right: 2rem;
+}
+.turn-delete {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: color-mix(in srgb, #5a3030 55%, transparent);
+  color: #d8b4ae;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+.turn-delete:hover {
+  color: #ffe8e4;
+  background: color-mix(in srgb, #7a3838 68%, #2a1212);
+}
+.turn-delete-icon {
+  display: block;
+  pointer-events: none;
 }
 .turn-copy {
   display: inline-flex;

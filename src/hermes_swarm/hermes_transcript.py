@@ -142,6 +142,81 @@ def save_panel_run_link(home: Path | None, agent_id: str, message_id: str, run_i
     _save_panel_sidecar(path, runs, exports)
 
 
+def pop_panel_message_sidecar(home: Path | None, agent_id: str, message_id: str) -> tuple[str, dict[str, str] | None]:
+    if home is None or not agent_id or not message_id:
+        return "", None
+    path = _run_links_path(home, agent_id)
+    runs, exports = _load_panel_sidecar(path)
+    run_id = str(runs.pop(str(message_id), "") or "")
+    export_raw = exports.pop(str(message_id), None)
+    export = dict(export_raw) if isinstance(export_raw, dict) else None
+    _save_panel_sidecar(path, runs, exports)
+    return run_id, export
+
+
+def _unlink_attachment_file(home: Path, relative_path: str) -> bool:
+    rel = (relative_path or "").strip().lstrip("/")
+    if not rel or ".." in rel.split("/"):
+        return False
+    target = (home / "attachments" / rel).resolve()
+    root = (home / "attachments").resolve()
+    if not str(target).startswith(str(root)) or not target.is_file():
+        return False
+    try:
+        target.unlink()
+    except OSError:
+        return False
+    return True
+
+
+def deactivate_message(db: Path, session_id: str, message_id: str) -> bool:
+    if not db.is_file() or not session_id or not str(message_id).isdigit():
+        return False
+    try:
+        connection = sqlite3.connect(db)
+        try:
+            columns = _columns(connection, "messages")
+            if "session_id" not in columns or "role" not in columns:
+                return False
+            mid = int(message_id)
+            if "active" in columns:
+                cur = connection.execute(
+                    "update messages set active = 0 where id = ? and session_id = ? and role in ('user', 'assistant') and ifnull(active, 1) = 1",
+                    (mid, session_id),
+                )
+            else:
+                cur = connection.execute(
+                    "delete from messages where id = ? and session_id = ? and role in ('user', 'assistant')",
+                    (mid, session_id),
+                )
+            connection.commit()
+            return cur.rowcount > 0
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        return False
+
+
+def delete_panel_message(home: Path | None, agent: Agent, message_id: str) -> dict[str, object]:
+    """Remove one stored message from model context. Drops output files linked to that turn."""
+    if home is None:
+        raise ValueError("hermes home is not configured")
+    api_profile, session_id = resolve_chat_target(home, agent)
+    db = db_for_profile(home, api_profile)
+    if not deactivate_message(db, session_id, message_id):
+        raise ValueError("message not found")
+    _run_id, export = pop_panel_message_sidecar(home, agent.id, str(message_id))
+    removed_file = False
+    if export and export.get("path"):
+        removed_file = _unlink_attachment_file(home, str(export["path"]))
+    return {
+        "ok": True,
+        "session": session_id,
+        "message_id": str(message_id),
+        "removed_export_file": removed_file,
+    }
+
+
 def save_panel_export_link(home: Path | None, agent_id: str, message_id: str, export: dict[str, str]) -> None:
     if home is None or not agent_id or not message_id or not export:
         return

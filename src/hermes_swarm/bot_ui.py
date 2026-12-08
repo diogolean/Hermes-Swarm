@@ -946,6 +946,9 @@ class BotHandler(BaseHTTPRequestHandler):
             if path == "/api/chat/cancel":
                 self._chat_cancel()
                 return
+            if path == "/api/transcript/delete":
+                self._transcript_delete()
+                return
             if path == "/api/attachments":
                 self._stage_upload()
                 return
@@ -2233,6 +2236,25 @@ class BotHandler(BaseHTTPRequestHandler):
         """Call the gateway twice when the first attempt does not return text."""
         reply, failure, _runtime = gateway_reply(request, getattr(self, "urlopen", urllib.request.urlopen), self.api_key)
         return reply, failure
+
+    def _transcript_delete(self) -> None:
+        from hermes_swarm.hermes_transcript import delete_panel_message
+
+        body = self._read_json()
+        profile = str(body.get("agent") or "")
+        message_id = str(body.get("message_id") or body.get("id") or "").strip()
+        if profile not in self.directory.agents:
+            raise BotUIError("agent is required")
+        if not message_id.isdigit():
+            raise BotUIError("message_id is required")
+        home = getattr(self, "hermes_home", None)
+        if home is None:
+            raise BotUIError("hermes home is not configured")
+        try:
+            payload = delete_panel_message(home, self.directory.agents[profile], message_id)
+        except ValueError as exc:
+            raise BotUIError(str(exc)) from exc
+        self._json(200, payload)
 
     def _transcript(self) -> None:
         from hermes_swarm.hermes_transcript import db_for_profile, read_transcript_page
