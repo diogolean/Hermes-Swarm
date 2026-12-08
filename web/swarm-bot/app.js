@@ -1879,8 +1879,8 @@ $("agent-icon").addEventListener("change", async () => {
 });
 
 const infoKey = "cadu-info";
-const INFO_TABS = new Set(["context", "runlog", "memory", "models", "cron", "mcp", "skills"]);
-const infoState = { tab: "context", filter: "all", query: "", shown: 1, data: null, avatarAgent: "" };
+const INFO_TABS = new Set(["context", "media", "runlog", "memory", "models", "cron", "mcp", "skills"]);
+const infoState = { tab: "context", filter: "all", mediaBucket: "inbound", query: "", shown: 24, data: null, avatarAgent: "" };
 
 function saveInfo() {
   const saved = readBox(infoKey);
@@ -1930,6 +1930,7 @@ function renderInfo() {
   else if (infoState.tab === "cron") body.innerHTML = jobsHtml(data);
   else if (infoState.tab === "mcp") body.innerHTML = mcpHtml(data);
   else if (infoState.tab === "skills") body.innerHTML = skillsHtml(data);
+  else if (infoState.tab === "media") body.innerHTML = mediaHtml(data);
   else body.innerHTML = contextHtml(data, agent);
 }
 
@@ -1950,28 +1951,49 @@ function contextHtml(data, agent) {
   </form>${danger}`;
 }
 
-function libraryHtml(data) {
-  const start = new Date();
-  start.setHours(0, 0, 0, 0);
+function formatBytes(size) {
+  const n = Number(size) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function isImageItem(item) {
+  const name = String(item.name || "").toLowerCase();
+  return item.kind === "media" && /\.(png|jpe?g|webp|gif|bmp)$/.test(name);
+}
+
+function mediaHtml(data) {
+  const bucket = infoState.mediaBucket === "output" ? "output" : "inbound";
   const items = (data.library || []).filter((item) => {
-    if (infoState.filter === "media" && item.kind !== "media") return false;
-    if (infoState.filter === "file" && item.kind === "media") return false;
-    return matchesQuery(item.name);
+    const direction = item.direction === "output" ? "output" : "inbound";
+    if (direction !== bucket) return false;
+    return matchesQuery(`${item.name} ${item.path || ""}`);
   });
-  const groups = [
-    ["Today", items.filter((item) => item.mtime * 1000 >= start.getTime())],
-    ["Older", items.filter((item) => item.mtime * 1000 < start.getTime())],
-  ];
-  const filters = ["all", "media", "file"].map((name) => {
-    const label = name === "all" ? "All" : name === "media" ? "Media" : "Files";
-    return `<button type="button" data-lib="${name}" class="${infoState.filter === name ? "is-active" : ""}">${label}</button>`;
-  }).join("");
-  const cards = groups.filter(([, rows]) => rows.length).map(([label, rows]) => {
-    const visible = rows.slice(0, infoState.shown);
-    const more = rows.length > visible.length ? `<button type="button" class="show-more" data-more="1">Show more</button>` : "";
-    return `<p class="lib-label">${label}</p><div class="lib-card">${visible.map((item) => `<div class="lib-row"><i class="lib-thumb ${item.kind}"></i><span>${escapeHtml(item.name)}</span></div>`).join("")}${more}</div>`;
-  }).join("");
-  return `<div class="lib-filters">${filters}</div>${cards || `<p class="hint">No files for this agent.</p>`}`;
+  const images = items.filter(isImageItem);
+  const files = items.filter((item) => !isImageItem(item));
+  const buckets = [
+    ["inbound", "Inbox"],
+    ["output", "Output"],
+  ].map(([id, label]) => `<button type="button" data-media-bucket="${id}" class="${bucket === id ? "is-active" : ""}">${label}</button>`).join("");
+  const shownImages = images.slice(0, infoState.shown);
+  const grid = shownImages.length
+    ? `<div class="media-grid">${shownImages.map((item) => `<a class="media-tile" href="${escapeHtml(item.url || "#")}" target="_blank" rel="noopener" title="${escapeHtml(item.name)}"><img src="${escapeHtml(item.url || "")}" alt="${escapeHtml(item.name)}" loading="lazy"></a>`).join("")}</div>${images.length > shownImages.length ? `<button type="button" class="show-more" data-more="1">Show more images</button>` : ""}`
+    : `<p class="hint">No images in ${bucket === "output" ? "Output" : "Inbox"} yet.</p>`;
+  const fileRows = files.slice(0, infoState.shown).map((item) => `
+    <div class="lib-row media-file-row">
+      <i class="lib-thumb file" aria-hidden="true"></i>
+      <span class="media-file-name" title="${escapeHtml(item.path || item.name)}">${escapeHtml(item.name)}</span>
+      <small>${formatBytes(item.size)}</small>
+      <a class="media-download" href="${escapeHtml(item.url || "#")}" download="${escapeHtml(item.name)}">Download</a>
+    </div>`).join("");
+  const fileCard = files.length
+    ? `<p class="lib-label">Files</p><div class="lib-card">${fileRows}</div>${files.length > infoState.shown ? `<button type="button" class="show-more" data-more="1">Show more files</button>` : ""}`
+    : `<p class="lib-label">Files</p><p class="hint">No documents in this bucket.</p>`;
+  return `<div class="lib-filters media-buckets">${buckets}</div>
+    <p class="lib-label">${bucket === "output" ? "Generated images" : "Uploaded images"}</p>
+    ${grid}
+    ${fileCard}`;
 }
 
 function jobsHtml(data) {
@@ -2173,6 +2195,12 @@ $("info-tabs").addEventListener("click", (event) => {
 });
 $("info-body").addEventListener("click", async (event) => {
   try {
+  const bucket = event.target.closest("button[data-media-bucket]");
+  if (bucket) {
+    infoState.mediaBucket = bucket.dataset.mediaBucket;
+    renderInfo();
+    return;
+  }
   const filter = event.target.closest("button[data-lib]");
   if (filter) {
     infoState.filter = filter.dataset.lib;

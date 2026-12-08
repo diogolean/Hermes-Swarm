@@ -825,6 +825,9 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/agent-panel":
             self._guard(self._agent_panel)
             return
+        if path == "/api/agent-panel/file":
+            self._guard(self._agent_panel_file)
+            return
         if path == "/api/run-log":
             self._guard(self._run_log_view)
             return
@@ -1122,6 +1125,37 @@ class BotHandler(BaseHTTPRequestHandler):
 
         threading.Thread(target=job, daemon=True).start()
         self._json(202, self._study_view())
+
+    def _agent_panel_file(self) -> None:
+        from hermes_swarm.agent_panel import AgentPanelError, resolve_library_download
+
+        query = parse_qs(urlparse(self.path).query)
+        agent_id = (query.get("agent") or [""])[0]
+        relative = (query.get("path") or [""])[0]
+        if self.directory.agents.get(agent_id) is None:
+            raise BotUIError("agent not found")
+        home = getattr(self, "hermes_home", None)
+        if home is None:
+            raise BotUIError("file not found")
+        try:
+            host = resolve_library_download(home, agent_id, relative)
+        except AgentPanelError as exc:
+            raise BotUIError(str(exc)) from None
+        body = host.read_bytes()
+        kind = "application/octet-stream"
+        suffix = host.suffix.lower()
+        if suffix in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}:
+            kind = f"image/{suffix.lstrip('.')}"
+        elif suffix == ".md":
+            kind = "text/markdown; charset=utf-8"
+        elif suffix == ".txt":
+            kind = "text/plain; charset=utf-8"
+        self._send(
+            200,
+            body,
+            kind,
+            {"Content-Disposition": f'inline; filename="{host.name}"'},
+        )
 
     def _agent_panel(self) -> None:
         from hermes_swarm.agent_panel import AgentPanelError, panel_view

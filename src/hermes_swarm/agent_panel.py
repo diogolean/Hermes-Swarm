@@ -12,6 +12,7 @@ import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 from hermes_swarm.bot_agents import Agent
 from hermes_swarm.hermes_transcript import read_transcript, resolve_chat_target, db_for_profile
@@ -88,10 +89,37 @@ def library_files(home: Path, agent_id: str, session_id: str) -> list[dict]:
                 "kind": "media" if path.suffix.lower() in _MEDIA else "file",
                 "mtime": stamp,
                 "size": path.stat().st_size,
+                "path": relative,
+                "direction": _library_direction(relative),
+                "url": f"/api/agent-panel/file?agent={quote(agent_id)}&path={quote(relative, safe='')}",
             }
         )
     found.sort(key=lambda item: item["mtime"], reverse=True)
-    return found[:80]
+    return found[:240]
+
+
+def _library_direction(relative: str) -> str:
+    """Inbound uploads vs files written under agent output folders."""
+    low = relative.lower()
+    if any(token in low for token in ("/out/", "/output/", "skillui-out", "panel-latest", "/generated/", "/exports/")):
+        return "output"
+    return "inbound"
+
+
+def resolve_library_download(home: Path, agent_id: str, relative: str) -> Path:
+    if not relative or ".." in Path(relative).parts:
+        raise AgentPanelError("invalid file path")
+    root = (home / "attachments").resolve()
+    if not root.is_dir():
+        raise AgentPanelError("file not found")
+    target = (root / relative).resolve()
+    if root not in target.parents or not target.is_file():
+        raise AgentPanelError("file not found")
+    rel = target.relative_to(root).as_posix()
+    needles = {part for part in (agent_id, f"panel-{agent_id}", f"swarm-{agent_id}") if part}
+    if not any(needle in rel for needle in needles):
+        raise AgentPanelError("file not found")
+    return target
 
 
 def create_job(home: Path, agent_id: str, name: str, schedule: str, prompt: str) -> dict:
