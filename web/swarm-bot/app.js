@@ -1134,19 +1134,17 @@ async function sendComposerMessage(text, files) {
       const local = history().slice();
       await loadTranscript({ preserveLocal: true });
       state.transcript = ensureTranscriptTurn(history(), turnPatch);
-      const hadReply = local.some((item) => item.role === "assistant" && assistantStampKey(item.text) === assistantStampKey(data.reply));
-      const hasReply = history().some((item) => item.role === "assistant" && assistantStampKey(item.text) === assistantStampKey(data.reply));
+      const hasReply = history().some(
+        (item) => item.role === "assistant" && assistantStampKey(item.text) === assistantStampKey(data.reply),
+      );
       if (!hasReply && (data.reply || "").trim()) {
-        state.transcript = mergeTranscriptRows(history(), local.concat([
-          { role: "user", text: shown },
-          { role: "assistant", text: data.reply, run_id: runId },
-        ]));
+        state.transcript = mergeTranscriptRows(history(), local);
+        state.transcript = ensureTranscriptTurn(state.transcript, turnPatch);
       }
       drawTranscript();
-      return hadReply || hasReply;
     }
     await refreshTranscriptFromServer();
-    window.setTimeout(() => refreshTranscriptFromServer(), 700);
+    window.setTimeout(refreshTranscriptFromServer, 800);
     bumpAgent(state.current);
     lastRetry = null;
     lastFix = null;

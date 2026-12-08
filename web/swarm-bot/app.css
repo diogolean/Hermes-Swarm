@@ -363,13 +363,15 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 .model-v4.is-active, .model-v4:hover { background: #2a2a2a; color: #fff; border-color: #3a3a3a; }
 .chat-body {
   flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
-  align-items: center;
+  align-items: stretch;
+  padding: 0 clamp(12px, 3vw, 28px);
 }
 .transcript {
   flex: 1; overflow-x: hidden; overflow-y: auto;
   width: 100%; max-width: var(--chat-column-width);
+  margin: 0 auto;
   padding: 18px 0 48px;
-  display: flex; flex-direction: column; gap: 20px; align-items: stretch;
+  display: flex; flex-direction: column; gap: 20px;
   min-height: 0;
 }
 .transcript-loading { display: grid; place-items: center; min-height: 40vh; color: #9a9a9a; }
@@ -382,6 +384,7 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 .composer-stack {
   position: relative; flex-shrink: 0; z-index: 2;
   width: 100%; max-width: var(--chat-column-width);
+  margin: 0 auto;
 }
 .composer-fade {
   pointer-events: none; position: absolute; left: 0; right: 0; top: -64px; height: 64px;
@@ -390,14 +393,11 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 .empty-chat { margin: 8px 4px; color: #6f6f6f; font-size: 14px; }
 .bubble {
   flex: 0 0 auto;
-  align-self: stretch;
   width: 100%;
   max-width: 100%;
   box-sizing: border-box;
   padding: 14px 16px 14px 18px;
   border-radius: 18px;
-  background: var(--bubble-bg);
-  border: 1px solid var(--shell-line);
   color: var(--text);
   white-space: pre-wrap;
   overflow-wrap: break-word;
@@ -407,8 +407,6 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   line-height: 1.5;
 }
 .bubble.assistant {
-  width: 100%;
-  max-width: 100%;
   background: var(--chat-bg);
   border: 1px solid var(--herdz-turquoise-border);
   box-shadow: none;
@@ -425,13 +423,11 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 }
 .vision-seal { margin: 10px 0 0; color: var(--muted); font-size: 0.75rem; letter-spacing: 0.01em; }
 .bubble.user {
-  width: 100%;
-  max-width: 100%;
   padding: 12px 14px;
-  background: var(--chat-bg);
-  border: 1px solid #333;
+  background: var(--bubble-user-bg);
+  border: 1px solid var(--shell-line);
   box-shadow: none;
-  text-align: right;
+  text-align: left;
 }
 .bubble pre, .bubble code { font-family: ui-monospace, monospace; }
 .bubble code {
