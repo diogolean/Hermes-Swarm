@@ -230,10 +230,10 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   --card-line: transparent;
   display: flex; gap: 10px; align-items: center; width: 100%;
   text-align: left; background: transparent; border: 0;
-  border-radius: 12px; padding: 5px 7px; box-shadow: none;
-  height: 72px; min-height: 72px; max-height: 72px;
+  border-radius: 12px; padding: 3px 7px; box-shadow: none;
+  height: 70px; min-height: 70px; max-height: 70px;
 }
-.agent.is-orchestrator { height: 72px; min-height: 72px; max-height: 72px; }
+.agent.is-orchestrator { height: 70px; min-height: 70px; max-height: 70px; }
 .agent.is-active { background: #161616; border-color: transparent; box-shadow: none; }
 .agent.is-active strong { color: #f7f7f7; }
 .agent.is-archived { opacity: 0.55; }
