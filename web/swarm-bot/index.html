@@ -12,7 +12,7 @@
   <link rel="icon" href="/icon-192.png" sizes="192x192">
   <link rel="icon" href="/icon-512.png" sizes="512x512">
   <link rel="apple-touch-icon" href="/icon-192.png">
-  <link rel="stylesheet" href="/app.css?v=20251208-layout-fix">
+  <link rel="stylesheet" href="/app.css?v=20251208-revert-chat">
 </head>
 <body>
   <div id="boot-loading" class="boot-loading" hidden aria-busy="true">
@@ -283,7 +283,7 @@
         <button id="info-icon" type="button">Change icon</button>
         <span id="avatar-status" role="status"></span>
       </div>
-      <h2 id="info-name"></h2>
+      <h2 id="info-name" spellcheck="false" title="Click to edit display name"></h2>
       <div id="info-tabs" class="info-tabs" role="tablist">
         <button type="button" data-info="context">Context</button>
         <button type="button" data-info="media">Media</button>
@@ -354,6 +354,6 @@
       </div>
     </aside>
   </div>
-  <script src="/app.js?v=20251208-layout-fix"></script>
+  <script src="/app.js?v=20251208-revert-chat"></script>
 </body>
 </html>

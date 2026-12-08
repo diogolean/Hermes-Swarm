@@ -2073,7 +2073,9 @@ function renderInfo() {
     $("avatar-status").className = "";
   }
   $("info-avatar-art").innerHTML = agent.avatar || "";
-  $("info-name").textContent = data.name || agent.name;
+  if ($("info-name").contentEditable !== "true") {
+    $("info-name").textContent = data.name || agent.name;
+  }
   for (const tab of $("info-tabs").querySelectorAll("button")) {
     tab.classList.toggle("is-active", tab.dataset.info === infoState.tab);
   }
@@ -2576,6 +2578,69 @@ $("info-resizer").addEventListener("pointerdown", (event) => {
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", stop);
 });
+
+async function saveAgentDisplayName(rawName) {
+  const agent = currentAgent();
+  const el = $("info-name");
+  if (!agent || !el) return;
+  const trimmed = String(rawName || "").trim();
+  if (!trimmed) {
+    el.textContent = agent.name;
+    return;
+  }
+  if (trimmed === agent.name) return;
+  try {
+    const data = await api(`/api/agents/${agent.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        name: trimmed,
+        description: agent.description,
+        instructions: agent.instructions,
+      }),
+    });
+    const index = state.agents.findIndex((item) => item.id === agent.id);
+    if (index >= 0) state.agents[index] = data.agent;
+    $("agent-name").textContent = data.agent.name;
+    el.textContent = data.agent.name;
+    drawAgents();
+    const ctxName = document.querySelector("#context-form input[name=name]");
+    if (ctxName) ctxName.value = data.agent.name;
+    $("info-error").textContent = "";
+  } catch (error) {
+    el.textContent = agent.name;
+    $("info-error").textContent = error.message;
+  }
+}
+
+function bindInfoNameEditor() {
+  const el = $("info-name");
+  if (!el || el.dataset.nameEditBound) return;
+  el.dataset.nameEditBound = "1";
+  el.addEventListener("click", () => {
+    if (currentAgent()?.id === "general") return;
+    el.contentEditable = "true";
+    el.focus();
+  });
+  el.addEventListener("keydown", async (event) => {
+    if (el.contentEditable !== "true") return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      el.contentEditable = "false";
+      await saveAgentDisplayName(el.textContent);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      el.contentEditable = "false";
+      el.textContent = currentAgent()?.name || "";
+    }
+  });
+  el.addEventListener("blur", async () => {
+    if (el.contentEditable !== "true") return;
+    el.contentEditable = "false";
+    await saveAgentDisplayName(el.textContent);
+  });
+}
+
+bindInfoNameEditor();
 
 if ("serviceWorker" in navigator) {
   const build = (document.querySelector('meta[name="swarm-build"]') || {}).content || "0";
