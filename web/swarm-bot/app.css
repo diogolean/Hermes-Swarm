@@ -1218,6 +1218,11 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 :root[data-theme="light"] .model-pill,
 :root[data-theme="light"] .tier-toggle,
 :root[data-theme="light"] .qa-arm { background: var(--surface-2); color: var(--text); border-color: var(--line); }
+:root[data-theme="light"] .qa-arm:hover {
+  background: var(--surface);
+  border-color: color-mix(in srgb, var(--herdz-turquoise-border) 40%, var(--line));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--herdz-turquoise-border) 18%, transparent);
+}
 :root[data-theme="light"] .boot-loading { background: var(--chat-bg); }
 :root[data-theme="light"] .send-status { color: var(--text); }
 :root[data-theme="light"] .foot-btn { color: var(--muted); }
