@@ -65,12 +65,8 @@
         </button>
         <p id="agent-desc" hidden></p>
         <div class="model-switch">
-          <button id="tier-toggle" class="tier-toggle" type="button" aria-expanded="false" hidden>Economy ↔ Advanced</button>
-          <div id="tier-panel" class="tier-panel" hidden>
-            <div id="model-tiers" class="model-tiers" aria-label="Economy and advanced models by provider"></div>
-          </div>
+          <button id="tier-toggle" class="model-pill tier-toggle" type="button" aria-expanded="false" hidden>LLM economy vs advanced</button>
           <div class="model-active-wrap">
-            <span class="model-active-label">Active</span>
             <button id="model-pill" class="model-pill model-pill--active" type="button" aria-haspopup="true" aria-expanded="false" title="/flash = DeepSeek V4 Flash, /v4 = DeepSeek V4 Pro, /model &lt;id&gt;">DeepSeek V4 Flash</button>
             <div id="model-menu" class="model-menu" hidden>
               <input id="model-query" class="model-query" type="search" placeholder="Search model or provider" autocomplete="off">
@@ -246,12 +242,12 @@
       <h2 id="info-name"></h2>
       <div id="info-tabs" class="info-tabs" role="tablist">
         <button type="button" data-info="context">Context</button>
-        <button type="button" data-info="runlog">Logs</button>
         <button type="button" data-info="memory">Memory</button>
         <button type="button" data-info="models">Models</button>
         <button type="button" data-info="cron">Cron Jobs</button>
         <button type="button" data-info="mcp">MCP</button>
         <button type="button" data-info="skills">Skills</button>
+        <button type="button" data-info="runlog">Logs</button>
       </div>
       <div id="info-body" class="info-body"></div>
       <p id="info-error" class="error"></p>
@@ -312,6 +308,21 @@
         <p class="hint">Native toolsets available to this profile.</p>
       </div>
     </aside>
+  </div>
+  <div id="tier-modal" class="model-overlay" hidden>
+    <div class="model-overlay-panel" role="dialog" aria-labelledby="tier-modal-title">
+      <header class="model-overlay-head">
+        <h3 id="tier-modal-title">LLM economy vs advanced</h3>
+        <button id="tier-modal-close" class="icon-button" type="button" aria-label="Close">×</button>
+      </header>
+      <div class="model-overlay-filters" role="tablist">
+        <button type="button" class="model-pill is-active" data-tier-kind="reasoning">Reasoning</button>
+        <button type="button" class="model-pill" data-tier-kind="media">Media</button>
+      </div>
+      <div id="tier-pairs" class="tier-pairs"></div>
+      <input id="tier-query" class="model-query" type="search" placeholder="Search all models" autocomplete="off">
+      <ul id="tier-results" class="model-results tier-results"></ul>
+    </div>
   </div>
   <script src="/app.js"></script>
 </body>

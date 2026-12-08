@@ -137,7 +137,7 @@ def provider_for(model: str, owners: dict[str, str] | None = None) -> str:
         inferred = "deepseek"
     elif lowered.startswith("fal-ai/") or lowered.startswith("fal/"):
         inferred = "fal"
-    elif lowered.startswith(("gpt-", "o1", "o3", "o4", "chatgpt")):
+    elif lowered.startswith(("gpt-", "o1", "o3", "o4", "chatgpt")) or any(token in lowered for token in ("luna", "sol", "terra")):
         inferred = "openai"
     owned = str(owners.get(model) or "") if owners else ""
     if inferred and owned and inferred != owned:
@@ -340,7 +340,7 @@ def _model_supports_vision(provider: str, model_id: str, item: dict) -> bool:
             return False
         return "gemini" in lowered
     if provider == "openai":
-        return any(token in lowered for token in ("gpt-4", "gpt-4o", "gpt-4.1", "o1", "o3", "o4", "chatgpt"))
+        return any(token in lowered for token in ("gpt-", "luna", "sol", "terra", "o1", "o3", "o4", "chatgpt"))
     return False
 
 
@@ -366,7 +366,7 @@ def _is_chat_model_row(provider: str, item: dict | str) -> bool:
     if provider == "openai":
         if any(token in lowered for token in ("embedding", "whisper", "tts", "dall-e", "moderation", "realtime", "audio", "transcribe", "davinci")):
             return False
-        return lowered.startswith(("gpt-", "o1", "o3", "o4", "chatgpt"))
+        return lowered.startswith(("gpt-", "o1", "o3", "o4", "chatgpt")) or any(token in lowered for token in ("luna", "sol", "terra"))
     if provider == "deepseek":
         return "deepseek" in lowered
     if provider in {"deepinfra", "together"}:

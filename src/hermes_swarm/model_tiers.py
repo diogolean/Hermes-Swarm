@@ -11,10 +11,13 @@ from hermes_swarm.model_catalog import label_for, valid_model_id
 DEFAULT_TIERS: dict[str, list[str]] = {
     "gemini": ["gemini-3.5-flash-lite", "gemini-4-hydrogen"],
     "deepseek": ["deepseek-flash", "deepseek-v4-pro"],
-    "openai": ["gpt-4o-mini", "gpt-4o"],
+    "openai": [],
     "deepinfra": [],
     "together": [],
 }
+
+_OPENAI_ECONOMY_HINTS = ("gpt-luna", "luna", "gpt-4o-mini", "gpt-5-nano")
+_OPENAI_ADVANCED_HINTS = ("gpt-sol", "sol", "gpt-terra", "terra", "gpt-5-pro", "gpt-5")
 
 
 def load_tier_map(path: Path) -> dict[str, list[str]]:
@@ -55,15 +58,21 @@ def _resolve_tier_pair(provider: str, chat_models: list[dict[str, Any]], pair: l
     by_cost = sorted(prov_rows, key=_price_in)
     if not economy:
         economy = str(by_cost[0].get("id") or "")
+    if not economy and provider == "openai":
+        for hint in _OPENAI_ECONOMY_HINTS:
+            hit = next((row for row in prov_rows if hint in str(row.get("id") or "").lower()), None)
+            if hit:
+                economy = str(hit.get("id") or "")
+                break
     if not advanced or advanced == economy:
         vision = [row for row in prov_rows if row.get("vision")]
-        if provider == "openai" and vision:
-            for prefer in ("gpt-4o", "gpt-4.1", "gpt-4"):
-                hit = next((row for row in vision if prefer in str(row.get("id") or "") and "mini" not in str(row.get("id") or "")), None)
+        if provider == "openai" and prov_rows:
+            for hint in _OPENAI_ADVANCED_HINTS:
+                hit = next((row for row in prov_rows if hint in str(row.get("id") or "").lower()), None)
                 if hit:
                     advanced = str(hit.get("id") or "")
                     break
-            if not advanced:
+            if not advanced and vision:
                 advanced = str(vision[-1].get("id") or economy)
         elif len(by_cost) > 1:
             advanced = str(by_cost[-1].get("id") or economy)
@@ -100,5 +109,17 @@ def panel_curated(chat_models: list[dict[str, Any]], connected: set[str], tier_m
             chips[slot] = model_id
             seen.add(model_id)
         if chips:
-            tiers.append({"provider": provider, "economy": chips.get("economy", ""), "advanced": chips.get("advanced", "")})
+            economy_id = chips.get("economy", "")
+            advanced_id = chips.get("advanced", "")
+            tiers.append(
+                {
+                    "provider": provider,
+                    "economy": economy_id,
+                    "advanced": advanced_id,
+                    "economy_label": str((by_id.get(economy_id) or {}).get("label") or label_for(economy_id)),
+                    "advanced_label": str((by_id.get(advanced_id) or {}).get("label") or label_for(advanced_id)),
+                    "economy_price": str((by_id.get(economy_id) or {}).get("price_label") or ""),
+                    "advanced_price": str((by_id.get(advanced_id) or {}).get("price_label") or ""),
+                }
+            )
     return {"curated": curated, "tiers": tiers}

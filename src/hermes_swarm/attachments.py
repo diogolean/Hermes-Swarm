@@ -110,7 +110,10 @@ def model_sees_images(provider: str, model: str) -> bool:
         return True
     if provider == "gemini":
         return True
-    if provider == "openai" and any(name.startswith(prefix) for prefix in ("gpt-4o", "gpt-4.1", "gpt-5", "o3", "o4", "chatgpt-4o")):
+    if provider == "openai" and (
+        any(name.startswith(prefix) for prefix in ("gpt-4o", "gpt-4.1", "gpt-5", "o3", "o4", "chatgpt-4o"))
+        or any(token in name for token in ("luna", "sol", "terra"))
+    ):
         return True
     return False
 

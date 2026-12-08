@@ -9,6 +9,7 @@ const state = {
   agentModels: { principal: "deepseek-flash", qa: "deepseek-flash", qa_enabled: false, qa_rounds: 1, available: [] },
   qaArm: false,
   showAllModels: false,
+  tierModalKind: "reasoning",
 };
 let lastRetry = null;
 let lastFix = null;
@@ -398,46 +399,102 @@ function modelPickerRows(query, { menu = false } = {}) {
   }).slice(0, 40);
 }
 
-function drawTierChips() {
-  const box = $("model-tiers");
+function isMediaModel(item) {
+  const blob = `${item.id || ""} ${item.label || ""}`.toLowerCase();
+  if (item.kind === "media") return true;
+  return /flux|sdxl|image|video|ltx|seedream|imagen|dall-e|tts|whisper|embed/.test(blob);
+}
+
+function tierCatalogPool() {
+  const all = state.catalog.models || [];
+  if (state.tierModalKind === "media") return all.filter((item) => isMediaModel(item));
+  return all.filter((item) => (item.kind === "chat" || !item.kind) && !isMediaModel(item));
+}
+
+function pickModelFromTier(id, provider) {
+  closeTierModal();
+  $("model-menu").hidden = true;
+  $("model-pill").setAttribute("aria-expanded", "false");
+  setModel(id, provider || providerOf(id));
+}
+
+function closeTierModal() {
+  const modal = $("tier-modal");
   const toggle = $("tier-toggle");
-  const panel = $("tier-panel");
+  if (modal) modal.hidden = true;
+  if (toggle) toggle.setAttribute("aria-expanded", "false");
+}
+
+function openTierModal() {
+  const modal = $("tier-modal");
+  if (!modal) return;
+  modal.hidden = false;
+  $("tier-toggle")?.setAttribute("aria-expanded", "true");
+  $("model-menu").hidden = true;
+  $("model-pill").setAttribute("aria-expanded", "false");
+  drawTierPairs();
+  drawTierResults($("tier-query")?.value || "");
+}
+
+function drawTierPairs() {
+  const box = $("tier-pairs");
+  const toggle = $("tier-toggle");
   const tiers = state.catalog.tiers || [];
   if (toggle) {
     toggle.hidden = !tiers.length;
-    toggle.textContent = tiers.length ? `Economy ↔ Advanced (${tiers.length})` : "Economy ↔ Advanced";
+    toggle.textContent = "LLM economy vs advanced";
   }
   if (!box) return;
   box.innerHTML = "";
+  if (state.tierModalKind === "media") return;
   for (const tier of tiers) {
     const row = document.createElement("div");
-    row.className = "model-tier";
-    const add = (id, kind) => {
+    row.className = "tier-pair-row";
+    const head = document.createElement("div");
+    head.className = "tier-pair-provider";
+    head.textContent = (tier.provider || "").toUpperCase();
+    row.appendChild(head);
+    const cols = document.createElement("div");
+    cols.className = "tier-pair-cols";
+    const addCol = (id, side, price, title) => {
       if (!id) return;
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = `model-choice model-tier-${kind}`;
-      button.dataset.model = id;
-      button.textContent = shortLabelOf(id);
-      button.title = labelOf(id);
-      button.addEventListener("click", () => {
-        $("model-menu").hidden = true;
-        $("model-pill").setAttribute("aria-expanded", "false");
-        setModel(id, tier.provider || providerOf(id));
-        if (panel) panel.hidden = true;
-        if (toggle) toggle.setAttribute("aria-expanded", "false");
-      });
-      row.appendChild(button);
+      const col = document.createElement("button");
+      col.type = "button";
+      col.className = `tier-pair-cell tier-pair-${side}`;
+      const priceText = priceSnippet(price || "");
+      col.innerHTML = `<span class="tier-pair-name">${escapeHtml(shortLabelOf(id))}</span><span class="tier-pair-price">${escapeHtml(priceText)}</span>`;
+      col.title = title || labelOf(id);
+      col.addEventListener("click", () => pickModelFromTier(id, tier.provider));
+      cols.appendChild(col);
     };
-    add(tier.economy, "economy");
-    if (tier.economy && tier.advanced && tier.economy !== tier.advanced) {
-      const sep = document.createElement("span");
-      sep.className = "model-tier-sep";
-      sep.textContent = "↔";
-      row.appendChild(sep);
-    }
-    add(tier.advanced, "advanced");
-    if (row.childNodes.length) box.appendChild(row);
+    addCol(tier.economy, "economy", tier.economy_price, tier.economy_label);
+    addCol(tier.advanced, "advanced", tier.advanced_price, tier.advanced_label);
+    row.appendChild(cols);
+    if (cols.childNodes.length) box.appendChild(row);
+  }
+}
+
+function drawTierResults(query) {
+  const list = $("tier-results");
+  if (!list) return;
+  const needle = (query || "").trim().toLowerCase();
+  const pool = tierCatalogPool();
+  const rows = pool.filter((item) => {
+    if (!needle) return true;
+    return `${item.label} ${item.id} ${item.provider || ""}`.toLowerCase().includes(needle);
+  }).slice(0, 120);
+  list.innerHTML = "";
+  for (const item of rows) {
+    const entry = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "model-choice";
+    const parts = splitModelRow(item);
+    button.title = `${item.label || parts.title} (${parts.id})`;
+    button.innerHTML = `<span class="model-row-title">${escapeHtml(parts.title)}</span><span class="model-row-price">${escapeHtml(parts.price || item.provider || "")}</span>`;
+    button.addEventListener("click", () => pickModelFromTier(item.id, item.provider));
+    entry.appendChild(button);
+    list.appendChild(entry);
   }
 }
 
@@ -481,7 +538,7 @@ async function loadCatalog() {
   try {
     const data = await api("/api/models");
     state.catalog = data;
-    drawTierChips();
+    drawTierPairs();
     const toggle = $("model-show-all");
     if (toggle) {
       toggle.textContent = state.showAllModels ? "Show fewer" : "Search all models";
@@ -1366,24 +1423,30 @@ $("agent-search").addEventListener("click", () => {
 $("agent-filter").addEventListener("input", () => drawAgents());
 $("tier-toggle")?.addEventListener("click", (event) => {
   event.stopPropagation();
-  const panel = $("tier-panel");
-  const toggle = $("tier-toggle");
-  if (!panel || !toggle) return;
-  panel.hidden = !panel.hidden;
-  toggle.setAttribute("aria-expanded", panel.hidden ? "false" : "true");
-  $("model-menu").hidden = true;
-  $("model-pill").setAttribute("aria-expanded", "false");
+  const modal = $("tier-modal");
+  if (modal && !modal.hidden) closeTierModal();
+  else openTierModal();
 });
+$("tier-modal-close")?.addEventListener("click", () => closeTierModal());
+$("tier-modal")?.addEventListener("click", (event) => {
+  if (event.target === $("tier-modal")) closeTierModal();
+});
+$("tier-query")?.addEventListener("input", () => drawTierResults($("tier-query").value || ""));
+for (const button of document.querySelectorAll("[data-tier-kind]")) {
+  button.addEventListener("click", () => {
+    state.tierModalKind = button.dataset.tierKind || "reasoning";
+    for (const peer of document.querySelectorAll("[data-tier-kind]")) peer.classList.toggle("is-active", peer === button);
+    drawTierPairs();
+    drawTierResults($("tier-query")?.value || "");
+  });
+}
 $("model-pill").addEventListener("click", (event) => {
   event.stopPropagation();
   const menu = $("model-menu");
   menu.hidden = !menu.hidden;
   $("model-pill").setAttribute("aria-expanded", menu.hidden ? "false" : "true");
   if (!menu.hidden) {
-    const tierPanel = $("tier-panel");
-    const tierToggle = $("tier-toggle");
-    if (tierPanel) tierPanel.hidden = true;
-    if (tierToggle) tierToggle.setAttribute("aria-expanded", "false");
+    closeTierModal();
     $("model-query").value = "";
     state.showAllModels = true;
     $("model-query").focus();
@@ -1403,19 +1466,12 @@ document.addEventListener("click", (event) => {
   const inside = $("add-menu").contains(event.target) || event.target === $("sidebar-add") || event.target === $("sidebar-add-top") || event.target.closest("#sidebar-add, #sidebar-add-top");
   if (!inside) $("add-menu").hidden = true;
   const inModel = $("model-menu")?.contains(event.target) || event.target === $("model-pill") || $("model-active-wrap")?.contains(event.target);
-  const inTiers = event.target === $("tier-toggle") || $("tier-panel")?.contains(event.target);
+  const inTierModal = $("tier-modal")?.contains(event.target) || event.target === $("tier-toggle");
   if (!inModel) {
     $("model-menu").hidden = true;
     $("model-pill").setAttribute("aria-expanded", "false");
   }
-  if (!inTiers && event.target !== $("tier-toggle")) {
-    const panel = $("tier-panel");
-    const toggle = $("tier-toggle");
-    if (panel && toggle && !panel.hidden) {
-      panel.hidden = true;
-      toggle.setAttribute("aria-expanded", "false");
-    }
-  }
+  if (!inTierModal && !$("tier-modal")?.hidden) closeTierModal();
 });
 $("sidebar-collapse").addEventListener("click", () => {
   const saved = readBox(sidebarKey);
@@ -1695,9 +1751,9 @@ function modelsHtml(agent, data) {
     <label>BUILD.md writer<select name="reason_model"><option value="deepseek-v4-pro" ${selected(config.reason_model, "deepseek-v4-pro") === "deepseek-v4-pro" ? "selected" : ""}>DeepSeek V4 Pro</option><option value="deepseek-flash" ${config.reason_model === "deepseek-flash" ? "selected" : ""}>DeepSeek V4 Flash</option><option value="gemini-4-hydrogen" ${config.reason_model === "gemini-4-hydrogen" ? "selected" : ""}>Gemini 4 Hydrogen · Google</option></select></label>
     <label>Reasoning effort<select name="reasoning_effort"><option value="low" ${config.reasoning_effort === "low" ? "selected" : ""}>Low</option><option value="high" ${selected(config.reasoning_effort, "high") === "high" ? "selected" : ""}>High</option><option value="max" ${config.reasoning_effort === "max" ? "selected" : ""}>Max</option></select></label>` : "";
   return `<form id="models-form" class="info-card info-form">
-    <label>Modelo principal<select name="principal">${optionList(saved.principal || state.model || "deepseek-flash")}</select></label>
-    <label>Modelo QA<select name="qa">${optionList(saved.qa || "deepseek-flash")}</select></label>
-    <label class="check"><input name="qa_enabled" type="checkbox" ${saved.qa_enabled ? "checked" : ""}> QA (modelo juiz)</label>
+    <label>Principal model<select name="principal">${optionList(saved.principal || state.model || "deepseek-flash")}</select></label>
+    <label>QA Judge model<select name="qa">${optionList(saved.qa || "deepseek-flash")}</select></label>
+    <label class="check"><input name="qa_enabled" type="checkbox" ${saved.qa_enabled ? "checked" : ""}> QA Judge enabled</label>
     <label>Rodadas QA<select name="qa_rounds"><option value="1" ${String(saved.qa_rounds || 1) === "1" ? "selected" : ""}>1</option><option value="2" ${String(saved.qa_rounds) === "2" ? "selected" : ""}>2</option></select></label>
     ${study}
     <button type="submit">Save models</button>
