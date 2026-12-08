@@ -84,30 +84,50 @@ def latest_preview(home: Path | None, agent: Agent, limit: int = 140) -> str:
     return text
 
 
-def read_transcript(db: Path, session_id: str, limit: int = 80) -> list[dict[str, str]]:
+def read_transcript_page(
+    db: Path,
+    session_id: str,
+    *,
+    limit: int = 40,
+    before_id: int | None = None,
+) -> dict[str, object]:
+    """Return the newest window of chat rows, oldest first. `before_id` loads older rows."""
     if not session_id or not db.is_file():
-        return []
+        return {"messages": [], "has_more": False}
+    capped = max(1, min(int(limit), 120))
     try:
         connection = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
         try:
             columns = _columns(connection, "messages")
             if "content" not in columns or "role" not in columns:
-                return []
+                return {"messages": [], "has_more": False}
             active = "and ifnull(active, 1) = 1" if "active" in columns else ""
+            params: list[object] = [session_id]
+            older = ""
+            if before_id is not None and before_id > 0:
+                older = "and id < ?"
+                params.append(int(before_id))
+            params.append(capped)
             rows = connection.execute(
-                f"select role, content from messages where session_id = ? and role in ('user', 'assistant') {active} order by id desc limit ?",
-                (session_id, limit),
+                f"select id, role, content from messages where session_id = ? and role in ('user', 'assistant') {active} {older} order by id desc limit ?",
+                tuple(params),
             ).fetchall()
         finally:
             connection.close()
     except sqlite3.Error:
-        return []
-    lines = []
-    for role, content in reversed(rows):
+        return {"messages": [], "has_more": False}
+    lines: list[dict[str, str]] = []
+    for message_id, role, content in reversed(rows):
         text = str(content or "").strip()
         if role in {"user", "assistant"} and text:
-            lines.append({"role": role, "text": text})
-    return lines
+            lines.append({"id": str(message_id), "role": role, "text": text})
+    return {"messages": lines, "has_more": len(rows) >= capped}
+
+
+def read_transcript(db: Path, session_id: str, limit: int = 80) -> list[dict[str, str]]:
+    page = read_transcript_page(db, session_id, limit=limit)
+    messages = page.get("messages") if isinstance(page.get("messages"), list) else []
+    return [{"role": str(item.get("role") or ""), "text": str(item.get("text") or "")} for item in messages if isinstance(item, dict)]
 
 
 def bind_thread(db: Path, session_id: str, agent_id: str, chat_id: str, thread_id: str) -> None:

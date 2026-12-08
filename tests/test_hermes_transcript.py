@@ -15,6 +15,7 @@ from hermes_swarm.hermes_transcript import (
     bind_thread,
     find_thread_session,
     read_transcript,
+    read_transcript_page,
     resolve_chat_target,
     telegram_session_key,
 )
@@ -88,6 +89,29 @@ def test_panel_uses_the_telegram_topic_session(tmp_path: Path):
     assert read_transcript(tmp_path / "state.db", session_id) == [{"role": "user", "text": "from telegram"}]
 
 
+def test_read_transcript_page_returns_newest_window_and_older_pages(tmp_path: Path):
+    db = tmp_path / "state.db"
+    _db(db)
+    connection = sqlite3.connect(db)
+    for index in range(2, 52):
+        role = "assistant" if index % 2 == 0 else "user"
+        connection.execute(
+            "insert into messages (session_id, role, content, timestamp, active) values ('tg-general', ?, ?, ?, 1)",
+            (role, f"msg-{index}", float(index)),
+        )
+    connection.commit()
+    connection.close()
+    first = read_transcript_page(db, "tg-general", limit=10)
+    messages = first["messages"]
+    assert first["has_more"] is True
+    assert len(messages) == 10
+    assert messages[0]["text"] == "msg-42"
+    assert messages[-1]["text"] == "msg-51"
+    older = read_transcript_page(db, "tg-general", limit=10, before_id=int(messages[0]["id"]))
+    assert older["has_more"] is True
+    assert older["messages"][0]["text"] == "msg-32"
+
+
 def test_a_repeated_reply_is_kept_when_the_user_text_is_new(tmp_path: Path):
     from hermes_swarm.hermes_transcript import append_turn
 
@@ -145,7 +169,8 @@ def test_transcript_endpoint_reads_state_db(tmp_path: Path):
     with urllib.request.urlopen(request, timeout=5) as response:
         body = json.loads(response.read().decode())
     assert body["session"] == "tg-general"
-    assert body["messages"] == [{"role": "user", "text": "from telegram"}]
+    assert body["has_more"] is False
+    assert body["messages"] == [{"id": "1", "role": "user", "text": "from telegram"}]
     script = (Path(__file__).parents[1] / "web/swarm-bot/app.js").read_text(encoding="utf-8")
     stored = [line.strip() for line in script.splitlines() if "sessionStorage" in line]
     assert stored == [

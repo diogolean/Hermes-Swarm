@@ -5,6 +5,7 @@ const state = {
   model: "deepseek-flash",
   creating: false,
   transcript: [],
+  transcriptPaging: { hasMore: false, loadingOlder: false },
   catalog: { models: [], favorites: [], chat_models: [], curated: [], tiers: [] },
   agentModels: { principal: "deepseek-flash", qa: "deepseek-flash", qa_enabled: false, qa_rounds: 1, available: [] },
   qaArm: false,
@@ -86,9 +87,55 @@ function history() {
 }
 
 async function loadTranscript() {
-  const data = await api(`/api/transcript?agent=${encodeURIComponent(state.current)}`);
+  const data = await api(`/api/transcript?agent=${encodeURIComponent(state.current)}&limit=40`);
   state.transcript = data.messages || [];
+  state.transcriptPaging.hasMore = Boolean(data.has_more);
+  state.transcriptPaging.loadingOlder = false;
   state.hermesSession = data.session || "";
+}
+
+async function loadOlderTranscript() {
+  const box = $("transcript");
+  if (!box || state.transcriptPaging.loadingOlder || !state.transcriptPaging.hasMore) return;
+  const oldest = state.transcript[0];
+  if (!oldest || !oldest.id) return;
+  state.transcriptPaging.loadingOlder = true;
+  const prevHeight = box.scrollHeight;
+  const prevTop = box.scrollTop;
+  try {
+    const data = await api(
+      `/api/transcript?agent=${encodeURIComponent(state.current)}&limit=40&before=${encodeURIComponent(oldest.id)}`,
+    );
+    const older = data.messages || [];
+    if (!older.length) {
+      state.transcriptPaging.hasMore = false;
+      return;
+    }
+    state.transcript = older.concat(state.transcript);
+    state.transcriptPaging.hasMore = Boolean(data.has_more);
+    drawTranscript({ preserveScroll: true, prevHeight, prevTop: prevTop });
+  } finally {
+    state.transcriptPaging.loadingOlder = false;
+  }
+}
+
+function scrollTranscriptToEnd() {
+  const box = $("transcript");
+  if (!box) return;
+  const jump = () => {
+    box.scrollTop = box.scrollHeight;
+  };
+  jump();
+  requestAnimationFrame(() => {
+    jump();
+    requestAnimationFrame(jump);
+  });
+}
+
+function maybeLoadOlderTranscript() {
+  const box = $("transcript");
+  if (!box || box.scrollTop > 96) return;
+  loadOlderTranscript().catch(() => {});
 }
 
 function seenMap() {
@@ -181,12 +228,27 @@ function bubbleHtml(item) {
   return rendered + seal + qa;
 }
 
-function drawTranscript() {
+function drawTranscript({ preserveScroll, prevHeight, prevTop } = {}) {
   const items = history();
-  $("transcript").innerHTML = items.map((item) => `
-    <article class="bubble ${item.role}">${bubbleHtml(item)}</article>
+  const head = state.transcriptPaging.loadingOlder
+    ? `<p class="transcript-older">Loading earlier messages…</p>`
+    : state.transcriptPaging.hasMore
+      ? `<p class="transcript-older">Scroll up for earlier messages</p>`
+      : "";
+  const body = items.map((item) => `
+    <article class="bubble ${item.role}" ${item.id ? `data-id="${escapeHtml(item.id)}"` : ""}>${bubbleHtml(item)}</article>
   `).join("") || `<p class="empty-chat">No messages yet.</p>`;
-  $("transcript").scrollTop = $("transcript").scrollHeight;
+  $("transcript").innerHTML = head + body;
+  if (preserveScroll && prevHeight != null) {
+    const box = $("transcript");
+    box.scrollTop = box.scrollHeight - prevHeight + (prevTop || 0);
+  } else {
+    scrollTranscriptToEnd();
+  }
+}
+
+function showTranscriptLoading() {
+  $("transcript").innerHTML = `<p class="transcript-loading"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span></p>`;
 }
 
 function refreshRunLogIfOpen() {
@@ -596,6 +658,7 @@ async function selectAgent(id) {
   localStorage.setItem("cadu-seen", JSON.stringify(seen));
   bumpAgent(id);
   fillEditor();
+  showTranscriptLoading();
   await loadTranscript();
   drawTranscript();
   const data = await api(`/api/model?session=${encodeURIComponent(sessionKey())}`);
@@ -629,9 +692,13 @@ function selectedTools() {
 }
 
 async function boot() {
+  $("boot-loading").hidden = false;
   const data = await api("/api/agents");
   state.agents = data.agents;
-  if (!state.agents.length) return;
+  if (!state.agents.length) {
+    $("boot-loading").hidden = true;
+    return;
+  }
   const recent = recentIds().find((id) => state.agents.some((agent) => agent.id === id));
   await selectAgent(recent || state.agents[0].id);
   await loadCatalog();
@@ -642,15 +709,20 @@ async function boot() {
     : "<li>No pending approvals</li>";
   $("login").hidden = true;
   $("app").hidden = false;
+  $("boot-loading").hidden = true;
 }
 
 $("login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = new FormData(event.target);
+  $("login-error").textContent = "";
+  $("boot-loading").hidden = false;
   try {
     await api("/api/login", { method: "POST", body: JSON.stringify({ username: form.get("username"), password: form.get("password") }) });
+    $("login").hidden = true;
     await boot();
   } catch (error) {
+    $("boot-loading").hidden = true;
     $("login-error").textContent = "Sign in failed";
   }
 });
@@ -892,6 +964,10 @@ async function runFixNow() {
   drawPending();
   await sendComposerMessage(prompt, []);
 }
+
+$("transcript").addEventListener("scroll", () => {
+  maybeLoadOlderTranscript();
+}, { passive: true });
 
 $("transcript").addEventListener("click", async (event) => {
   if (event.target.closest("[data-fix-now]")) {

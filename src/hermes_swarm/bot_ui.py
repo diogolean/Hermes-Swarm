@@ -1999,7 +1999,7 @@ class BotHandler(BaseHTTPRequestHandler):
         return reply, failure
 
     def _transcript(self) -> None:
-        from hermes_swarm.hermes_transcript import db_for_profile, read_transcript
+        from hermes_swarm.hermes_transcript import db_for_profile, read_transcript_page
 
         query = parse_qs(urlparse(self.path).query)
         profile = (query.get("agent") or [""])[0]
@@ -2008,10 +2008,30 @@ class BotHandler(BaseHTTPRequestHandler):
         agent = self.directory.agents[profile]
         home = getattr(self, "hermes_home", None)
         api_profile, session_id = resolve_chat_target(home, agent)
-        messages: list[dict[str, str]] = []
+        raw_limit = (query.get("limit") or ["40"])[0]
+        try:
+            limit = max(1, min(int(raw_limit), 120))
+        except ValueError:
+            limit = 40
+        before_raw = (query.get("before") or [""])[0].strip()
+        before_id = int(before_raw) if before_raw.isdigit() else None
+        page: dict[str, object] = {"messages": [], "has_more": False}
         if home is not None:
-            messages = read_transcript(db_for_profile(home, api_profile), session_id)
-        self._json(200, {"session": session_id, "profile": api_profile, "messages": messages})
+            page = read_transcript_page(
+                db_for_profile(home, api_profile),
+                session_id,
+                limit=limit,
+                before_id=before_id,
+            )
+        self._json(
+            200,
+            {
+                "session": session_id,
+                "profile": api_profile,
+                "messages": page.get("messages") or [],
+                "has_more": bool(page.get("has_more")),
+            },
+        )
 
     def _persist_turn(self, home: Path | None, api_profile: str, session_id: str, agent: Agent, message: str, reply: str) -> None:
         if home is None:

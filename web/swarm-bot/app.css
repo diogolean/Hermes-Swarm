@@ -231,7 +231,14 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 .model-v4 { background: #1a1a1a; color: #ececec; border-color: #2c2c2c; }
 .model-v4.is-active, .model-v4:hover { background: #2a2a2a; color: #fff; border-color: #3a3a3a; }
 .chat-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-.transcript { flex: 1; overflow: auto; padding: 18px 16px 12px; display: grid; gap: 10px; align-content: start; min-height: 0; }
+.transcript { flex: 1; overflow: auto; padding: 18px 16px 48px; display: grid; gap: 10px; align-content: start; min-height: 0; }
+.transcript-loading { display: grid; place-items: center; min-height: 40vh; color: #9a9a9a; }
+.transcript-older { justify-self: center; font-size: 11px; color: #777; padding: 4px 0 2px; }
+.boot-loading {
+  position: fixed; inset: 0; z-index: 60; display: grid; place-items: center;
+  background: #080808;
+}
+.boot-loading .dots i { background: #6a6a6a; }
 .composer-stack { position: relative; flex-shrink: 0; z-index: 2; }
 .composer-fade {
   pointer-events: none; position: absolute; left: 0; right: 0; top: -64px; height: 64px;
