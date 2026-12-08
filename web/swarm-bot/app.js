@@ -508,6 +508,41 @@ async function tryRecoverCompletedReply(shown, prior) {
   return false;
 }
 
+function findAssistantForCopy(copyKey) {
+  const key = String(copyKey || "");
+  if (!key) return null;
+  if (key.startsWith("idx:")) {
+    const index = Number(key.slice(4));
+    const row = history()[index];
+    return row?.role === "assistant" ? row : null;
+  }
+  const row = history().find((item) => item.id && String(item.id) === key);
+  return row?.role === "assistant" ? row : null;
+}
+
+async function copyAssistantMessage(copyKey, button) {
+  const item = findAssistantForCopy(copyKey);
+  const text = assistantPlaintext(item);
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (error) {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.left = "-9999px";
+    document.body.appendChild(area);
+    area.select();
+    document.execCommand("copy");
+    area.remove();
+  }
+  if (button) {
+    button.classList.add("is-copied");
+    window.setTimeout(() => button.classList.remove("is-copied"), 1400);
+  }
+}
+
 function downloadClientExport(exp) {
   const body = exp?.clientBody || "";
   if (!body) return;
@@ -522,7 +557,23 @@ function downloadClientExport(exp) {
   URL.revokeObjectURL(url);
 }
 
-function turnMetaHtml(item, meta, userItem) {
+const TURN_COPY_ICON =
+  '<svg class="turn-copy-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+
+function assistantCopyKey(item, index) {
+  return item?.id ? String(item.id) : `idx:${index}`;
+}
+
+function assistantPlaintext(item) {
+  return splitAssistantMessage(item?.text || "").body.trim();
+}
+
+function turnCopyButton(copyKey, extraClass = "") {
+  const cls = extraClass ? `turn-copy ${extraClass}` : "turn-copy";
+  return `<button type="button" class="${cls}" data-copy-assistant="${escapeHtml(copyKey)}" title="Copy message text" aria-label="Copy message text">${TURN_COPY_ICON}</button>`;
+}
+
+function turnMetaHtml(item, meta, userItem, copyKey) {
   if (item.role !== "assistant") return "";
   const label = modelFooterLabel(meta);
   const runId = item.run_id ? escapeHtml(item.run_id) : "";
@@ -533,7 +584,7 @@ function turnMetaHtml(item, meta, userItem) {
     : exp?.clientBody
       ? `<button type="button" class="turn-meta-download" data-client-export="${escapeHtml(item.id ? String(item.id) : "")}" title="Download ${escapeHtml(exp.name || "file")}">${escapeHtml(exportDownloadLabel(exp))}</button>`
       : "";
-  return `<footer class="turn-meta"><span class="turn-meta-model">${escapeHtml(label)}</span><div class="turn-meta-actions">${download}<button type="button" class="turn-meta-log" data-run-log="${runId}" data-message-id="${messageId}" title="Open execution log for this turn in the right panel">View log</button></div></footer>`;
+  return `<footer class="turn-meta"><span class="turn-meta-model">${escapeHtml(label)}</span><div class="turn-meta-actions">${download}<button type="button" class="turn-meta-log" data-run-log="${runId}" data-message-id="${messageId}" title="Open execution log for this turn in the right panel">View log</button>${turnCopyButton(copyKey, "turn-copy--footer")}</div></footer>`;
 }
 
 const USER_PREVIEW_CHARS = 520;
@@ -558,9 +609,10 @@ function bubbleHtml(item, index, userItem = null) {
   }
   if (item.role === "assistant") {
     const split = splitAssistantMessage(text);
-    const rendered = `<div class="bubble-body">${renderMarkdown(split.body)}</div>`;
+    const copyKey = assistantCopyKey(item, index);
+    const rendered = `<div class="bubble-body-wrap">${turnCopyButton(copyKey, "turn-copy--top")}<div class="bubble-body">${renderMarkdown(split.body)}</div></div>`;
     const qa = split.qaTail ? `<aside class="qa-card"><strong>Judge</strong><pre>${escapeHtml(split.qaTail)}</pre></aside>` : "";
-    return rendered + qa + turnMetaHtml(item, split.meta, userItem);
+    return rendered + qa + turnMetaHtml(item, split.meta, userItem, copyKey);
   }
   if (item.role === "user") return userBubbleHtml(item, index);
   return escapeHtml(text);
@@ -1296,6 +1348,7 @@ async function sendComposerMessage(text, files) {
       try {
         const data = await api(`/api/chat/progress?id=${encodeURIComponent(progress)}`);
         progressErrors = 0;
+        if (stop.done) return;
         if (data.phase) {
           const elapsed = Number(data.elapsed);
           setStatus(
@@ -1306,6 +1359,7 @@ async function sendComposerMessage(text, files) {
           );
         }
       } catch (error) {
+        if (stop.done) return;
         progressErrors += 1;
         if (progressErrors < 8) {
           setStatus(`Still working… (${Math.round((Date.now() - startedAt) / 1000)}s)`);
@@ -1335,6 +1389,8 @@ async function sendComposerMessage(text, files) {
         qa: Boolean(state.agentModels.qa_enabled),
       }),
     });
+    stop.done = true;
+    setStatus("");
     const runId = data.run_id || progress || "";
     const turnPatch = { shown, reply: data.reply, runId, export: data.export || null };
     state.transcript = ensureTranscriptTurn(history(), turnPatch);
@@ -1369,7 +1425,6 @@ async function sendComposerMessage(text, files) {
     bumpAgent(state.current);
     lastRetry = null;
     lastFix = null;
-    setStatus("");
     refreshRunLogIfOpen();
   } catch (error) {
     if (error && error.name === "AbortError") {
@@ -1400,6 +1455,8 @@ async function sendComposerMessage(text, files) {
     activeChat = null;
     setComposerBusy(false);
     $("send").disabled = false;
+    const statusBox = $("send-status");
+    if (statusBox && !statusBox.classList.contains("is-error")) setStatus("");
     drawTranscript();
   }
 }
@@ -1613,6 +1670,12 @@ $("transcript").addEventListener("click", async (event) => {
     })();
     const exp = item ? inferClientExport(item, priorUser) : null;
     if (exp?.clientBody) downloadClientExport(exp);
+    return;
+  }
+  const copyButton = event.target.closest("[data-copy-assistant]");
+  if (copyButton) {
+    event.preventDefault();
+    await copyAssistantMessage(copyButton.dataset.copyAssistant || "", copyButton);
     return;
   }
   const logButton = event.target.closest(".turn-meta-log");
