@@ -567,9 +567,9 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 }
 .info-avatar {
   display: grid; place-items: center;
-  width: min(100%, 227px);
-  height: 227px;
-  min-height: 227px;
+  width: min(100%, 216px);
+  height: 216px;
+  min-height: 216px;
   margin: -18px auto 0;
   padding: 0;
   border: 0;
