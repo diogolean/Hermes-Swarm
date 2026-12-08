@@ -1666,8 +1666,16 @@ $("qa-enabled-toggle")?.addEventListener("change", async (event) => {
 
 $("qa-menu")?.addEventListener("click", (event) => event.stopPropagation());
 
+function pulseSendArrow() {
+  const send = $("send");
+  if (!send || send.disabled) return;
+  send.classList.add("is-pressed");
+  window.setTimeout(() => send.classList.remove("is-pressed"), 200);
+}
+
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
+  pulseSendArrow();
   await sendComposerMessage($("message").value, pendingFiles.slice());
 });
 
