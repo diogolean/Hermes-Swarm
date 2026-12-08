@@ -498,6 +498,9 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   word-break: inherit;
   max-width: 100%;
 }
+.bubble.assistant > .turn-meta {
+  margin-top: 14px;
+}
 .turn-meta {
   position: relative;
   display: flex;
@@ -505,11 +508,12 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   align-items: center;
   justify-content: space-between;
   gap: 12px 16px;
-  margin-top: 12px;
+  margin-top: 0;
   padding-top: 0;
   border: 0;
   width: 100%;
   min-width: 0;
+  min-height: 30px;
 }
 .turn-meta-log-toast {
   position: absolute;
@@ -545,12 +549,15 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   flex: 1 1 auto;
   min-width: 0;
   font-size: 12px;
-  line-height: 1.35;
+  line-height: 30px;
   color: var(--muted);
   padding: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .turn-meta-actions {
   display: flex;
@@ -560,10 +567,12 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   justify-content: flex-end;
   gap: 8px;
   margin-left: auto;
+  height: 30px;
 }
 .turn-meta-log {
   flex: 0 0 auto;
   order: 2;
+  align-self: center;
   border: 0;
   border-radius: 8px;
   padding: 5px 12px;

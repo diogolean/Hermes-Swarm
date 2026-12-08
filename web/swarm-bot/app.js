@@ -150,67 +150,106 @@ function transcriptHasReply(messages, replyText) {
   return messages.some((item) => item.role === "assistant" && assistantStampKey(item.text) === text);
 }
 
+function stripTurnMetaFromBody(body) {
+  let text = String(body || "");
+  const patterns = [
+    /\n-{3,}\s*\n+\s*Model for this turn:[\s\S]*$/i,
+    /\n+\s*Model for this turn:\s*[^\n]*(?:\n+\s*Est\.\s*cost:\s*[^\n]*)?\s*$/i,
+    /\n+\s*Est\.\s*cost:\s*[^\n]*\s*$/i,
+    /\n+\s*lido por Gemini[^\n]*\s*$/i,
+    /^\s*Model for this turn:\s*[^\n]*(?:\n+\s*Est\.\s*cost:\s*[^\n]*)?\s*$/im,
+  ];
+  for (let pass = 0; pass < 4; pass += 1) {
+    let next = text;
+    for (const pattern of patterns) {
+      next = next.replace(pattern, "");
+    }
+    next = next.replace(/\n{3,}/g, "\n\n").trim();
+    if (next === text) break;
+    text = next;
+  }
+  return text;
+}
+
+function parseTurnMetaFields(fullText) {
+  const meta = { modelLine: "", vision: "", costUsd: "" };
+  const text = String(fullText || "");
+  const model = text.match(/Model for this turn:\s*([^\n]+)/i);
+  if (model) {
+    let line = model[1].trim();
+    const inlineCost = line.match(/\s+Est\.\s*cost:\s*\$?\s*([\d.]+)/i);
+    if (inlineCost) {
+      meta.costUsd = inlineCost[1];
+      line = line.replace(/\s*\.?\s*Est\.\s*cost:\s*\$?[\d.]+\.?/i, "").trim();
+    }
+    meta.modelLine = line.replace(/\.$/, "").trim();
+  }
+  if (!meta.costUsd) {
+    const cost = text.match(/Est\.\s*cost:\s*\$?\s*([\d.]+)/i);
+    if (cost) meta.costUsd = cost[1];
+  }
+  const vision = text.match(/(?:\n|^)\s*(lido por Gemini[^\n]+)\s*$/im);
+  if (vision) meta.vision = vision[1].trim();
+  return meta;
+}
+
+function normalizeFooterModel(raw) {
+  let model = String(raw || "").trim().replace(/^model for this turn:\s*/i, "").replace(/\.$/, "").trim();
+  const parts = model.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2 && parts[0].toLowerCase() === parts[1].split("-")[0]?.toLowerCase()) {
+    return `${parts[0]} · ${parts.slice(1).join(" ")}`;
+  }
+  return model;
+}
+
 function splitAssistantMessage(text) {
   let body = String(text || "");
-  const meta = { modelLine: "", vision: "" };
   const qaSplit = body.split(/\nQA \(/);
   body = qaSplit[0] || "";
-  const vision = body.match(/\n\n(lido por Gemini [^\n]+)\s*$/i);
-  if (vision) {
-    meta.vision = vision[1].trim();
-    body = body.slice(0, vision.index);
-  }
-  const stamp = body.match(/\n\nModel for this turn:\s*(.+)$/is);
-  if (stamp) {
-    meta.modelLine = stamp[1].trim();
-    body = body.slice(0, stamp.index);
-  }
+  const meta = parseTurnMetaFields(body);
   const using = body.match(/^Using model \*\*([^*]+)\*\* for this turn \(([^)]+)\)\.\n\n/);
   if (using) {
-    if (!meta.modelLine) meta.modelLine = `${using[1].trim()} (${using[2].trim()})`;
+    if (!meta.modelLine) meta.modelLine = `${using[1].trim()} · ${using[2].trim()}`;
     body = body.slice(using[0].length);
   }
-  body = body
-    .replace(/^\s*Model for this turn:\s*.+$/gim, "")
-    .replace(/^\s*Est\.\s*cost:\s*.+$/gim, "")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-  if (!meta.modelLine) {
-    const inline = body.match(/^Model for this turn:\s*(.+)$/im);
-    if (inline) {
-      meta.modelLine = inline[1].trim();
-      body = body.replace(/^Model for this turn:\s*.+$/gim, "").trim();
-    }
-  }
-  body = body
-    .replace(/\n+Model for this turn:[\s\S]*$/i, "")
-    .replace(/\n+lido por Gemini[^\n]*\s*$/i, "")
-    .trim();
+  body = stripTurnMetaFromBody(body);
   return { body, meta, qaTail: qaSplit[1] ? `QA (${qaSplit.slice(1).join("QA (")}` : "" };
 }
 
-function formatEstCostUsd(text) {
-  const match = String(text || "").match(/Est\.\s*cost:\s*\$?\s*([\d.]+)/i);
-  if (!match) return "";
-  return `Est. cost: $${match[1]}`;
+function modelFooterLabel(meta) {
+  let model = normalizeFooterModel(meta.modelLine);
+  if (!model && meta.vision) {
+    model = meta.vision.replace(/^lido por Gemini\s*/i, "").trim();
+  }
+  const cost = meta.costUsd ? `Est. cost: $${meta.costUsd}` : "";
+  if (!model && !cost) return "Model for this turn: (metadata pending)";
+  if (model && cost) return `Model for this turn: ${model} · ${cost}`;
+  if (model) return `Model for this turn: ${model}`;
+  return cost;
 }
 
-function modelFooterLabel(modelLine, vision) {
-  let raw = (modelLine || "").trim().replace(/^model for this turn:\s*/gi, "").trim();
-  raw = raw.replace(/\bModel for this turn:\s*/gi, "").trim();
-  const cost = formatEstCostUsd(raw);
-  let model = raw
-    .replace(/\.\s*Est\.\s*cost:\s*\$?[\d.]+\.?/gi, "")
-    .replace(/\s*Est\.\s*cost:\s*\$?[\d.]+\.?/gi, "")
-    .trim();
-  if (!model && vision) {
-    model = vision.replace(/^lido por Gemini\s*/i, "").trim();
+function userMessageWantsFileExport(text) {
+  const low = String(text || "").toLowerCase();
+  return /\b(build\.md|\.md\b|markdown|arquivo\s+md|gera(r|)\s+.*\.md|engenharia\s+reversa|skill\s+res|use\s+skill\s+res|\.json\b|arquivo\s+json|json\s+file|\.csv\b|\.pdf\b)\b/.test(
+    low,
+  );
+}
+
+function extractClientExportBody(item) {
+  const split = splitAssistantMessage(item.text || "");
+  const body = (split.body || "").trim();
+  if (body.length < 80) return null;
+  if (/^#\s*BUILD\.md\b/im.test(body) || (/\bBUILD\b/i.test(body.slice(0, 400)) && body.length > 200)) {
+    return { kind: "md", name: "BUILD.md", clientBody: body };
   }
-  const bits = [];
-  if (model) bits.push(`Model for this turn: ${model}`);
-  if (cost) bits.push(cost);
-  if (!bits.length) return "Model for this turn: (metadata pending)";
-  return bits.join(" · ");
+  const trimmed = body.replace(/^```[\w-]*\n?([\s\S]*?)```$/m, "$1").trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    return { kind: "json", name: "export.json", clientBody: trimmed };
+  }
+  if (body.startsWith("#") && body.length > 400) {
+    return { kind: "md", name: "export.md", clientBody: body };
+  }
+  return null;
 }
 
 function mergeTranscriptRows(fetched, local) {
@@ -440,11 +479,11 @@ function exportDownloadLabel(exp) {
   return exp.name ? `Download ${exp.name}` : "Download file";
 }
 
-function inferClientExport(item) {
+function inferClientExport(item, userItem) {
   const exp = item?.export;
-  if (!exp?.kind) return null;
-  if (exp.url) return exp;
-  return null;
+  if (exp?.url) return exp;
+  if (!userMessageWantsFileExport(userItem?.text)) return null;
+  return extractClientExportBody(item);
 }
 
 async function tryRecoverCompletedReply(shown, prior) {
@@ -483,17 +522,17 @@ function downloadClientExport(exp) {
   URL.revokeObjectURL(url);
 }
 
-function turnMetaHtml(item, meta) {
+function turnMetaHtml(item, meta, userItem) {
   if (item.role !== "assistant") return "";
-  const label = modelFooterLabel(meta.modelLine, meta.vision);
+  const label = modelFooterLabel(meta);
   const runId = item.run_id ? escapeHtml(item.run_id) : "";
   const messageId = item.id ? escapeHtml(String(item.id)) : "";
-  const exp = inferClientExport(item);
-  const download = exp
-    ? exp.url
-      ? `<a class="turn-meta-download" href="${escapeHtml(exp.url)}" download="${escapeHtml(exp.name || "export")}" title="Download ${escapeHtml(exp.name || "file")}">${escapeHtml(exportDownloadLabel(exp))}</a>`
-      : `<button type="button" class="turn-meta-download" data-client-export="${escapeHtml(item.id ? String(item.id) : "")}" title="Download ${escapeHtml(exp.name || "file")}">${escapeHtml(exportDownloadLabel(exp))}</button>`
-    : "";
+  const exp = inferClientExport(item, userItem);
+  const download = exp?.url
+    ? `<a class="turn-meta-download" href="${escapeHtml(exp.url)}" download="${escapeHtml(exp.name || "export")}" title="Download ${escapeHtml(exp.name || "file")}">${escapeHtml(exportDownloadLabel(exp))}</a>`
+    : exp?.clientBody
+      ? `<button type="button" class="turn-meta-download" data-client-export="${escapeHtml(item.id ? String(item.id) : "")}" title="Download ${escapeHtml(exp.name || "file")}">${escapeHtml(exportDownloadLabel(exp))}</button>`
+      : "";
   return `<footer class="turn-meta"><span class="turn-meta-model">${escapeHtml(label)}</span><div class="turn-meta-actions">${download}<button type="button" class="turn-meta-log" data-run-log="${runId}" data-message-id="${messageId}" title="Open execution log for this turn in the right panel">View log</button></div></footer>`;
 }
 
@@ -512,7 +551,7 @@ function userBubbleHtml(item, index) {
   return `${escapeHtml(text.slice(0, USER_PREVIEW_CHARS))}… <button type="button" class="see-more" data-expand-user="${escapeHtml(key)}">See more</button>`;
 }
 
-function bubbleHtml(item, index) {
+function bubbleHtml(item, index, userItem = null) {
   const text = item.text || "";
   if (item.role === "error") {
     return `<p class="chat-error">${escapeHtml(text)}</p><div class="chat-error-actions"><button type="button" class="chat-retry" data-retry="1">Retry</button><button type="button" class="chat-fix" data-fix-now="1">Fix Now</button></div>`;
@@ -521,7 +560,7 @@ function bubbleHtml(item, index) {
     const split = splitAssistantMessage(text);
     const rendered = `<div class="bubble-body">${renderMarkdown(split.body)}</div>`;
     const qa = split.qaTail ? `<aside class="qa-card"><strong>Judge</strong><pre>${escapeHtml(split.qaTail)}</pre></aside>` : "";
-    return rendered + qa + turnMetaHtml(item, split.meta);
+    return rendered + qa + turnMetaHtml(item, split.meta, userItem);
   }
   if (item.role === "user") return userBubbleHtml(item, index);
   return escapeHtml(text);
@@ -546,14 +585,14 @@ function groupTranscriptTurns(items) {
 
 function turnToHtml(turn) {
   if (turn.user && turn.assistant) {
-    return `<div class="chat-turn">${bubbleArticle(turn.user, turn.userIndex)}${bubbleArticle(turn.assistant, turn.assistantIndex)}</div>`;
+    return `<div class="chat-turn">${bubbleArticle(turn.user, turn.userIndex)}${bubbleArticle(turn.assistant, turn.assistantIndex, turn.user)}</div>`;
   }
   if (turn.user) return `<div class="chat-turn">${bubbleArticle(turn.user, turn.userIndex)}</div>`;
   return bubbleArticle(turn.assistant, turn.assistantIndex);
 }
 
-function bubbleArticle(item, index) {
-  return `<article class="bubble ${item.role}" ${item.id ? `data-id="${escapeHtml(item.id)}"` : ""}>${bubbleHtml(item, index)}</article>`;
+function bubbleArticle(item, index, userItem = null) {
+  return `<article class="bubble ${item.role}" ${item.id ? `data-id="${escapeHtml(item.id)}"` : ""}>${bubbleHtml(item, index, userItem)}</article>`;
 }
 
 function drawTranscript({ preserveScroll, prevHeight, prevTop } = {}) {
@@ -1567,7 +1606,12 @@ $("transcript").addEventListener("click", async (event) => {
   if (clientExport) {
   const id = clientExport.dataset.clientExport || "";
     const item = history().find((row) => id && String(row.id) === id) || [...history()].reverse().find((row) => row.role === "assistant");
-    const exp = item ? inferClientExport(item) : null;
+    const priorUser = (() => {
+      const idx = history().findIndex((row) => id && String(row.id) === id);
+      if (idx > 0 && history()[idx - 1]?.role === "user") return history()[idx - 1];
+      return [...history()].reverse().find((row) => row.role === "user") || null;
+    })();
+    const exp = item ? inferClientExport(item, priorUser) : null;
     if (exp?.clientBody) downloadClientExport(exp);
     return;
   }
