@@ -383,7 +383,7 @@ class AgentDirectory:
     def list_public(self) -> list[dict]:
         self.refresh()
         visible = [agent for agent in self.agents.values() if not agent.archived]
-        visible.sort(key=lambda agent: agent.id != "general")
+        visible.sort(key=lambda agent: (agent.id != "general", agent.name.casefold(), agent.id))
         return [self.present(agent) for agent in visible]
 
     def avatar_folder(self) -> Path | None:
