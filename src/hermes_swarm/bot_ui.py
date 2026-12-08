@@ -2238,11 +2238,14 @@ class BotHandler(BaseHTTPRequestHandler):
         before_id = int(before_raw) if before_raw.isdigit() else None
         page: dict[str, object] = {"messages": [], "has_more": False}
         if home is not None:
+            from hermes_swarm.hermes_transcript import load_panel_run_links
+
             page = read_transcript_page(
                 db_for_profile(home, api_profile),
                 session_id,
                 limit=limit,
                 before_id=before_id,
+                run_links=load_panel_run_links(home, profile),
             )
         self._json(
             200,
@@ -2926,12 +2929,17 @@ def answer_agent(
     if home is not None:
         db = db_for_profile(home, api_profile)
         bind_thread(db, session_id, agent.id, directory.chat_id, agent.topic_id)
+        from hermes_swarm.hermes_transcript import save_panel_run_link
+
         stored_user = (user_display or message).strip()
-        append_turn(db, session_id, stored_user, reply)
+        message_id = append_turn(db, session_id, stored_user, reply)
+        if message_id and run_id:
+            save_panel_run_link(home, agent.id, message_id, run_id)
     payload = {
         "model": model,
         "reply": reply,
         "session": session_id,
+        "run_id": run_id or "",
         "qa_model": qa_model if qa_wanted else "",
         "tokens": first.get("tokens") or {},
         "cost": str(first.get("cost") or ""),

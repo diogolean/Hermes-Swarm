@@ -6,6 +6,7 @@ owns that topic read and write the same session row.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 from pathlib import Path
@@ -84,12 +85,45 @@ def latest_preview(home: Path | None, agent: Agent, limit: int = 140) -> str:
     return text
 
 
+def _run_links_path(home: Path, agent_id: str) -> Path:
+    return home / "swarm-bot" / "run-links" / f"{agent_id}.json"
+
+
+def load_panel_run_links(home: Path | None, agent_id: str) -> dict[str, str]:
+    if home is None or not agent_id:
+        return {}
+    path = _run_links_path(home, agent_id)
+    if not path.is_file():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    return {str(key): str(value) for key, value in payload.items() if key and value}
+
+
+def save_panel_run_link(home: Path | None, agent_id: str, message_id: str, run_id: str) -> None:
+    if home is None or not agent_id or not message_id or not run_id:
+        return
+    path = _run_links_path(home, agent_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    links = load_panel_run_links(home, agent_id)
+    links[str(message_id)] = str(run_id)
+    if len(links) > 400:
+        for key in sorted(links, key=lambda item: int(item) if item.isdigit() else 0)[: len(links) - 400]:
+            links.pop(key, None)
+    path.write_text(json.dumps(links, indent=0), encoding="utf-8")
+
+
 def read_transcript_page(
     db: Path,
     session_id: str,
     *,
     limit: int = 40,
     before_id: int | None = None,
+    run_links: dict[str, str] | None = None,
 ) -> dict[str, object]:
     """Return the newest window of chat rows, oldest first. `before_id` loads older rows."""
     if not session_id or not db.is_file():
@@ -116,11 +150,17 @@ def read_transcript_page(
             connection.close()
     except sqlite3.Error:
         return {"messages": [], "has_more": False}
+    links = run_links or {}
     lines: list[dict[str, str]] = []
     for message_id, role, content in reversed(rows):
         text = str(content or "").strip()
         if role in {"user", "assistant"} and text:
-            lines.append({"id": str(message_id), "role": role, "text": text})
+            row: dict[str, str] = {"id": str(message_id), "role": role, "text": text}
+            if role == "assistant":
+                run_id = links.get(str(message_id), "")
+                if run_id:
+                    row["run_id"] = run_id
+            lines.append(row)
     return {"messages": lines, "has_more": len(rows) >= capped}
 
 
@@ -174,10 +214,10 @@ def bind_thread(db: Path, session_id: str, agent_id: str, chat_id: str, thread_i
         return
 
 
-def append_turn(db: Path, session_id: str, user_text: str, assistant_text: str) -> None:
+def append_turn(db: Path, session_id: str, user_text: str, assistant_text: str) -> str:
     """Write a turn when the gateway has not already stored the same one."""
     if not db.is_file() or not session_id:
-        return
+        return ""
     current = read_transcript(db, session_id)
     same_turn = (
         len(current) >= 2
@@ -187,16 +227,29 @@ def append_turn(db: Path, session_id: str, user_text: str, assistant_text: str) 
         and current[-1]["text"] == assistant_text.strip()
     )
     if same_turn:
-        return
+        try:
+            connection = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+            try:
+                row = connection.execute(
+                    "select id from messages where session_id = ? and role = 'assistant' order by id desc limit 1",
+                    (session_id,),
+                ).fetchone()
+            finally:
+                connection.close()
+        except sqlite3.Error:
+            return ""
+        return str(row[0]) if row else ""
     now = time.time()
     try:
         connection = sqlite3.connect(db)
         try:
             columns = _columns(connection, "messages")
             if "session_id" not in columns or "role" not in columns or "content" not in columns:
-                return
+                return ""
+            assistant_id = ""
 
             def insert(role: str, text: str, stamp: float) -> None:
+                nonlocal assistant_id
                 payload = {
                     "session_id": session_id,
                     "role": role,
@@ -209,14 +262,18 @@ def append_turn(db: Path, session_id: str, user_text: str, assistant_text: str) 
                     f"insert into messages ({', '.join(names)}) values ({', '.join('?' for _ in names)})",
                     tuple(payload[name] for name in names),
                 )
+                if role == "assistant":
+                    assistant_id = str(connection.execute("select last_insert_rowid()").fetchone()[0])
 
             insert("user", user_text, now)
             insert("assistant", assistant_text, now + 0.001)
             connection.commit()
+            return assistant_id
         finally:
             connection.close()
     except sqlite3.Error:
-        return
+        return ""
+    return ""
 
 
 def command_rows(home: Path) -> list[tuple[str, str, str]]:

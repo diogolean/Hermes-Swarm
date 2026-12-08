@@ -136,10 +136,40 @@ function history() {
   return state.transcript;
 }
 
+function assistantStampKey(text) {
+  return String(text || "")
+    .replace(/\n\nModel for this turn:[\s\S]*$/i, "")
+    .replace(/\n\nQA \([\s\S]*$/i, "")
+    .trim();
+}
+
 function transcriptHasReply(messages, replyText) {
-  const text = (replyText || "").trim();
+  const text = assistantStampKey(replyText);
   if (!text) return true;
-  return messages.some((item) => item.role === "assistant" && String(item.text || "").trim() === text);
+  return messages.some((item) => item.role === "assistant" && assistantStampKey(item.text) === text);
+}
+
+function splitAssistantMessage(text) {
+  let body = String(text || "");
+  const meta = { modelLine: "", vision: "" };
+  const qaSplit = body.split(/\nQA \(/);
+  body = qaSplit[0] || "";
+  const vision = body.match(/\n\n(lido por Gemini [^\n]+)\s*$/i);
+  if (vision) {
+    meta.vision = vision[1].trim();
+    body = body.slice(0, vision.index);
+  }
+  const stamp = body.match(/\n\nModel for this turn:\s*(.+)$/is);
+  if (stamp) {
+    meta.modelLine = stamp[1].trim();
+    body = body.slice(0, stamp.index);
+  }
+  const using = body.match(/^Using model \*\*([^*]+)\*\* for this turn \(([^)]+)\)\.\n\n/);
+  if (using) {
+    if (!meta.modelLine) meta.modelLine = `${using[1].trim()} (${using[2].trim()})`;
+    body = body.slice(using[0].length);
+  }
+  return { body: body.trim(), meta, qaTail: qaSplit[1] ? `QA (${qaSplit.slice(1).join("QA (")}` : "" };
 }
 
 function reconcileUserDisplay(messages, shown) {
@@ -159,14 +189,27 @@ function reconcileUserDisplay(messages, shown) {
   return next;
 }
 
-function ensureTranscriptTurn(messages, { shown, reply }) {
+function ensureTranscriptTurn(messages, { shown, reply, runId }) {
   const replyText = (reply || "").trim();
   let next = reconcileUserDisplay(messages, shown);
   if (!replyText) return next;
-  if (transcriptHasReply(next, replyText)) return next;
+  if (transcriptHasReply(next, replyText)) {
+    if (runId) {
+      for (let i = next.length - 1; i >= 0; i--) {
+        if (next[i].role !== "assistant") continue;
+        if (assistantStampKey(next[i].text) === assistantStampKey(replyText)) {
+          next[i] = { ...next[i], run_id: next[i].run_id || runId };
+          break;
+        }
+      }
+    }
+    return next;
+  }
   const hasUser = next.some((item) => item.role === "user" && item.text === shown);
   if (!hasUser) next = next.concat([{ role: "user", text: shown }]);
-  return next.concat([{ role: "assistant", text: reply }]);
+  const turn = { role: "assistant", text: reply };
+  if (runId) turn.run_id = runId;
+  return next.concat([turn]);
 }
 
 async function loadTranscript() {
@@ -313,18 +356,31 @@ function errorFixHint(message) {
   return "Open the Logs tab for step timings, then retry with a smaller attachment or another model.";
 }
 
+function turnMetaHtml(item, meta) {
+  if (item.role !== "assistant") return "";
+  const model = meta.modelLine
+    ? `Model for this turn: ${meta.modelLine}`
+    : meta.vision
+      ? meta.vision
+      : "";
+  if (!model && !item.run_id) return meta.vision ? `<p class="vision-seal">${escapeHtml(meta.vision)}</p>` : "";
+  const runId = item.run_id ? escapeHtml(item.run_id) : "";
+  const vision = meta.vision && model !== meta.vision ? `<p class="vision-seal">${escapeHtml(meta.vision)}</p>` : "";
+  return `${vision}<footer class="turn-meta"><span class="turn-meta-model">${escapeHtml(model || "Model for this turn: (metadata pending)")}</span><button type="button" class="turn-meta-log" data-run-log="${runId}" ${runId ? "" : "disabled"} title="Open execution log">View log</button></footer>`;
+}
+
 function bubbleHtml(item) {
   const text = item.text || "";
   if (item.role === "error") {
     return `<p class="chat-error">${escapeHtml(text)}</p><div class="chat-error-actions"><button type="button" class="chat-retry" data-retry="1">Retry</button><button type="button" class="chat-fix" data-fix-now="1">Fix Now</button></div>`;
   }
-  const qaSplit = text.split(/\nQA \(/);
-  const mark = (qaSplit[0] || "").match(/\n\n(lido por Gemini [^\n]+)\s*$/);
-  const body = mark ? qaSplit[0].slice(0, mark.index) : qaSplit[0];
-  const rendered = item.role === "assistant" ? renderMarkdown(body) : escapeHtml(body);
-  const seal = mark ? `<p class="vision-seal">${escapeHtml(mark[1])}</p>` : "";
-  const qa = qaSplit[1] ? `<aside class="qa-card"><strong>Judge</strong><pre>${escapeHtml("Judge (" + qaSplit.slice(1).join("\nJudge ("))}</pre></aside>` : "";
-  return rendered + seal + qa;
+  if (item.role === "assistant") {
+    const split = splitAssistantMessage(text);
+    const rendered = `<div class="bubble-body">${renderMarkdown(split.body)}</div>`;
+    const qa = split.qaTail ? `<aside class="qa-card"><strong>Judge</strong><pre>${escapeHtml(split.qaTail)}</pre></aside>` : "";
+    return rendered + qa + turnMetaHtml(item, split.meta);
+  }
+  return escapeHtml(text);
 }
 
 function drawTranscript({ preserveScroll, prevHeight, prevTop } = {}) {
@@ -1035,7 +1091,7 @@ async function sendComposerMessage(text, files) {
       setStatus("Model mismatch: the API served a different model than selected. See the reply and Logs.", true);
     }
     await loadTranscript();
-    state.transcript = ensureTranscriptTurn(history(), { shown, reply: data.reply });
+    state.transcript = ensureTranscriptTurn(history(), { shown, reply: data.reply, runId: data.run_id || activeChat?.progress || "" });
     bumpAgent(state.current);
     lastRetry = null;
     lastFix = null;
@@ -1259,6 +1315,12 @@ $("transcript").addEventListener("scroll", () => {
 }, { passive: true });
 
 $("transcript").addEventListener("click", async (event) => {
+  const logButton = event.target.closest("[data-run-log]");
+  if (logButton && !logButton.disabled) {
+    infoState.runFocus = logButton.dataset.runLog || "";
+    await openInfo("runlog");
+    return;
+  }
   if (event.target.closest("[data-fix-now]")) {
     await runFixNow();
     return;
@@ -1920,7 +1982,7 @@ $("agent-icon").addEventListener("change", async () => {
 
 const infoKey = "cadu-info";
 const INFO_TABS = new Set(["context", "media", "runlog", "memory", "models", "cron", "mcp", "skills"]);
-const infoState = { tab: "context", filter: "all", mediaBucket: "inbound", query: "", shown: 24, data: null, avatarAgent: "" };
+const infoState = { tab: "context", filter: "all", mediaBucket: "inbound", query: "", shown: 24, data: null, avatarAgent: "", runFocus: "" };
 
 function saveInfo() {
   const saved = readBox(infoKey);
@@ -2130,7 +2192,8 @@ function runLogHtml(data) {
     const when = escapeHtml(run.started || "");
     const dur = totalMs ? `${Math.round(totalMs)}ms total` : "";
     const title = `${when} · ${escapeHtml(run.status || "")}${run.model ? ` · ${escapeHtml(run.model)}` : ""}${dur ? ` · ${dur}` : ""}`;
-    return `<details class="run-log-entry" ${runs[0] === run ? "open" : ""}><summary>${title}</summary><ul class="run-log-steps">${steps || "<li class='hint'>No steps recorded</li>"}</ul>${topError}</details>`;
+    const open = infoState.runFocus ? run.id === infoState.runFocus : runs[0] === run;
+    return `<details class="run-log-entry" ${open ? "open" : ""} data-run-id="${escapeHtml(run.id || "")}"><summary>${title}</summary><ul class="run-log-steps">${steps || "<li class='hint'>No steps recorded</li>"}</ul>${topError}</details>`;
   }).join("")}</section>`;
 }
 
