@@ -359,7 +359,11 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 .model-v4 { background: #1a1a1a; color: #ececec; border-color: #2c2c2c; }
 .model-v4.is-active, .model-v4:hover { background: #2a2a2a; color: #fff; border-color: #3a3a3a; }
 .chat-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-.transcript { flex: 1; overflow: auto; padding: 18px 16px 48px; display: grid; gap: 10px; align-content: start; min-height: 0; }
+.transcript {
+  flex: 1; overflow: auto;
+  padding: 18px clamp(12px, 3vw, 28px) 48px;
+  display: grid; gap: 20px; align-content: start; min-height: 0;
+}
 .transcript-loading { display: grid; place-items: center; min-height: 40vh; color: #9a9a9a; }
 .transcript-older { justify-self: center; font-size: 11px; color: #777; padding: 4px 0 2px; }
 .boot-loading {
@@ -373,9 +377,30 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   background: var(--composer-fade);
 }
 .empty-chat { margin: 8px 4px; color: #6f6f6f; font-size: 14px; }
-.bubble { max-width: 72ch; padding: 12px 14px; border-radius: 18px; background: var(--bubble-bg); border: 1px solid var(--shell-line); color: var(--text); white-space: pre-wrap; font-size: 15px; line-height: 1.45; }
+.bubble {
+  max-width: min(100%, 58rem);
+  width: 100%;
+  justify-self: stretch;
+  padding: 8px 4px;
+  border-radius: 0;
+  background: transparent;
+  border: 0;
+  color: var(--text);
+  white-space: pre-wrap;
+  font-size: 15px;
+  line-height: 1.5;
+}
 .vision-seal { margin: 8px 0 0; color: var(--muted); font-size: 0.75rem; letter-spacing: 0.01em; }
-.bubble.user { margin-left: auto; background: var(--bubble-user-bg); border-color: var(--shell-line); }
+.bubble.user {
+  width: auto;
+  max-width: min(92%, 34rem);
+  justify-self: end;
+  margin-left: auto;
+  padding: 12px 14px;
+  border-radius: 18px;
+  background: var(--bubble-user-bg);
+  border: 1px solid var(--shell-line);
+}
 .bubble pre, .bubble code { font-family: ui-monospace, monospace; }
 .bubble pre { overflow: auto; background: #07090b; padding: 10px; border-radius: 10px; border: 1px solid var(--line); }
 .send-status {
@@ -495,11 +520,19 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
   border-radius: 999px; padding: 8px 12px;
 }
 .info-avatar {
-  display: grid; place-items: center; width: 212px; height: 212px; min-height: 212px;
-  margin: -10px auto 0; padding: 0; border: 0; border-radius: 32px;
-  background: transparent; transition: background 0.16s ease, transform 0.16s ease;
+  display: grid; place-items: center;
+  width: min(100%, 360px);
+  height: 360px;
+  min-height: 360px;
+  margin: -10px auto -148px;
+  padding: 0;
+  border: 0;
+  border-radius: 32px;
+  background: transparent;
+  overflow: visible;
+  transition: background 0.16s ease;
 }
-.info-avatar:hover, .info-avatar[aria-expanded="true"] { background: #151515; transform: scale(1.02); }
+.info-avatar:hover, .info-avatar[aria-expanded="true"] { background: #151515; }
 #info-avatar-art,
 #info-avatar-art .mark-logo,
 #info-avatar-art .star,
@@ -508,10 +541,10 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 .info-avatar svg,
 .info-avatar .mark-logo,
 .info-avatar .agent-icon {
-  width: 192px;
-  height: 192px;
-  max-width: 192px;
-  max-height: 192px;
+  width: min(340px, 100%);
+  height: min(340px, 100%);
+  max-width: min(340px, 100%);
+  max-height: min(340px, 100%);
   object-fit: contain;
 }
 #info-avatar-art .mark-logo img,
@@ -533,7 +566,7 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 #avatar-status.is-error { color: #ef9a9a; }
 #info-name {
   text-align: center; font-size: 18px; font-weight: 650;
-  margin: 12px 0 10px; line-height: 1.25; padding: 0 8px;
+  margin: 6px 0 10px; line-height: 1.25; padding: 0 8px;
 }
 .info-tabs { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin: 2px 0 6px; }
 .info-tabs button {
@@ -729,7 +762,9 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
   .chat-bar { flex-wrap: wrap; padding: 8px 10px; gap: 8px; }
   .model-switch { margin-left: 0; max-width: none; flex: 1 1 140px; min-width: 0; }
   .model-pill--active { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .transcript { gap: 16px; padding-inline: 12px; }
   .bubble { max-width: 100%; }
+  .bubble.user { max-width: 94%; }
   .composer { padding: 0 10px max(10px, env(safe-area-inset-bottom)); }
   .composer textarea, .model-query, .login input { font-size: 16px; }
   .model-menu { padding: 8px; gap: 6px; border-radius: 14px; }
