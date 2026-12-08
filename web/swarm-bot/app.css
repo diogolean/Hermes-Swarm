@@ -567,7 +567,8 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   background: color-mix(in srgb, var(--herdz-turquoise-border) 58%, #1a3a3e);
 }
 .turn-meta-log:active { transform: translateY(1px); }
-.turn-meta-download {
+.turn-meta-download,
+button.turn-meta-download {
   flex: 0 0 auto;
   border: 0;
   border-radius: 8px;

@@ -1,4 +1,4 @@
-from hermes_swarm.turn_export import extract_export_body, wants_export
+from hermes_swarm.turn_export import extract_export_body, infer_export_ext, wants_export
 
 
 def test_wants_md_export():
@@ -13,3 +13,8 @@ def test_extract_markdown_fence():
 
 def test_json_ignored_without_prompt():
     assert wants_export("liste os arquivos") is None
+
+
+def test_infer_md_from_build_reply():
+    reply = "# BUILD.md — Example\n\n| id | note |\n|---|---|\n| 1 | x |\n" + ("detail " * 120)
+    assert infer_export_ext("use skill res", reply) == "md"

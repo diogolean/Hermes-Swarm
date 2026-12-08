@@ -13,12 +13,32 @@ _FENCE = re.compile(r"```(?:[\w-]+)?\s*\n([\s\S]*?)```", re.MULTILINE)
 
 def wants_export(operator_message: str) -> str | None:
     low = (operator_message or "").lower()
-    if re.search(r"\b(build\.md|\.md\b|markdown|arquivo\s+md|gera(r|)\s+.*\.md)\b", low):
+    if re.search(
+        r"\b(build\.md|\.md\b|markdown|arquivo\s+md|gera(r|)\s+.*\.md|engenharia\s+reversa|skill\s+res|use\s+skill\s+res)\b",
+        low,
+    ):
         return "md"
     if re.search(r"(\.json\b|arquivo\s+json|json\s+file|export.*json)", low):
         return "json"
     if re.search(r"(\.csv\b|arquivo\s+csv)", low):
         return "csv"
+    return None
+
+
+def infer_export_ext(operator_message: str, reply: str) -> str | None:
+    chosen = wants_export(operator_message)
+    if chosen:
+        return chosen
+    text = _strip_reply_meta(reply)
+    if re.search(r"(?m)^#\s*BUILD\.md\b", text, flags=re.I):
+        return "md"
+    if text.startswith("#") and len(text) > 400 and re.search(r"\bBUILD\b", text[:400], flags=re.I):
+        return "md"
+    if text.startswith("#") and len(text) > 1200:
+        return "md"
+    trimmed = text.strip()
+    if trimmed.startswith("{") or trimmed.startswith("["):
+        return "json"
     return None
 
 
@@ -55,9 +75,10 @@ def extract_export_body(reply: str, ext: str) -> str:
     return text if len(text) > 40 else ""
 
 
-def export_filename(operator_message: str, ext: str) -> str:
+def export_filename(operator_message: str, ext: str, reply: str = "") -> str:
     low = (operator_message or "").lower()
-    if ext == "md" and "build" in low:
+    body = _strip_reply_meta(reply)
+    if ext == "md" and ("build" in low or re.search(r"(?m)^#\s*BUILD\.md\b", body, flags=re.I)):
         return "BUILD.md"
     stamp = time.strftime("%Y%m%d-%H%M%S")
     return f"export-{stamp}.{ext}"
@@ -66,13 +87,13 @@ def export_filename(operator_message: str, ext: str) -> str:
 def save_turn_export(home: Path | None, agent_id: str, operator_message: str, reply: str) -> dict[str, str] | None:
     if home is None or not agent_id:
         return None
-    ext = wants_export(operator_message)
+    ext = infer_export_ext(operator_message, reply)
     if not ext or not _EXPORT_EXT.fullmatch(ext):
         return None
     body = extract_export_body(reply, ext)
     if len(body) < 40:
         return None
-    name = export_filename(operator_message, ext)
+    name = export_filename(operator_message, ext, reply)
     folder = home / "attachments" / f"panel-{agent_id}" / "outputs"
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / name

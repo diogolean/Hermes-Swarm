@@ -416,14 +416,67 @@ function exportDownloadLabel(exp) {
   return "Download file";
 }
 
+function inferClientExport(item) {
+  if (item.export?.url) return item.export;
+  if (item.role !== "assistant") return null;
+  const split = splitAssistantMessage(item.text || "");
+  const body = (split.body || "").trim();
+  if (body.length < 200) return null;
+  if (/^#\s*BUILD\.md\b/im.test(body) || (body.startsWith("#") && body.length > 600 && /\bBUILD\b/i.test(body.slice(0, 500)))) {
+    return { kind: "md", name: "BUILD.md", clientBody: body };
+  }
+  if (body.startsWith("#") && body.length > 1200) {
+    return { kind: "md", name: "export.md", clientBody: body };
+  }
+  return null;
+}
+
+async function tryRecoverCompletedReply(shown, prior) {
+  try {
+    const snapshot = history().slice();
+    await loadTranscript({ preserveLocal: false });
+    const items = history();
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (items[i].role !== "user" || items[i].text !== shown) continue;
+      const next = items[i + 1];
+      if (next?.role === "assistant" && (next.text || "").trim()) {
+        state.transcript = items;
+        drawTranscript();
+        scrollTranscriptToEnd();
+        return true;
+      }
+    }
+    state.transcript = snapshot;
+  } catch (error) {
+    return false;
+  }
+  return false;
+}
+
+function downloadClientExport(exp) {
+  const body = exp?.clientBody || "";
+  if (!body) return;
+  const name = exp.name || "export.md";
+  const type = name.endsWith(".json") ? "application/json" : "text/markdown;charset=utf-8";
+  const blob = new Blob([body], { type });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
 function turnMetaHtml(item, meta) {
   if (item.role !== "assistant") return "";
   const label = modelFooterLabel(meta.modelLine, meta.vision);
   const runId = item.run_id ? escapeHtml(item.run_id) : "";
   const messageId = item.id ? escapeHtml(String(item.id)) : "";
-  const exp = item.export && item.export.url ? item.export : null;
+  const exp = inferClientExport(item);
   const download = exp
-    ? `<a class="turn-meta-download" href="${escapeHtml(exp.url)}" download="${escapeHtml(exp.name || "export")}" title="Download ${escapeHtml(exp.name || "file")}">${escapeHtml(exportDownloadLabel(exp))}</a>`
+    ? exp.url
+      ? `<a class="turn-meta-download" href="${escapeHtml(exp.url)}" download="${escapeHtml(exp.name || "export")}" title="Download ${escapeHtml(exp.name || "file")}">${escapeHtml(exportDownloadLabel(exp))}</a>`
+      : `<button type="button" class="turn-meta-download" data-client-export="${escapeHtml(item.id ? String(item.id) : "")}" title="Download ${escapeHtml(exp.name || "file")}">${escapeHtml(exportDownloadLabel(exp))}</button>`
     : "";
   return `<footer class="turn-meta"><span class="turn-meta-model">${escapeHtml(label)}</span><div class="turn-meta-actions"><button type="button" class="turn-meta-log" data-run-log="${runId}" data-message-id="${messageId}" title="Open execution log for this turn in the right panel">View log</button>${download}</div></footer>`;
 }
@@ -1180,12 +1233,14 @@ async function sendComposerMessage(text, files) {
       stop.done = true;
     },
   };
+  let progressErrors = 0;
   const watch = (async () => {
     while (!stop.done) {
       await new Promise((resolve) => setTimeout(resolve, 400));
       if (stop.done) return;
       try {
         const data = await api(`/api/chat/progress?id=${encodeURIComponent(progress)}`);
+        progressErrors = 0;
         if (data.phase) {
           const elapsed = Number(data.elapsed);
           setStatus(
@@ -1196,7 +1251,12 @@ async function sendComposerMessage(text, files) {
           );
         }
       } catch (error) {
-        return;
+        progressErrors += 1;
+        if (progressErrors < 8) {
+          setStatus(`Still working… (${Math.round((Date.now() - startedAt) / 1000)}s)`);
+          continue;
+        }
+        setStatus(`Still working… check connection (${Math.round((Date.now() - startedAt) / 1000)}s)`);
       }
     }
   })();
@@ -1220,6 +1280,11 @@ async function sendComposerMessage(text, files) {
         qa: Boolean(state.agentModels.qa_enabled),
       }),
     });
+    const runId = data.run_id || progress || "";
+    const turnPatch = { shown, reply: data.reply, runId, export: data.export || null };
+    state.transcript = ensureTranscriptTurn(history(), turnPatch);
+    drawTranscript();
+    scrollTranscriptToEnd();
     drawQaArm();
     pendingFiles.splice(0, pendingFiles.length);
     $("message").value = "";
@@ -1229,8 +1294,6 @@ async function sendComposerMessage(text, files) {
     if (data.model_mismatch) {
       setStatus("Model mismatch: the API served a different model than selected. See the reply and Logs.", true);
     }
-    const runId = data.run_id || progress || "";
-    const turnPatch = { shown, reply: data.reply, runId, export: data.export || null };
     async function refreshTranscriptFromServer() {
       const local = history().slice();
       await loadTranscript({ preserveLocal: true });
@@ -1243,9 +1306,11 @@ async function sendComposerMessage(text, files) {
         state.transcript = ensureTranscriptTurn(state.transcript, turnPatch);
       }
       drawTranscript();
+      scrollTranscriptToEnd();
     }
     await refreshTranscriptFromServer();
     window.setTimeout(refreshTranscriptFromServer, 800);
+    window.setTimeout(refreshTranscriptFromServer, 2500);
     bumpAgent(state.current);
     lastRetry = null;
     lastFix = null;
@@ -1255,6 +1320,13 @@ async function sendComposerMessage(text, files) {
     if (error && error.name === "AbortError") {
       if (!activeChat?.stopping) setStatus("Stopped — the run ended.", true);
       state.transcript = prior;
+      return;
+    }
+    const recovered = await tryRecoverCompletedReply(shown, prior);
+    if (recovered) {
+      setStatus("");
+      lastRetry = null;
+      lastFix = null;
       return;
     }
     state.transcript = prior;
@@ -1473,6 +1545,14 @@ $("transcript").addEventListener("click", async (event) => {
   if (more) {
     state.expandedUser.add(more.dataset.expandUser || "");
     drawTranscript();
+    return;
+  }
+  const clientExport = event.target.closest("[data-client-export]");
+  if (clientExport) {
+  const id = clientExport.dataset.clientExport || "";
+    const item = history().find((row) => id && String(row.id) === id) || [...history()].reverse().find((row) => row.role === "assistant");
+    const exp = item ? inferClientExport(item) : null;
+    if (exp?.clientBody) downloadClientExport(exp);
     return;
   }
   const logButton = event.target.closest(".turn-meta-log");
