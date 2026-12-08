@@ -34,7 +34,7 @@ class SkillNotFound(SkillsError):
     """The operator requested a skill that is not enabled on disk."""
 
     def __init__(self, name: str):
-        super().__init__(f"skill {name} não encontrada")
+        super().__init__(f'Skill "{name}" is not installed or not enabled for this agent.')
         self.name = name
 
 
@@ -305,11 +305,16 @@ def _cached_skill_dir(home: Path, entry: dict[str, Any], project_root: Path) -> 
     return None
 
 
+def _skill_token(raw: str) -> str:
+    token = (raw or "").strip().strip(".,;:!?\"'`")
+    return token if _NAME.fullmatch(token or "") else ""
+
+
 def requested_skill_names(message: str) -> list[str]:
     names: list[str] = []
     for match in _REQUEST.finditer(message or ""):
-        name = match.group(1)
-        if name not in names:
+        name = _skill_token(match.group(1))
+        if name and name not in names:
             names.append(name)
     return names
 
@@ -337,7 +342,13 @@ def requested_skills_context(home: Path, profile: str, message: str) -> str:
         if key in seen:
             continue
         seen.add(key)
-        chunks.append(f"<enabled_skill name={name!r}>\n{load_skill(home, profile, name)}\n</enabled_skill>")
+        try:
+            body = load_skill(home, profile, name)
+        except SkillNotFound:
+            if not enable_cached_skill(home, profile, name):
+                raise
+            body = load_skill(home, profile, name)
+        chunks.append(f"<enabled_skill name={name!r}>\n{body}\n</enabled_skill>")
     return "\n\n".join(chunks)
 
 

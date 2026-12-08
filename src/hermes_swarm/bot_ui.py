@@ -20,7 +20,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from hermes_swarm.bot_agents import (
     FLASH_MODEL,
@@ -834,6 +834,12 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/chat/progress":
             self._guard(self._chat_progress)
             return
+        if path == "/api/attachments/browse":
+            self._guard(self._attachments_browse)
+            return
+        if path == "/api/attachments/file":
+            self._guard(self._attachments_file)
+            return
         if path == "/api/connections":
             self._guard(lambda: self._json(200, self._connections_view()))
             return
@@ -916,6 +922,9 @@ class BotHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/chat":
                 self._chat()
+                return
+            if path == "/api/chat/cancel":
+                self._chat_cancel()
                 return
             if path == "/api/attachments":
                 self._stage_upload()
@@ -1543,6 +1552,101 @@ class BotHandler(BaseHTTPRequestHandler):
             payload = {"phase": ""}
         self._json(200, {key: payload.get(key) for key in ("phase", "elapsed", "model", "images", "read", "files")})
 
+    def _chat_cancel_flags(self) -> dict[str, bool]:
+        flags = getattr(self, "_chat_cancelled", None)
+        if flags is None:
+            flags = {}
+            self._chat_cancelled = flags
+        return flags
+
+    def _chat_is_cancelled(self, token: str) -> bool:
+        if not token:
+            return False
+        return bool(self._chat_cancel_flags().get(token))
+
+    def _chat_raise_if_cancelled(self, token: str) -> None:
+        if self._chat_is_cancelled(token):
+            raise BotUIError("Run stopped by operator")
+
+    def _chat_cancel(self) -> None:
+        body = self._read_json()
+        token = str(body.get("id") or body.get("progress") or "").strip()
+        if not re.fullmatch(r"[a-f0-9]{16,32}", token):
+            raise BotUIError("run id is invalid")
+        self._chat_cancel_flags()[token] = True
+        self._write_progress(token, "cancelled")
+        home = getattr(self, "hermes_home", None)
+        if home is not None:
+            from hermes_swarm.run_log import add_step
+
+            profile = str(body.get("agent") or "")
+            if profile in self.directory.agents:
+                add_step(home, profile, token, "cancel", "ok", detail="stopped by operator", secrets=self._run_log_secrets())
+        self._json(200, {"ok": True, "id": token})
+
+    def _attachments_browse(self) -> None:
+        from hermes_swarm.attachments import AttachmentError, load_staged
+
+        query = parse_qs(urlparse(self.path).query)
+        token = (query.get("id") or [""])[0].strip()
+        home = getattr(self, "hermes_home", None)
+        if home is None:
+            raise BotUIError("attachments are not available")
+        try:
+            prepared = load_staged(home, token)
+        except AttachmentError as exc:
+            raise BotUIError(str(exc)) from None
+        files = []
+        for name, _data, host, container in prepared:
+            files.append(
+                {
+                    "name": Path(name).name,
+                    "host": host,
+                    "container": container,
+                    "url": f"/api/attachments/file?id={token}&name={quote(Path(name).name)}",
+                }
+            )
+        self._json(200, {"id": token, "count": len(files), "files": files})
+
+    def _attachments_file(self) -> None:
+        from hermes_swarm.attachments import AttachmentError, load_staged
+
+        query = parse_qs(urlparse(self.path).query)
+        token = (query.get("id") or [""])[0].strip()
+        wanted = (query.get("name") or [""])[0].strip()
+        if not wanted:
+            raise BotUIError("file name is required")
+        home = getattr(self, "hermes_home", None)
+        if home is None:
+            raise BotUIError("attachments are not available")
+        try:
+            prepared = load_staged(home, token)
+        except AttachmentError as exc:
+            raise BotUIError(str(exc)) from None
+        match = next((item for item in prepared if Path(item[0]).name == wanted), None)
+        if match is None:
+            self._send(404, b"not found", "text/plain")
+            return
+        host = Path(match[2])
+        if not host.is_file():
+            self._send(404, b"not found", "text/plain")
+            return
+        body = host.read_bytes()
+        kind = "application/octet-stream"
+        suffix = host.suffix.lower()
+        if suffix in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+            kind = f"image/{suffix.lstrip('.')}"
+        elif suffix == ".md":
+            kind = "text/markdown; charset=utf-8"
+        elif suffix == ".txt":
+            kind = "text/plain; charset=utf-8"
+        self._send(
+            200,
+            body,
+            kind,
+            {"Content-Disposition": f'inline; filename="{Path(wanted).name}"'},
+        )
+
     def _write_progress(self, token: str, phase: str, **fields) -> None:
         if not re.fullmatch(r"[a-f0-9]{16,32}", token or ""):
             return
@@ -1568,8 +1672,18 @@ class BotHandler(BaseHTTPRequestHandler):
         temporary.write_text(json.dumps(payload), encoding="utf-8")
         os.replace(temporary, path)
 
-    def _with_files(self, message: str, files: list[tuple[str, bytes]], provider: str, model: str, session: str, prepared=None, on_progress=None) -> tuple[str, list, dict]:
-        from hermes_swarm.attachments import IMAGE_MODEL, describe_image, model_sees_images, prepare_context
+    def _with_files(
+        self,
+        message: str,
+        files: list[tuple[str, bytes]],
+        provider: str,
+        model: str,
+        session: str,
+        prepared=None,
+        on_progress=None,
+        cancel_token: str = "",
+    ) -> tuple[str, list, dict]:
+        from hermes_swarm.attachments import IMAGE_MODEL, AttachmentError, describe_image, model_sees_images, prepare_context
         from hermes_swarm.bot_host import profile_owner
 
         sees = bool(files) and model_sees_images(provider, model) and provider not in {"", "deepseek"}
@@ -1580,6 +1694,8 @@ class BotHandler(BaseHTTPRequestHandler):
 
             from hermes_swarm.run_log import add_step
 
+            if cancel_token and self._chat_is_cancelled(cancel_token):
+                raise AttachmentError("Run stopped by operator")
             custom = getattr(self, "describe_image", None)
             started = time_mod.time()
             ctx = getattr(self, "_run_log_ctx", None)
@@ -1725,6 +1841,7 @@ class BotHandler(BaseHTTPRequestHandler):
             if files or prepared:
 
                 def report(event: dict) -> None:
+                    self._chat_raise_if_cancelled(progress)
                     fields = dict(event)
                     phase = str(fields.pop("phase", None) or "reading")
                     self._write_progress(progress, phase, **fields)
@@ -1751,7 +1868,9 @@ class BotHandler(BaseHTTPRequestHandler):
                     session_key,
                     prepared=prepared,
                     on_progress=report,
+                    cancel_token=progress,
                 )
+                self._chat_raise_if_cancelled(progress)
                 if vision.get("error") and progress and home is not None:
                     add_step(home, profile, progress, "vision", "error", error=str(vision.get("error")), secrets=secrets)
             self._write_progress(progress, "thinking", model=model, images=vision.get("images") or 0, files=len(prepared or files))
@@ -1804,6 +1923,8 @@ class BotHandler(BaseHTTPRequestHandler):
                         detail="QA Judge is reviewing the reply." if phase == "evaluating" else "Applying QA feedback.",
                         secrets=secrets,
                     )
+
+                self._chat_raise_if_cancelled(progress)
 
                 result = answer_agent(
                     self.directory,
@@ -1884,7 +2005,7 @@ class BotHandler(BaseHTTPRequestHandler):
                         secrets=secrets,
                     )
             if prepared:
-                line = citation(prepared)
+                line = citation(prepared, browse_id=staged or "")
                 if line and line not in (result.get("reply") or ""):
                     result["reply"] = ((result.get("reply") or "").rstrip() + "\n\n" + line).strip()
                 if profile == "ui-reverse":
@@ -1910,6 +2031,8 @@ class BotHandler(BaseHTTPRequestHandler):
             raise
         finally:
             self._run_log_ctx = None
+            if progress:
+                self._chat_cancel_flags().pop(progress, None)
             if progress and home is not None and profile in self.directory.agents:
                 finish_run(home, profile, progress, ok=ok, model=model, error=last_error, secrets=secrets)
             self._active_run = None

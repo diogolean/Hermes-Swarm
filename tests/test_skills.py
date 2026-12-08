@@ -128,6 +128,42 @@ def test_register_links_all_three_from_real_manifest(tmp_path: Path, monkeypatch
     assert {row["name"] for row in listed} == {"frontend-design", "res", "skillui"}
     doctor = skills.doctor_rows(home, root / "skills" / "manifest.yaml", "ui-reverse")
     assert all(row["status"] == "installed" for row in doctor)
+    for phrase, skill in (
+        ("Use skill frontend-design.", "frontend-design"),
+        ("usar skill skillui", "skillui"),
+        ("Use a skill res.", "res"),
+    ):
+        assert skills.requested_skill_names(phrase) == [skill]
+        context = skills.requested_skills_context(home, "ui-reverse", phrase)
+        assert f"<enabled_skill name='{skill}'>" in context or f'<enabled_skill name="{skill}">' in context
+
+
+def test_use_skill_res_with_trailing_period_loads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    root = tmp_path / "checkout"
+    (root / "skills").mkdir(parents=True)
+    manifest = root / "skills" / "manifest.yaml"
+    manifest.write_text(
+        """
+version: 1
+skills:
+  - {name: res, repo: "https://github.com/example/res", commit: "1111111111111111111111111111111111111111", skill_path: "skills/res", profiles: [ui-reverse]}
+""",
+        encoding="utf-8",
+    )
+
+    def fake_git(_repo: str, _commit: str, destination: Path) -> None:
+        folder = destination / "skills" / "res"
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text("# res skill body\n", encoding="utf-8")
+
+    monkeypatch.setattr(skills, "_sync_git", fake_git)
+    home = tmp_path / "home"
+    skills.sync_skills(home, manifest, root)
+    skills.register_profile_skills(home, "ui-reverse", manifest, root)
+    names = skills.requested_skill_names("Use a skill res. Generate BUILD.md")
+    assert names == ["res"]
+    context = skills.requested_skills_context(home, "ui-reverse", "Use a skill res. Generate BUILD.md")
+    assert "res skill body" in context
 
 
 def test_relative_skill_symlinks_resolve_under_container_mount(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -173,7 +209,7 @@ def test_named_skill_loads_real_file_and_missing_skill_is_clear(tmp_path: Path):
     assert skills.load_skill(tmp_path, "ui-reverse", "res") == "# Real res\n"
     context = skills.requested_skills_context(tmp_path, "ui-reverse", "use a skill res")
     assert "# Real res" in context
-    with pytest.raises(skills.SkillNotFound, match="skill missing não encontrada"):
+    with pytest.raises(skills.SkillNotFound, match='Skill "missing" is not installed'):
         skills.requested_skills_context(tmp_path, "ui-reverse", "use a skill missing")
     context = skills.requested_skills_context(tmp_path, "ui-reverse", "please reverse this panel")
     assert "# Real res" in context

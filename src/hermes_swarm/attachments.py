@@ -204,7 +204,7 @@ def load_staged(home: Path, token: str) -> list[tuple[str, bytes, str, str]]:
     return prepared
 
 
-def citation(prepared: list[tuple[str, bytes, str, str]]) -> str:
+def citation(prepared: list[tuple[str, bytes, str, str]], *, browse_id: str = "") -> str:
     """One line the reply always carries, so a saved file cannot be denied."""
     if not prepared:
         return ""
@@ -214,14 +214,15 @@ def citation(prepared: list[tuple[str, bytes, str, str]]) -> str:
     extra = len(names) - len(shown)
     label = ", ".join(shown)
     if extra > 0:
-        label += f" e mais {extra}"
+        label += f" and {extra} more"
     folder = ""
     for item in prepared:
-        if item[3]:
-            folder = str(Path(item[3]).parent)
+        if item[2]:
+            folder = str(Path(item[2]).parent)
             break
-    where = f" em {folder}" if folder else ""
-    return f"Arquivos gravados{where}: {label}."
+    where = f" (host folder: {folder})" if folder else ""
+    browse_bit = f" Browse/download: /api/attachments/browse?id={browse_id}" if browse_id else ""
+    return f"Files saved on the Hermes host{where}: {label}.{browse_bit}"
 
 
 def prepare_context(

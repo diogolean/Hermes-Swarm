@@ -14,6 +14,7 @@ const state = {
 };
 let lastRetry = null;
 let lastFix = null;
+let activeChat = null;
 const KNOWN_MODELS = {
   "deepseek-flash": "DeepSeek V4 Flash",
   "deepseek-v4-pro": "DeepSeek V4 Pro",
@@ -63,12 +64,14 @@ function errorFromResponse(status, text, data) {
 }
 
 async function api(path, options = {}) {
+  const { signal, headers, ...rest } = options;
   let response;
   try {
     response = await fetch(path, {
       credentials: "same-origin",
-      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-      ...options,
+      headers: { "Content-Type": "application/json", ...(headers || {}) },
+      ...rest,
+      signal,
     });
   } catch (error) {
     const hint = error && error.message ? `: ${error.message}` : "";
@@ -823,6 +826,9 @@ function phaseLabel(data) {
   if (data.phase === "correcting") {
     return `Applying QA feedback…${extra}`;
   }
+  if (data.phase === "cancelled") {
+    return `Stopped.`;
+  }
   const words = { thinking: "Thinking", analyzing: "Analyzing", typing: "Typing" };
   return `${words[data.phase] || "Thinking"}…${extra}`;
 }
@@ -883,8 +889,11 @@ async function sendComposerMessage(text, files) {
   growMessage();
   drawTranscript();
   $("send").disabled = true;
+  $("chat-stop").hidden = false;
   setStatus(attachments.length ? `Uploading ${attachments.length} ${attachments.length === 1 ? "file" : "files"}…` : "Thinking…");
   const progress = (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}`).replace(/-/g, "").slice(0, 32);
+  const abort = new AbortController();
+  activeChat = { progress, abort };
   const stop = { done: false };
   const watch = (async () => {
     while (!stop.done) {
@@ -908,6 +917,7 @@ async function sendComposerMessage(text, files) {
     }
     const data = await api("/api/chat", {
       method: "POST",
+      signal: abort.signal,
       body: JSON.stringify({
         agent: state.current,
         message: trimmed,
@@ -936,6 +946,11 @@ async function sendComposerMessage(text, files) {
     setStatus("");
     refreshRunLogIfOpen();
   } catch (error) {
+    if (error && error.name === "AbortError") {
+      setStatus("Stopped.", true);
+      state.transcript = prior;
+      return;
+    }
     state.transcript = prior;
     $("message").value = savedMessage;
     pendingFiles.splice(0, pendingFiles.length, ...savedFiles);
@@ -949,10 +964,26 @@ async function sendComposerMessage(text, files) {
   } finally {
     stop.done = true;
     await watch;
+    activeChat = null;
+    $("chat-stop").hidden = true;
     $("send").disabled = false;
     drawTranscript();
   }
 }
+
+$("chat-stop")?.addEventListener("click", async () => {
+  if (!activeChat) return;
+  activeChat.abort.abort();
+  try {
+    await api("/api/chat/cancel", {
+      method: "POST",
+      body: JSON.stringify({ id: activeChat.progress, agent: state.current }),
+    });
+  } catch (error) {
+    /* server may already be done */
+  }
+  setStatus("Stopping…", true);
+});
 
 function drawQaArm() {
   const button = $("qa-arm");

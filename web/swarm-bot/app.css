@@ -299,6 +299,11 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   padding: 4px 10px; font-size: 11px; height: 34px; flex: 0 0 auto;
 }
 .qa-arm[aria-pressed="true"] { background: #f2f2f2; color: #111; border-color: #f2f2f2; }
+.chat-stop {
+  border: 1px solid #5a3030; background: #261818; color: #ffb4b4; border-radius: 999px;
+  padding: 4px 10px; font-size: 11px; height: 34px; flex: 0 0 auto; font-weight: 600;
+}
+.chat-stop:hover { background: #3a2020; }
 .qa-arm-wrap { position: relative; flex: 0 0 auto; }
 .qa-menu {
   position: fixed; z-index: 45; min-width: 280px; max-width: min(520px, calc(100vw - 16px));

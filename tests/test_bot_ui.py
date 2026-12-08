@@ -698,7 +698,7 @@ def test_staged_zip_is_unpacked_before_the_model_replies(tmp_path: Path, monkeyp
     )
     with urllib.request.urlopen(chat, timeout=20) as response:
         reply = json.loads(response.read().decode())
-    assert "Arquivos gravados" in reply["reply"]
+    assert "Files saved on the Hermes host" in reply["reply"]
     assert "spec.md" in reply["reply"]
     assert b"spec.md" in seen["body"]
     assert b"/opt/data/attachments/" in seen["body"]
