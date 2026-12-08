@@ -736,9 +736,20 @@ class BotHandler(BaseHTTPRequestHandler):
             self._json(200, {"runs": []})
             return
         run_id = (query.get("run") or [""])[0]
+        message_id = (query.get("message") or [""])[0].strip()
+        if not run_id and message_id:
+            from hermes_swarm.hermes_transcript import load_panel_run_links
+
+            run_id = load_panel_run_links(home, agent_id).get(message_id, "")
         if run_id:
             row = load_run(home, agent_id, run_id)
-            self._json(200, {"run": row})
+            if message_id and row:
+                self._json(200, {"run": row, "run_id": run_id})
+                return
+            self._json(200, {"run": row, **({"run_id": run_id} if run_id else {})})
+            return
+        if message_id:
+            self._json(200, {"run": None, "run_id": ""})
             return
         limit = int((query.get("limit") or ["10"])[0] or "10")
         self._json(200, {"runs": list_runs(home, agent_id, limit=min(max(limit, 1), 24))})

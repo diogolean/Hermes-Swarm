@@ -405,7 +405,8 @@ function turnMetaHtml(item, meta) {
   if (item.role !== "assistant") return "";
   const label = modelFooterLabel(meta.modelLine, meta.vision);
   const runId = item.run_id ? escapeHtml(item.run_id) : "";
-  return `<footer class="turn-meta"><span class="turn-meta-model">${escapeHtml(label)}</span><button type="button" class="turn-meta-log" data-run-log="${runId}" ${runId ? "" : "disabled"} title="Open execution log in the right panel">View log</button></footer>`;
+  const messageId = item.id ? escapeHtml(String(item.id)) : "";
+  return `<footer class="turn-meta"><span class="turn-meta-model">${escapeHtml(label)}</span><button type="button" class="turn-meta-log" data-run-log="${runId}" data-message-id="${messageId}" title="Open execution log for this turn in the right panel">View log</button></footer>`;
 }
 
 const USER_PREVIEW_CHARS = 520;
@@ -1442,9 +1443,10 @@ $("transcript").addEventListener("click", async (event) => {
     drawTranscript();
     return;
   }
-  const logButton = event.target.closest("[data-run-log]");
-  if (logButton && !logButton.disabled) {
-    await openRunLog(logButton.dataset.runLog || "");
+  const logButton = event.target.closest(".turn-meta-log");
+  if (logButton) {
+    event.preventDefault();
+    await openRunLog(logButton.dataset.runLog || "", logButton.dataset.messageId || "");
     return;
   }
   if (event.target.closest("[data-fix-now]")) {
@@ -2370,17 +2372,33 @@ async function openInfo(tab, agentId) {
   await loadInfo();
 }
 
-async function openRunLog(runId) {
-  const id = (runId || "").trim();
-  if (!id) return;
-  infoState.runFocus = id;
+async function openRunLog(runId, messageId) {
+  let id = (runId || "").trim();
   infoState.tab = "runlog";
   $("info-panel").hidden = false;
   $("app").classList.add("has-info");
   $("info-toggle").setAttribute("aria-pressed", "true");
   saveInfo();
   await loadInfo();
-  let target = $("info-body").querySelector(`details[data-run-id="${id}"]`);
+  if (!id && messageId) {
+    try {
+      const link = await api(
+        `/api/run-log?agent=${encodeURIComponent(state.current)}&message=${encodeURIComponent(messageId)}`,
+      );
+      id = (link.run_id || "").trim();
+    } catch (error) {
+      $("info-error").textContent = error.message || "Could not resolve run log";
+    }
+  }
+  if (!id) {
+    renderInfo();
+    $("info-error").textContent =
+      "No execution log is linked to this turn yet. New replies record a run automatically.";
+    return;
+  }
+  infoState.runFocus = id;
+  renderInfo();
+  let target = $("info-body").querySelector(`details[data-run-id="${CSS.escape(id)}"]`);
   if (!target) {
     try {
       const row = await api(`/api/run-log?agent=${encodeURIComponent(state.current)}&run=${encodeURIComponent(id)}`);
@@ -2388,13 +2406,16 @@ async function openRunLog(runId) {
         const others = (infoState.data.run_logs || []).filter((item) => item.id !== id);
         infoState.data.run_logs = [row.run, ...others];
         renderInfo();
-        target = $("info-body").querySelector(`details[data-run-id="${id}"]`);
+        target = $("info-body").querySelector(`details[data-run-id="${CSS.escape(id)}"]`);
+      } else if (!row.run) {
+        $("info-error").textContent = "Run log file not found on disk for this turn.";
       }
     } catch (error) {
       $("info-error").textContent = error.message || "Could not load run log";
     }
   }
   if (target) {
+    $("info-error").textContent = "";
     target.open = true;
     target.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }
