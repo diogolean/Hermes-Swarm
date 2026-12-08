@@ -435,21 +435,15 @@ function exportDownloadLabel(exp) {
   if (kind === "json" || name.endsWith(".json")) return "Download JSON";
   if (kind === "md" || name.endsWith(".md")) return "Download MD";
   if (kind === "csv" || name.endsWith(".csv")) return "Download CSV";
-  return "Download file";
+  if (kind === "pdf" || name.endsWith(".pdf")) return "Download PDF";
+  if (kind === "txt" || name.endsWith(".txt")) return "Download TXT";
+  return exp.name ? `Download ${exp.name}` : "Download file";
 }
 
 function inferClientExport(item) {
-  if (item.export?.url) return item.export;
-  if (item.role !== "assistant") return null;
-  const split = splitAssistantMessage(item.text || "");
-  const body = (split.body || "").trim();
-  if (body.length < 200) return null;
-  if (/^#\s*BUILD\.md\b/im.test(body) || (body.startsWith("#") && body.length > 600 && /\bBUILD\b/i.test(body.slice(0, 500)))) {
-    return { kind: "md", name: "BUILD.md", clientBody: body };
-  }
-  if (body.startsWith("#") && body.length > 1200) {
-    return { kind: "md", name: "export.md", clientBody: body };
-  }
+  const exp = item?.export;
+  if (!exp?.kind) return null;
+  if (exp.url) return exp;
   return null;
 }
 
@@ -500,7 +494,7 @@ function turnMetaHtml(item, meta) {
       ? `<a class="turn-meta-download" href="${escapeHtml(exp.url)}" download="${escapeHtml(exp.name || "export")}" title="Download ${escapeHtml(exp.name || "file")}">${escapeHtml(exportDownloadLabel(exp))}</a>`
       : `<button type="button" class="turn-meta-download" data-client-export="${escapeHtml(item.id ? String(item.id) : "")}" title="Download ${escapeHtml(exp.name || "file")}">${escapeHtml(exportDownloadLabel(exp))}</button>`
     : "";
-  return `<footer class="turn-meta"><span class="turn-meta-model">${escapeHtml(label)}</span><div class="turn-meta-actions"><button type="button" class="turn-meta-log" data-run-log="${runId}" data-message-id="${messageId}" title="Open execution log for this turn in the right panel">View log</button>${download}</div></footer>`;
+  return `<footer class="turn-meta"><span class="turn-meta-model">${escapeHtml(label)}</span><div class="turn-meta-actions">${download}<button type="button" class="turn-meta-log" data-run-log="${runId}" data-message-id="${messageId}" title="Open execution log for this turn in the right panel">View log</button></div></footer>`;
 }
 
 const USER_PREVIEW_CHARS = 520;

@@ -500,8 +500,16 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 }
 .turn-meta {
   position: relative;
-  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
-  margin-top: 12px; padding-top: 0; border: 0;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  margin-top: 12px;
+  padding-top: 0;
+  border: 0;
+  width: 100%;
+  min-width: 0;
 }
 .turn-meta-log-toast {
   position: absolute;
@@ -534,8 +542,11 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   to { opacity: 0; transform: translateY(-4px); }
 }
 .turn-meta-model {
-  flex: 1 1 12rem;
-  font-size: 12px; line-height: 1.35; color: var(--muted);
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--muted);
   padding: 0;
   border: 0;
   border-radius: 0;
@@ -543,13 +554,16 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 }
 .turn-meta-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
   margin-left: auto;
 }
 .turn-meta-log {
   flex: 0 0 auto;
+  order: 2;
   border: 0;
   border-radius: 8px;
   padding: 5px 12px;
@@ -570,6 +584,7 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 .turn-meta-download,
 button.turn-meta-download {
   flex: 0 0 auto;
+  order: 1;
   border: 0;
   border-radius: 8px;
   padding: 5px 12px;
