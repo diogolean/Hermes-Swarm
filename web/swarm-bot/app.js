@@ -142,11 +142,28 @@ function transcriptHasReply(messages, replyText) {
   return messages.some((item) => item.role === "assistant" && String(item.text || "").trim() === text);
 }
 
+function reconcileUserDisplay(messages, shown) {
+  const next = messages.slice();
+  if (!shown) return next;
+  for (let i = next.length - 1; i >= 0; i--) {
+    if (next[i].role !== "user") continue;
+    const saved = String(next[i].text || "").trim();
+    const display = shown.trim();
+    if (saved === display) return next;
+    const head = display.split("\n")[0].trim();
+    if (!saved || saved === head || display.startsWith(saved)) {
+      next[i] = { ...next[i], text: shown };
+    }
+    return next;
+  }
+  return next;
+}
+
 function ensureTranscriptTurn(messages, { shown, reply }) {
   const replyText = (reply || "").trim();
-  if (!replyText) return messages.slice();
-  if (transcriptHasReply(messages, replyText)) return messages.slice();
-  let next = messages.slice();
+  let next = reconcileUserDisplay(messages, shown);
+  if (!replyText) return next;
+  if (transcriptHasReply(next, replyText)) return next;
   const hasUser = next.some((item) => item.role === "user" && item.text === shown);
   if (!hasUser) next = next.concat([{ role: "user", text: shown }]);
   return next.concat([{ role: "assistant", text: reply }]);

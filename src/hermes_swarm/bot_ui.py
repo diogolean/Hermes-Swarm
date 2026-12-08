@@ -1851,6 +1851,7 @@ class BotHandler(BaseHTTPRequestHandler):
         from hermes_swarm.run_log import add_step, begin_run, finish_run
 
         profile, message, session_key, files, staged, progress = self._read_chat_body()
+        operator_message = message
         session_key = session_key or profile or "panel"
         home = getattr(self, "hermes_home", None)
         secrets = self._run_log_secrets()
@@ -1994,6 +1995,8 @@ class BotHandler(BaseHTTPRequestHandler):
                     )
 
                 self._chat_raise_if_cancelled(progress)
+                file_names = ", ".join(Path(item[0]).name for item in (prepared or []))
+                user_display = "\n".join(part for part in (operator_message.strip(), file_names) if part)
 
                 result = answer_agent(
                     self.directory,
@@ -2013,6 +2016,7 @@ class BotHandler(BaseHTTPRequestHandler):
                     run_id=progress or "",
                     catalog_models=catalog_rows,
                     progress_hook=chat_progress_hook if progress else None,
+                    user_display=user_display,
                 )
             except BotUIError as exc:
                 if progress and home is not None:
@@ -2700,6 +2704,7 @@ def answer_agent(
     run_id: str = "",
     catalog_models: list | None = None,
     progress_hook: Callable[[str, str], None] | None = None,
+    user_display: str = "",
 ) -> dict:
     """One turn for this agent. The same session Telegram already uses."""
     from hermes_swarm.agent_models import load_agent_models
@@ -2921,7 +2926,8 @@ def answer_agent(
     if home is not None:
         db = db_for_profile(home, api_profile)
         bind_thread(db, session_id, agent.id, directory.chat_id, agent.topic_id)
-        append_turn(db, session_id, message, reply)
+        stored_user = (user_display or message).strip()
+        append_turn(db, session_id, stored_user, reply)
     payload = {
         "model": model,
         "reply": reply,

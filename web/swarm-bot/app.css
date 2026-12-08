@@ -14,6 +14,8 @@
   --sidebar-line: #161616;
   --teal: #1ecad3;
   --teal-deep: #0e8f97;
+  --herdz-turquoise: #6ee4eb;
+  --herdz-turquoise-border: rgba(110, 228, 235, 0.68);
   --gold-a: #e0b44c;
   --gold-b: #b8873a;
   --herdz-gold: #e8b85c;
@@ -391,14 +393,17 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   font-size: 15px;
   line-height: 1.5;
 }
-.bubble.assistant { box-shadow: inset 4px 0 0 #5b9cf5; }
+.bubble.assistant {
+  border: 1px solid var(--herdz-turquoise-border);
+  box-shadow: none;
+}
 .vision-seal { margin: 10px 0 0; color: var(--muted); font-size: 0.75rem; letter-spacing: 0.01em; }
 .bubble.user {
   max-width: min(80%, 36rem);
   justify-self: end;
   margin-left: auto;
   padding: 12px 14px;
-  background: #121212;
+  background: var(--bubble-user-bg);
   border: 1px solid var(--shell-line);
   box-shadow: none;
   text-align: left;
@@ -534,9 +539,9 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 }
 .info-avatar {
   display: grid; place-items: center;
-  width: min(100%, 252px);
-  height: 252px;
-  min-height: 252px;
+  width: min(100%, 227px);
+  height: 227px;
+  min-height: 227px;
   margin: -18px auto 0;
   padding: 0;
   border: 0;
@@ -554,10 +559,10 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 .info-avatar svg,
 .info-avatar .mark-logo,
 .info-avatar .agent-icon {
-  width: min(238px, 100%);
-  height: min(238px, 100%);
-  max-width: min(238px, 100%);
-  max-height: min(238px, 100%);
+  width: min(214px, 100%);
+  height: min(214px, 100%);
+  max-width: min(214px, 100%);
+  max-height: min(214px, 100%);
   object-fit: contain;
 }
 #info-avatar-art .mark-logo img,
@@ -579,7 +584,7 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 #avatar-status.is-error { color: #ef9a9a; }
 #info-name {
   text-align: center; font-size: 18px; font-weight: 650;
-  margin: -2px 0 10px; line-height: 1.25; padding: 0 8px;
+  margin: -7px 0 10px; line-height: 1.25; padding: 0 8px;
 }
 .info-tabs { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin: -8px 0 6px; }
 .info-tabs button {
