@@ -495,8 +495,8 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
   border-radius: 999px; padding: 8px 12px;
 }
 .info-avatar {
-  display: grid; place-items: center; width: 136px; height: 136px; min-height: 136px;
-  margin: -8px auto 0; padding: 2px; border: 0; border-radius: 28px;
+  display: grid; place-items: center; width: 212px; height: 212px; min-height: 212px;
+  margin: -10px auto 0; padding: 0; border: 0; border-radius: 32px;
   background: transparent; transition: background 0.16s ease, transform 0.16s ease;
 }
 .info-avatar:hover, .info-avatar[aria-expanded="true"] { background: #151515; transform: scale(1.02); }
@@ -508,10 +508,10 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 .info-avatar svg,
 .info-avatar .mark-logo,
 .info-avatar .agent-icon {
-  width: 118px;
-  height: 118px;
-  max-width: 118px;
-  max-height: 118px;
+  width: 192px;
+  height: 192px;
+  max-width: 192px;
+  max-height: 192px;
   object-fit: contain;
 }
 #info-avatar-art .mark-logo img,
