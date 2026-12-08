@@ -222,7 +222,7 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 .prov-fal, .prov-other { background: #2a2a2a; color: #ddd; }
 .model-results li { margin: 0; }
 .model-results button {
-  width: 100%; text-align: left; border-radius: 8px; border-color: transparent;
+  width: 100%; min-width: 0; text-align: left; border-radius: 8px; border-color: transparent;
   padding: 7px 10px; font-size: 13px; line-height: 1.35;
   display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
 }
@@ -388,7 +388,7 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 .tier-pair-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
 .tier-pair-cell {
   display: flex; align-items: baseline; justify-content: space-between; gap: 6px;
-  text-align: left; border: 1px solid #2a2a2a; border-radius: 999px;
+  min-width: 0; text-align: left; border: 1px solid #2a2a2a; border-radius: 999px;
   padding: 2px 8px; background: #1a1a1a; color: #e6e6e6;
 }
 .tier-pair-cell:hover { border-color: #404040; background: #222; }
@@ -479,7 +479,17 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
   .app.is-rail .agent { justify-content: flex-start; }
   .app.is-rail #agent-filter-wrap:not([hidden]) { display: block !important; }
   .app.is-rail .sidebar-top { justify-content: flex-end; }
-  .chat-bar { flex-wrap: wrap; }
-  .model-switch { margin-left: 0; }
+  .chat-bar { flex-wrap: wrap; padding: 8px 10px; gap: 8px; }
+  .model-switch { margin-left: 0; max-width: none; flex: 1 1 140px; min-width: 0; }
+  .model-pill--active { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .bubble { max-width: 100%; }
+  .composer { padding: 0 10px max(10px, env(safe-area-inset-bottom)); }
+  .composer textarea, .model-query, .login input { font-size: 16px; }
+  .model-menu { padding: 8px; gap: 6px; border-radius: 14px; }
+  .model-menu-tools { flex-wrap: wrap; }
+  .model-menu-tools .model-query { flex: 1 1 9rem; min-width: 0; }
+  .tier-pair-name { font-size: 11px; }
+  .tier-pair-price { font-size: 9px; }
+  .model-results button { padding: 8px; font-size: 13px; }
+  .info-panel { padding: 12px 12px max(16px, env(safe-area-inset-bottom)); }
 }

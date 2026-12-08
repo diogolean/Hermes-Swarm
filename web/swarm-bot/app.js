@@ -457,16 +457,31 @@ function placeModelMenu() {
   const menu = $("model-menu");
   const pill = $("model-pill");
   if (!menu || !pill) return;
+  const view = window.visualViewport;
+  const widthPx = view ? view.width : window.innerWidth;
+  const heightPx = view ? view.height : window.innerHeight;
+  const originTop = view ? view.offsetTop : 0;
+  const originLeft = view ? view.offsetLeft : 0;
+  const narrow = widthPx <= 720;
+  const gutter = narrow ? 8 : 10;
   const rect = pill.getBoundingClientRect();
-  const width = Math.min(680, window.innerWidth - 16);
-  let left = rect.right - width;
-  left = Math.max(8, Math.min(left, window.innerWidth - width - 8));
-  const top = Math.round(rect.bottom + 6);
+  const width = Math.min(narrow ? widthPx - gutter * 2 : 680, widthPx - gutter * 2);
+  let left = narrow ? gutter : rect.right - width;
+  left = Math.max(gutter, Math.min(left, widthPx - width - gutter));
+  const below = heightPx - (rect.bottom - originTop) - gutter;
+  let top = rect.bottom + 6;
+  let maxHeight = below;
+  if (maxHeight < 200) {
+    top = originTop + gutter;
+    maxHeight = heightPx - gutter * 2;
+  } else {
+    maxHeight = Math.min(maxHeight, heightPx - gutter * 2);
+  }
   menu.style.position = "fixed";
-  menu.style.top = `${top}px`;
-  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+  menu.style.left = `${Math.round(originLeft + left)}px`;
   menu.style.width = `${Math.round(width)}px`;
-  menu.style.maxHeight = `${Math.max(320, window.innerHeight - top - 12)}px`;
+  menu.style.maxHeight = `${Math.round(Math.max(160, maxHeight))}px`;
 }
 
 function closeModelMenu() {
@@ -483,7 +498,8 @@ function openModelMenu() {
   placeModelMenu();
   drawTierPairs();
   drawModelResults($("model-query")?.value || "", { menu: true });
-  $("model-query")?.focus();
+  const narrow = window.matchMedia("(max-width: 720px)").matches;
+  if (!narrow) $("model-query")?.focus();
 }
 
 function pickModelFromTier(id, provider) {
@@ -1459,6 +1475,12 @@ document.addEventListener("click", (event) => {
   if (!inside) $("add-menu").hidden = true;
   const inModel = $("model-menu")?.contains(event.target) || event.target === $("model-pill");
   if (!inModel) closeModelMenu();
+});
+window.addEventListener("resize", () => {
+  if (!$("model-menu")?.hidden) placeModelMenu();
+});
+window.visualViewport?.addEventListener("resize", () => {
+  if (!$("model-menu")?.hidden) placeModelMenu();
 });
 $("sidebar-collapse").addEventListener("click", () => {
   const saved = readBox(sidebarKey);
