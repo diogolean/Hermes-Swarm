@@ -1087,9 +1087,13 @@ class BotHandler(BaseHTTPRequestHandler):
         if runner is not None:
             return runner(source, output, model)
         from hermes_swarm.cli import _file_secret
+        from hermes_swarm.skills import load_skill
         from hermes_swarm.ui_reverse import run_study
 
         chosen = study_config(options)
+        home = getattr(self, "hermes_home", None)
+        if home is None:
+            raise BotUIError("study output is not configured")
         return run_study(
             source,
             output,
@@ -1099,6 +1103,7 @@ class BotHandler(BaseHTTPRequestHandler):
             vision_model=chosen["vision_model"],
             review_model=chosen["review_model"],
             reasoning_effort=chosen["reasoning_effort"],
+            method_skill=load_skill(home, "ui-reverse", "res"),
         )
 
     def _models_view(self) -> dict:
@@ -1912,6 +1917,7 @@ def answer_agent(
     """One turn for this agent. The same session Telegram already uses."""
     from hermes_swarm.hermes_transcript import append_turn, bind_thread, db_for_profile, read_transcript, resolve_chat_target
     from hermes_swarm.model_catalog import complete_direct, load_owners, provider_for, read_provider_key
+    from hermes_swarm.skills import SkillNotFound, requested_skills_context
 
     model = directory.active_model(session_key or f"panel:{agent.id}")
     if os.environ.get("HERMES_SWARM_BOT_DEMO") == "1":
@@ -1925,8 +1931,15 @@ def answer_agent(
     if home is not None:
         prior = read_transcript(db_for_profile(home, api_profile), session_id)
     prompt = message
+    if home is not None:
+        try:
+            skill_context = requested_skills_context(home, agent.id, message)
+        except SkillNotFound as exc:
+            return {"model": model, "reply": str(exc), "session": session_id}
+        if skill_context:
+            prompt = skill_context + "\n\nOperator request:\n" + message
     if agent.id == "general":
-        prompt = orchestrator_roster(directory.agents) + "\n\n" + message
+        prompt = orchestrator_roster(directory.agents) + "\n\n" + prompt
     messages = [{"role": item["role"], "content": item["text"]} for item in prior[-40:]]
     messages.append({"role": "user", "content": prompt})
     runtime: dict[str, str] = {"provider": "", "model": "", "source": ""}
@@ -2022,6 +2035,7 @@ def consume_ui_reverse_uploads(directory: AgentDirectory, home: Path) -> int:
     """Run a study when topic 24 received a photo or zip the gateway already cached."""
     from hermes_swarm.cli import _file_secret
     from hermes_swarm.model_catalog import label_for
+    from hermes_swarm.skills import load_skill
     from hermes_swarm.ui_reverse import load_study_config, run_study, save_last_ledger
     from hermes_swarm.ui_reverse_inbox import load_upload_state, pending_bundle, save_upload_state, send_build, stage_media
 
@@ -2061,6 +2075,7 @@ def consume_ui_reverse_uploads(directory: AgentDirectory, home: Path) -> int:
             vision_model=options["vision_model"],
             review_model=options["review_model"],
             reasoning_effort=options["reasoning_effort"],
+            method_skill=load_skill(home, "ui-reverse", "res"),
         )
     except UiReverseError as exc:
         print(f"ui-reverse telegram {str(exc)[:120]}", file=sys.stderr)

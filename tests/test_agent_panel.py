@@ -74,4 +74,5 @@ def test_panel_view_includes_profile_skills(tmp_path: Path):
         tmp_path,
         Agent(id="automation", name="Automation", description="", instructions=""),
     )
-    assert shown["skills"] == [{"name": "webhook-contract", "enabled": True}]
+    assert [(item["name"], item["enabled"]) for item in shown["skills"]] == [("webhook-contract", True)]
+    assert shown["skills"][0]["path"].endswith("webhook-contract/SKILL.md")

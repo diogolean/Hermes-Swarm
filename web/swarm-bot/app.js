@@ -133,7 +133,7 @@ function drawTranscript() {
   const items = history();
   $("transcript").innerHTML = items.map((item) => `
     <article class="bubble ${item.role}">${bubbleHtml(item)}</article>
-  `).join("") || `<p class="empty-chat">Sem mensagens ainda.</p>`;
+  `).join("") || `<p class="empty-chat">No messages yet.</p>`;
   $("transcript").scrollTop = $("transcript").scrollHeight;
 }
 
@@ -801,15 +801,6 @@ $("cfg-tools").addEventListener("click", async (event) => {
     $("cfg-error").textContent = error.message;
   }
 });
-$("cfg-skill").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  try {
-    renderConfig(await api("/api/settings", { method: "POST", body: JSON.stringify({ agent: state.current, kind: "skill", name: $("cfg-skill-name").value.trim(), enabled: true }) }));
-    event.target.reset();
-  } catch (error) {
-    $("cfg-error").textContent = error.message;
-  }
-});
 $("cfg-mcp-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   try {
@@ -873,15 +864,6 @@ $("settings-mcp").addEventListener("submit", async (event) => {
   event.preventDefault();
   try {
     drawSettings(await api("/api/settings", { method: "POST", body: JSON.stringify({ agent: state.current, kind: "mcp-add", name: $("settings-mcp-name").value.trim(), url: $("settings-mcp-url").value.trim() }) }));
-    event.target.reset();
-  } catch (error) {
-    $("settings-error").textContent = error.message;
-  }
-});
-$("settings-skill").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  try {
-    drawSettings(await api("/api/settings", { method: "POST", body: JSON.stringify({ agent: state.current, kind: "skill", name: $("settings-skill-name").value.trim(), enabled: true }) }));
     event.target.reset();
   } catch (error) {
     $("settings-error").textContent = error.message;
@@ -1269,19 +1251,19 @@ function mcpHtml(data) {
 
 function skillsHtml(data) {
   const skills = (data.skills || []).filter((item) => matchesQuery(item.name)).map((item) => `
-    <label class="lib-row"><input type="checkbox" data-skill="${escapeHtml(item.name)}" ${item.enabled ? "checked" : ""}> <span>${escapeHtml(item.name)}</span></label>`).join("");
+    <label class="lib-row skill-row ${item.enabled ? "" : "is-disabled"}">
+      <input type="checkbox" data-skill="${escapeHtml(item.name)}" ${item.enabled ? "checked" : ""}>
+      <span class="skill-copy">
+        <span class="skill-heading"><strong>${escapeHtml(item.name)}</strong>${item.sha ? `<code>${escapeHtml(item.sha.slice(0, 7))}</code>` : ""}</span>
+        <small>${escapeHtml(item.description || item.status || "Installed")}</small>
+      </span>
+    </label>`).join("");
   const enabled = new Set((data.toolsets && data.toolsets.enabled) || []);
   const disabled = (data.toolsets && data.toolsets.disabled) || [];
   const names = [...enabled, ...disabled].filter((name) => matchesQuery(name));
   const tools = names.map((name) => `
     <label class="lib-row"><input type="checkbox" data-tool="${escapeHtml(name)}" ${enabled.has(name) ? "checked" : ""}> <span>${escapeHtml(name)}</span></label>`).join("");
   return `<section class="info-card"><h3>Skills</h3>${skills || `<p class="hint">No skills installed.</p>`}</section>
-    <form id="skill-form" class="info-card info-form">
-      <h3>Install skill</h3>
-      <label>Name<input name="name" required></label>
-      <button type="submit">Install</button>
-      <span class="info-save-status" role="status"></span>
-    </form>
     <section class="info-card"><h3>Tool access</h3>${tools || `<p class="hint">No toolsets available.</p>`}</section>`;
 }
 

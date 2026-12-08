@@ -20,13 +20,13 @@ def test_settings_read_and_edit_the_profile_files(tmp_path: Path):
     (skill / "SKILL.md").write_text("# notes\n", encoding="utf-8")
 
     listed = view(tmp_path, "general")
-    assert listed["skills"] == [{"name": "notes", "enabled": True}]
+    assert [(item["name"], item["enabled"]) for item in listed["skills"]] == [("notes", True)]
     assert "cronjob" in listed["toolsets"]["disabled"]
 
     set_skill(tmp_path, "general", "notes", False)
     assert (skill / "SKILL.md.disabled").is_file()
-    set_skill(tmp_path, "general", "extra", True)
-    assert (profile / "skills" / "extra" / "SKILL.md").is_file()
+    with pytest.raises(NativeSettingsError, match="skill extra not found"):
+        set_skill(tmp_path, "general", "extra", True)
 
     saved = set_toolset(tmp_path, "general", "cronjob", True)
     text = (profile / "config.yaml").read_text(encoding="utf-8")

@@ -34,6 +34,7 @@ from hermes_swarm.secrets import (
     vault_names,
 )
 from hermes_swarm.redact import redact
+from hermes_swarm.skills import SkillsError, default_manifest, doctor_rows, load_skill, run_skillui, sync_skills
 from hermes_swarm.ui_reverse import UiReverseError, estimate_study, list_images, run_study
 
 
@@ -88,6 +89,25 @@ def main(argv: list[str] | None = None) -> int:
     availability = secrets_sub.add_parser("availability", help="report whether a named secret is present")
     availability.add_argument("name")
 
+    skills = sub.add_parser("skills", help="install and inspect pinned skills")
+    skills_sub = skills.add_subparsers(dest="skills_command", required=True)
+    skills_sync = skills_sub.add_parser("sync", help="install exact manifest commits and link enabled profiles")
+    skills_sync.add_argument("--home", default=os.environ.get("HERMES_SWARM_HOME", "/srv/hermes"))
+    skills_sync.add_argument("--manifest", default="")
+    skills_sync.add_argument("--root", default=os.environ.get("HERMES_SWARM_ROOT", str(Path.cwd())))
+    skills_doctor = skills_sub.add_parser("doctor", help="show real SKILL.md paths and git commits")
+    skills_doctor.add_argument("--home", default=os.environ.get("HERMES_SWARM_HOME", "/srv/hermes"))
+    skills_doctor.add_argument("--manifest", default="")
+    skills_doctor.add_argument("--root", default=os.environ.get("HERMES_SWARM_ROOT", str(Path.cwd())))
+    skills_doctor.add_argument("--profile", default="")
+    skills_run = skills_sub.add_parser("run", help="run a constrained installed skill tool")
+    skills_run.add_argument("name", choices=["skillui"])
+    skills_run.add_argument("--input", required=True)
+    skills_run.add_argument("--output-name", default="")
+    skills_run.add_argument("--home", default=os.environ.get("HERMES_SWARM_HOME", "/srv/hermes"))
+    skills_run.add_argument("--root", default=os.environ.get("HERMES_SWARM_ROOT", str(Path.cwd())))
+    skills_run.add_argument("--manifest", default="")
+
     ui = sub.add_parser("ui-reverse", help="describe screenshots and write BUILD.md")
     ui_sub = ui.add_subparsers(dest="ui_command", required=True)
     estimate = ui_sub.add_parser("estimate", help="price a zip or folder without calling a model")
@@ -131,9 +151,11 @@ def main(argv: list[str] | None = None) -> int:
             return _profile_health(Path(args.home), Path(args.secret_file))
         if args.command == "providers":
             return _providers()
+        if args.command == "skills":
+            return _skills(args)
         if args.command == "ui-reverse":
             return _ui_reverse(args)
-    except (ConfigError, ProfileError, ProfileProviderError, ProviderCatalogError, PlanError, SecretError, InferenceError, SessionError, UiReverseError, OSError, json.JSONDecodeError) as exc:
+    except (ConfigError, ProfileError, ProfileProviderError, ProviderCatalogError, PlanError, SecretError, SkillsError, InferenceError, SessionError, UiReverseError, OSError, json.JSONDecodeError) as exc:
         print("error: " + redact(str(exc), extra=configured_secret_values()), file=sys.stderr)
         return 2
     print(f"error: unknown command {args.command}", file=sys.stderr)
@@ -179,6 +201,7 @@ def _ui_reverse(args: argparse.Namespace) -> int:
         deepseek_key=_file_secret("DEEPSEEK_API_KEY"),
         logged_in_from=args.logged_in_from,
         reason_model=chosen,
+        method_skill=load_skill(Path(os.environ.get("HERMES_SWARM_HOME", "/srv/hermes")), "ui-reverse", "res"),
     )
     print(json.dumps({
         "build": result["build"],
@@ -188,6 +211,32 @@ def _ui_reverse(args: argparse.Namespace) -> int:
         "vision_model": result["vision_model"],
     }, indent=2))
     return 0
+
+
+def _skills(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    manifest = Path(args.manifest).resolve() if args.manifest else default_manifest(root)
+    home = Path(args.home).resolve()
+    if args.skills_command == "sync":
+        rows = sync_skills(home, manifest, root)
+        for row in rows:
+            print(f"{row['name']}: {row['commit']} {row['path']}")
+        return 0
+    if args.skills_command == "run":
+        generated = run_skillui(home, Path(args.input), args.output_name)
+        print(generated)
+        return 0
+    rows = doctor_rows(home, manifest, args.profile)
+    for row in rows:
+        detail = (
+            f"name={row['name']} profile={row['profile']} status={row['status']} "
+            f"path={row['path'] or '-'} first_line={json.dumps(row['first_line'], ensure_ascii=False)} "
+            f"git_rev_parse_HEAD={row['sha'] or '-'}"
+        )
+        if row["error"]:
+            detail += f" error={row['error']}"
+        print(detail)
+    return 2 if any(row["status"] == "error" for row in rows) else 0
 
 
 def _add_task_args(parser: argparse.ArgumentParser) -> None:

@@ -295,6 +295,7 @@ def run_study(
     vision_model: str = VISION_MODEL,
     review_model: str = REVIEW_MODEL,
     reasoning_effort: str = "high",
+    method_skill: str = "",
 ) -> dict[str, object]:
     """Describe each screenshot, review the flow, then write BUILD.md."""
     jobs = list_images(path)
@@ -354,7 +355,7 @@ def run_study(
     elif not review_usage:
         review_in = ASSUMED_REVIEW_INPUT_TOKENS
         review_out = ASSUMED_REVIEW_OUTPUT_TOKENS
-    prompt = _build_prompt(kept, skipped, notes, logged_in_from, review_text or review_error)
+    prompt = _build_prompt(kept, skipped, notes, logged_in_from, review_text or review_error, method_skill)
     chosen = options["reason_model"]
     effort = options["reasoning_effort"]
     if reasoner is None:
@@ -692,7 +693,14 @@ def _vision_prompt(arquivo: str, ordem: int) -> str:
     )
 
 
-def _build_prompt(screens: list[dict[str, Any]], skipped: list[str], notes: str, logged_in_from: str, review: str = "") -> str:
+def _build_prompt(
+    screens: list[dict[str, Any]],
+    skipped: list[str],
+    notes: str,
+    logged_in_from: str,
+    review: str = "",
+    method_skill: str = "",
+) -> str:
     boundary = logged_in_from or "PENDENCIA: o operador ainda não disse em qual arquivo começa a parte logada"
     return "\n".join(
         [
@@ -708,6 +716,8 @@ def _build_prompt(screens: list[dict[str, Any]], skipped: list[str], notes: str,
             notes or "(nenhuma nota junto das capturas)",
             "Revisão do fluxo (segundo modelo Gemini, sobre o JSON, sem ver as fotos de novo):",
             review or "(sem revisão)",
+            "SKILL.md do método res, carregado do disco e fixado por commit:",
+            method_skill or "(skill res não carregada)",
             "JSON das telas, na ordem do nome do arquivo:",
             json.dumps(screens, ensure_ascii=False),
         ]

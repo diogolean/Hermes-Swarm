@@ -12,6 +12,8 @@ from pathlib import Path
 
 import yaml
 
+from hermes_swarm.skills import discover_skills, enable_cached_skill
+
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,48}$")
 
 
@@ -38,7 +40,7 @@ def view(home: Path, agent_id: str) -> dict:
     memory = config.get("memory") if isinstance(config.get("memory"), dict) else {}
     return {
         "agent": agent_id,
-        "skills": _skills(root),
+        "skills": discover_skills(home, agent_id),
         "mcp": _mcp(root),
         "toolsets": {"enabled": enabled, "disabled": disabled},
         "memory_enabled": bool(memory.get("memory_enabled")),
@@ -48,14 +50,20 @@ def view(home: Path, agent_id: str) -> dict:
 
 def set_skill(home: Path, agent_id: str, name: str, enabled: bool) -> dict:
     folder = _skill_dir(home, agent_id, name)
+    parked_folder = folder.with_name(f".{name}.disabled")
     live = folder / "SKILL.md"
     parked = folder / "SKILL.md.disabled"
     if enabled:
-        if parked.is_file() and not live.is_file():
+        if parked_folder.is_dir() and not folder.exists():
+            parked_folder.rename(folder)
+        elif parked.is_file() and not live.is_file():
             parked.rename(live)
-        elif not live.is_file():
-            folder.mkdir(parents=True, exist_ok=True)
-            live.write_text(f"# {name}\n\nSkill instalada no perfil.\n", encoding="utf-8")
+        elif not live.is_file() and not enable_cached_skill(home, agent_id, name):
+            raise NativeSettingsError(f"skill {name} not found")
+    elif folder.is_symlink():
+        if parked_folder.exists():
+            parked_folder.unlink()
+        folder.rename(parked_folder)
     elif live.is_file():
         live.rename(parked)
     return view(home, agent_id)
@@ -142,21 +150,6 @@ def _enabled_toolsets(config: dict) -> list[str]:
     return [str(item) for item in cli]
 
 
-def _skills(root: Path) -> list[dict]:
-    folder = root / "skills"
-    if not folder.is_dir():
-        return []
-    found: list[dict] = []
-    for child in sorted(folder.iterdir()):
-        if not child.is_dir():
-            continue
-        if (child / "SKILL.md").is_file():
-            found.append({"name": child.name, "enabled": True})
-        elif (child / "SKILL.md.disabled").is_file():
-            found.append({"name": child.name, "enabled": False})
-    return found
-
-
 def _mcp(root: Path) -> list[dict]:
     path = root / "mcp.json"
     if not path.is_file():
@@ -208,7 +201,7 @@ def _skill_dir(home: Path, agent_id: str, name: str) -> Path:
     if not _NAME.match(name or ""):
         raise NativeSettingsError("skill name is invalid")
     root = profile_root(home, agent_id)
-    folder = (root / "skills" / name).resolve()
-    if root.resolve() not in folder.parents:
+    folder = root / "skills" / name
+    if folder.parent != root / "skills":
         raise NativeSettingsError("skill name is invalid")
     return folder

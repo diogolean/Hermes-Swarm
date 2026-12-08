@@ -7,7 +7,12 @@ license: MIT
 ---
 # UI reverse
 
-The core method is `reverse-engineering-saas` (`alextnetto/res` @ `1d05d9c`). This study is observation only: the evidence is the screenshot, not a browser session. Do not use the Anvil copy of that skill.
+The core method is the installed `res` skill (`alextnetto/res` @
+`1d05d9c4a9f96d3cd94e9fa49609f98d7e4b4563`). Before analysis, load its real
+`SKILL.md` from this profile's skill registry. The study must stop with
+`skill res não encontrada` if that file is absent; citing this paragraph is not
+a substitute for loading it. This study is observation only: the evidence is
+the screenshot, not a browser session. Do not use the Anvil copy of that skill.
 
 1. Ask where the logged-in screenshots start if the operator has not said.
 2. Run `hermes-swarm ui-reverse estimate` and show the cost before a large zip.

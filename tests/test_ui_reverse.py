@@ -112,10 +112,12 @@ def test_run_writes_json_and_hides_a_card(tmp_path: Path):
         logged_in_from="teste-02-survey.png",
         opener=opener,
         reasoner=reasoner,
+        method_skill="# Reverse Engineering SaaS\n\nObserve before proposing.",
     )
     assert result["skipped"] == ["teste-02-survey.png"]
     assert calls["n"] == 3
     assert card not in seen["prompt"]
+    assert "Observe before proposing." in seen["prompt"]
     build = Path(result["build"]).read_text(encoding="utf-8")
     assert card not in build
     assert "teste-01-cadastro.png" in build

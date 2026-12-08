@@ -12,6 +12,7 @@ Environment=HERMES_SWARM_BOT_PORT=9120
 Environment=HERMES_SWARM_BOT_LIVE=1
 Environment=HERMES_SWARM_HOME=/srv/hermes
 Environment=HERMES_SWARM_BOT_OWNER=10000:10000
+ExecStartPre=/usr/bin/bash scripts/skills-sync.sh
 ExecStart=/usr/bin/python3 -m hermes_swarm.bot_ui
 Restart=on-failure
 RestartSec=3

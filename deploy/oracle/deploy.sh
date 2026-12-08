@@ -15,6 +15,7 @@ if [[ -n "${GITHUB_ACTIONS:-}" || -n "${CI:-}" ]]; then
 fi
 
 bash deploy/oracle/preflight.sh
+bash scripts/skills-sync.sh
 env_file="${HERMES_SWARM_ENV_FILE:-secrets/hermes.env}"
 docker compose --env-file "${env_file}" up -d --remove-orphans
 docker compose ps
