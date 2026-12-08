@@ -121,12 +121,13 @@ button { cursor: pointer; }
   text-align: center;
 }
 .login-form h1 {
-  margin: -5px 0 6px;
+  margin: -7px 0 6px;
   font-size: 0.78rem;
   font-weight: 600;
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: #6f6f6f;
+  word-spacing: 0.24em;
 }
 .login-form label {
   width: 100%;
@@ -135,7 +136,7 @@ button { cursor: pointer; }
   color: #7a7a7a;
 }
 .login-form .login-field-user {
-  margin-top: -2px;
+  margin-top: 6px;
   margin-bottom: 12px;
 }
 .login-form .login-field-pass {
