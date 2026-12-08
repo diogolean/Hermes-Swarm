@@ -238,7 +238,8 @@ def test_chat_request_keeps_the_key_out_of_the_body():
     body = json.loads(priced.data.decode())
     assert body["model"] == PRO_MODEL
     assert phrase not in priced.data.decode()
-    assert public_error(f"failed {phrase}", phrase) == "gateway request failed"
+    assert "[redacted]" in public_error(f"failed {phrase}", phrase)
+    assert phrase not in public_error(f"failed {phrase}", phrase)
 
 
 def test_ui_login_model_toggle_and_loopback(tmp_path: Path):

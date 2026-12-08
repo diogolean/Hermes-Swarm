@@ -16,6 +16,7 @@ from pathlib import Path
 from hermes_swarm.bot_agents import Agent
 from hermes_swarm.hermes_transcript import read_transcript, resolve_chat_target, db_for_profile
 from hermes_swarm.native_settings import NativeSettingsError, profile_root, view
+from hermes_swarm.run_log import list_runs
 
 _CRON = re.compile(r"^(\S+\s+){4}\S+$")
 _MEDIA = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm", ".mov", ".mp3", ".wav", ".m4a"}
@@ -60,6 +61,7 @@ def panel_view(home: Path, agent: Agent) -> dict:
         "mcp": [_public_mcp(item) for item in settings.get("mcp") or []],
         "toolsets": settings.get("toolsets") or {"enabled": [], "disabled": []},
         "activity": [{"role": item["role"], "text": item["text"][:280]} for item in messages[-12:]],
+        "run_logs": list_runs(home, agent.id, limit=8),
         "library": library_files(home, agent.id, session_id),
         "jobs": [_public_job(job) for job in _jobs(home, agent.id)],
     }

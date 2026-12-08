@@ -322,9 +322,48 @@ def _topic_names(path: Path) -> dict[str, str]:
     return {str(key): str(value) for key, value in source.items() if str(value).isdigit()}
 
 
-def public_error(text: str, secret: str) -> str:
-    if secret and secret in text:
-        return "gateway request failed"
+def public_error(text: str, secret: str = "") -> str:
+    from hermes_swarm.run_log import redact
+
+    secrets = [secret] if secret else []
+    return redact(text, secrets)[:500]
+
+
+def _http_error_detail(exc: urllib.error.HTTPError, api_key: str) -> str:
+    try:
+        raw = exc.read().decode("utf-8", "replace")
+    except Exception:
+        raw = ""
+    if api_key and api_key in raw:
+        raw = raw.replace(api_key, "")
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return raw[:200].strip()
+    if isinstance(payload, dict):
+        error = payload.get("error")
+        if isinstance(error, dict):
+            return str(error.get("message") or error.get("detail") or "")[:200]
+        if isinstance(error, str):
+            return error[:200]
+        message = payload.get("message")
+        if isinstance(message, str):
+            return message[:200]
+    return raw[:200].strip()
+
+
+def format_gateway_failure(failure: str, detail: str = "") -> str:
+    text = (failure or "error").strip()
+    if text.startswith("http "):
+        code = text.split(" ", 1)[1].strip()
+        body = (detail or "").strip()
+        if body:
+            return f"Model returned {code}: {body}"
+        return f"Model returned {code}"
+    if text.isdigit():
+        return f"Model returned {text}: {detail}" if detail else f"Model returned {text}"
+    if detail:
+        return f"{text}: {detail}"
     return text[:240]
 
 
@@ -655,7 +694,53 @@ class BotHandler(BaseHTTPRequestHandler):
 
         if length <= 0 or length > self._upload_limit():
             limit_mb = MAX_UPLOAD_FILE_BYTES // (1024 * 1024)
-            raise BotUIError(f"upload is empty or too large (max {limit_mb} MB)")
+            raise BotUIError(f"Upload too large (limit {limit_mb} MB)")
+
+    def _run_log_secrets(self) -> list[str]:
+        secrets = [str(getattr(self, "api_key", "") or "")]
+        getter = getattr(self, "secret_values", None)
+        if getter is not None:
+            for name in ("GEMINI_API_KEY", "DEEPSEEK_API_KEY", "OPENAI_API_KEY", "TELEGRAM_BOT_TOKEN"):
+                try:
+                    value = getter(name)
+                except Exception:
+                    value = ""
+                if value:
+                    secrets.append(str(value))
+        return [item for item in secrets if item]
+
+    def _error_payload(self, message: str, *, status: int | None = None) -> dict:
+        payload: dict = {"error": public_error(message, self.api_key)}
+        run_id = ""
+        active = getattr(self, "_active_run", None)
+        if isinstance(active, tuple) and len(active) == 2:
+            run_id = str(active[1] or "")
+        if not run_id:
+            run_id = str(getattr(self, "_last_chat_run_id", "") or "")
+        if run_id:
+            payload["run_id"] = run_id
+        if status:
+            payload["status"] = status
+        return payload
+
+    def _run_log_view(self) -> None:
+        from hermes_swarm.run_log import list_runs, load_run
+
+        query = parse_qs(urlparse(self.path).query)
+        agent_id = (query.get("agent") or [""])[0]
+        if agent_id not in self.directory.agents:
+            raise BotUIError("agent not found")
+        home = getattr(self, "hermes_home", None)
+        if home is None:
+            self._json(200, {"runs": []})
+            return
+        run_id = (query.get("run") or [""])[0]
+        if run_id:
+            row = load_run(home, agent_id, run_id)
+            self._json(200, {"run": row})
+            return
+        limit = int((query.get("limit") or ["10"])[0] or "10")
+        self._json(200, {"runs": list_runs(home, agent_id, limit=min(max(limit, 1), 24))})
 
     def _send(
         self,
@@ -738,6 +823,9 @@ class BotHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/agent-panel":
             self._guard(self._agent_panel)
+            return
+        if path == "/api/run-log":
+            self._guard(self._run_log_view)
             return
         if path == "/api/transcript":
             self._guard(self._transcript)
@@ -865,7 +953,7 @@ class BotHandler(BaseHTTPRequestHandler):
                 return
             self._json(404, {"error": "not found"})
         except (AgentError, BotUIError, AttachmentError, ConnectionError, RuntimeError, UiReverseError, CatalogError, json.JSONDecodeError) as exc:
-            self._json(400, {"error": public_error(str(exc), self.api_key)})
+            self._json(400, self._error_payload(str(exc)))
 
     def do_PATCH(self) -> None:
         try:
@@ -877,7 +965,7 @@ class BotHandler(BaseHTTPRequestHandler):
             agent = self.directory.update(parts[2], self._read_json())
             self._json(200, {"agent": agent.public()})
         except (AgentError, BotUIError, RuntimeError, json.JSONDecodeError) as exc:
-            self._json(400, {"error": public_error(str(exc), self.api_key)})
+            self._json(400, self._error_payload(str(exc)))
 
     def _study_home(self) -> Path:
         home = getattr(self, "hermes_home", None) or self.directory.hermes_home
@@ -1204,21 +1292,70 @@ class BotHandler(BaseHTTPRequestHandler):
         )
 
     def _stage_upload(self) -> None:
+        import time as time_mod
+
         from hermes_swarm.attachments import AttachmentError, parse_chat_upload, stage_files
         from hermes_swarm.bot_host import profile_owner
+        from hermes_swarm.run_log import add_step, begin_run
 
+        query = parse_qs(urlparse(self.path).query)
+        run_id = (query.get("run") or [""])[0]
+        agent_id = (query.get("agent") or [""])[0] or "general"
         content_type = self.headers.get("Content-Type") or ""
         length = int(self.headers.get("Content-Length") or "0")
         self._upload_too_large(length)
+        started = time_mod.time()
         _fields, files = parse_chat_upload(content_type, self.rfile.read(length))
         if not files:
-            raise BotUIError("os anexos não foram gravados")
+            raise BotUIError("Attachments were not saved")
         home = self._study_home()
         session = str(_fields.get("session") or "panel")
+        secrets = self._run_log_secrets()
+        if agent_id in self.directory.agents and run_id:
+            begin_run(home, agent_id, run_id, message="upload", secrets=secrets)
+            self._active_run = (agent_id, run_id)
         try:
             saved = stage_files(home, session, files, profile_owner(home))
         except AttachmentError as exc:
+            if run_id and agent_id in self.directory.agents:
+                add_step(
+                    home,
+                    agent_id,
+                    run_id,
+                    "upload",
+                    "error",
+                    error=str(exc),
+                    ms=(time_mod.time() - started) * 1000,
+                    secrets=secrets,
+                )
             raise BotUIError(str(exc)) from None
+        names = ", ".join(Path(name).name for name, _payload in files[:4])
+        extra = len(files) - min(4, len(files))
+        detail = f"{len(files)} file(s), {round(length / (1024 * 1024), 1)} MB — {names}"
+        if extra > 0:
+            detail += f" (+{extra} more)"
+        if run_id and agent_id in self.directory.agents:
+            zips = sum(1 for name, _payload in files if Path(name).suffix.lower() == ".zip")
+            add_step(
+                home,
+                agent_id,
+                run_id,
+                "upload",
+                "ok",
+                detail=detail,
+                ms=(time_mod.time() - started) * 1000,
+                secrets=secrets,
+            )
+            if zips:
+                add_step(
+                    home,
+                    agent_id,
+                    run_id,
+                    "unzip",
+                    "ok",
+                    detail=f"{saved.get('files', []) and len(saved.get('files', []))} stored paths",
+                    secrets=secrets,
+                )
         self._json(200, saved)
 
     def _chat_progress(self) -> None:
@@ -1272,18 +1409,56 @@ class BotHandler(BaseHTTPRequestHandler):
         home = getattr(self, "hermes_home", None)
 
         def describe(name: str, data: bytes, vision_model: str = IMAGE_MODEL) -> str:
-            custom = getattr(self, "describe_image", None)
-            if custom is not None:
-                return custom(name, data)
-            from hermes_swarm.cli import _file_secret
+            import time as time_mod
 
-            return describe_image(
-                name,
-                data,
-                _file_secret("GEMINI_API_KEY"),
-                getattr(self, "urlopen", urllib.request.urlopen),
-                vision_model,
-            )
+            from hermes_swarm.run_log import add_step
+
+            custom = getattr(self, "describe_image", None)
+            started = time_mod.time()
+            ctx = getattr(self, "_run_log_ctx", None)
+            try:
+                if custom is not None:
+                    text = custom(name, data)
+                else:
+                    from hermes_swarm.cli import _file_secret
+
+                    text = describe_image(
+                        name,
+                        data,
+                        _file_secret("GEMINI_API_KEY"),
+                        getattr(self, "urlopen", urllib.request.urlopen),
+                        vision_model,
+                    )
+            except Exception as exc:
+                if ctx:
+                    home, agent_id, run_id, secrets = ctx
+                    add_step(
+                        home,
+                        agent_id,
+                        run_id,
+                        "vision",
+                        "error",
+                        model=vision_model,
+                        detail=Path(name).name,
+                        error=str(exc),
+                        ms=(time_mod.time() - started) * 1000,
+                        secrets=secrets,
+                    )
+                raise
+            if ctx:
+                home, agent_id, run_id, secrets = ctx
+                add_step(
+                    home,
+                    agent_id,
+                    run_id,
+                    "vision",
+                    "ok",
+                    model=vision_model,
+                    detail=Path(name).name,
+                    ms=(time_mod.time() - started) * 1000,
+                    secrets=secrets,
+                )
+            return text
 
         return prepare_context(
             message,
@@ -1298,87 +1473,201 @@ class BotHandler(BaseHTTPRequestHandler):
         )
 
     def _chat(self) -> None:
+        import time as time_mod
+
         from hermes_swarm.attachments import AttachmentError, citation, load_staged
+        from hermes_swarm.run_log import add_step, begin_run, finish_run
 
         profile, message, session_key, files, staged, progress = self._read_chat_body()
         session_key = session_key or profile or "panel"
         home = getattr(self, "hermes_home", None)
+        secrets = self._run_log_secrets()
+        self._active_run = (profile, progress) if progress else None
+        self._last_chat_run_id = progress or ""
         prepared = None
-        if staged:
-            if home is None:
-                raise BotUIError("os anexos não foram gravados")
-            try:
-                prepared = load_staged(home, staged)
-            except AttachmentError as exc:
-                raise BotUIError(str(exc)) from None
-        if profile not in self.directory.agents or (not message and not files and not prepared):
-            raise BotUIError("agent and message are required")
-        if not files and not prepared:
-            record = self._study_record_reply(profile, message)
-            if record is not None:
-                self._json(200, record)
-                return
-        model = self.directory.active_model(session_key)
-        if os.environ.get("HERMES_SWARM_BOT_DEMO") == "1" and not files and not prepared:
-            self._json(200, {"model": model, "reply": f"pong\n\n```python\nprint({profile!r})\n```"})
-            return
-        provider = self._chat_provider(model)
-        images: list = []
-        vision = {"seal": "", "error": "", "read": 0, "images": 0, "models": []}
-        if files or prepared:
-            def report(event: dict) -> None:
-                fields = dict(event)
-                phase = str(fields.pop("phase", None) or "reading")
-                self._write_progress(progress, phase, **fields)
-
-            message, images, vision = self._with_files(
-                message, files, provider, model, session_key, prepared=prepared, on_progress=report,
-            )
-        self._write_progress(progress, "thinking", model=model, images=vision.get("images") or 0, files=len(prepared or files))
-        stop = threading.Event()
-        threading.Thread(target=self._phase_timer, args=(progress, model, stop, vision.get("images") or 0, len(prepared or files)), daemon=True).start()
-        prefix = ""
-        if vision.get("error"):
-            prefix = "Visão Gemini: " + str(vision["error"])
+        model = ""
+        ok = False
+        last_error = ""
         try:
-            result = answer_agent(
-                self.directory,
-                home,
-                self.directory.agents[profile],
-                message,
-                api_base=self.api_base,
-                api_key=self.api_key,
-                opener=getattr(self, "urlopen", urllib.request.urlopen),
-                images=images,
-                session_key=session_key,
-                reply_prefix=prefix,
-                reply_footer=str(vision.get("seal") or ""),
-            )
-        except BotUIError as exc:
-            if str(exc) == "gateway api is not configured":
-                self._json(503, {"error": "gateway api is not configured", "model": model})
+            if progress and home is not None and profile in self.directory.agents:
+                begin_run(home, profile, progress, model="", message=message, secrets=secrets)
+            if staged:
+                if home is None:
+                    raise BotUIError("Attachments were not saved")
+                started = time_mod.time()
+                try:
+                    prepared = load_staged(home, staged)
+                except AttachmentError as exc:
+                    if progress and home is not None:
+                        add_step(home, profile, progress, "staging", "error", error=str(exc), secrets=secrets)
+                    raise BotUIError(str(exc)) from None
+                if progress and home is not None:
+                    names = ", ".join(Path(item[0]).name for item in prepared[:4])
+                    add_step(
+                        home,
+                        profile,
+                        progress,
+                        "staging",
+                        "ok",
+                        detail=f"{len(prepared)} file(s): {names}",
+                        ms=(time_mod.time() - started) * 1000,
+                        secrets=secrets,
+                    )
+            if profile not in self.directory.agents or (not message and not files and not prepared):
+                raise BotUIError("agent and message are required")
+            if not files and not prepared:
+                record = self._study_record_reply(profile, message)
+                if record is not None:
+                    ok = True
+                    if progress and home is not None:
+                        add_step(home, profile, progress, "reply", "ok", detail="study ledger", secrets=secrets)
+                    record["run_id"] = progress
+                    self._json(200, record)
+                    return
+            model = self.directory.active_model(session_key)
+            if progress and home is not None:
+                begin_run(home, profile, progress, model=model, message=message, secrets=secrets)
+            if os.environ.get("HERMES_SWARM_BOT_DEMO") == "1" and not files and not prepared:
+                ok = True
+                self._json(200, {"model": model, "reply": f"pong\n\n```python\nprint({profile!r})\n```", "run_id": progress})
                 return
-            if str(exc).startswith("gateway request failed"):
-                self._json(502, {"error": str(exc), "model": model})
-                return
+            provider = self._chat_provider(model)
+            images: list = []
+            vision = {"seal": "", "error": "", "read": 0, "images": 0, "models": []}
+            self._run_log_ctx = (home, profile, progress, secrets) if progress and home is not None else None
+            if files or prepared:
+
+                def report(event: dict) -> None:
+                    fields = dict(event)
+                    phase = str(fields.pop("phase", None) or "reading")
+                    self._write_progress(progress, phase, **fields)
+                    if progress and home is not None:
+                        read = int(fields.get("read") or 0)
+                        total = int(fields.get("images") or fields.get("files") or 0)
+                        detail = f"reading {read}/{total}" if total else phase
+                        add_step(
+                            home,
+                            profile,
+                            progress,
+                            "vision",
+                            "ok",
+                            detail=detail,
+                            model=str(fields.get("model") or ""),
+                            secrets=secrets,
+                        )
+
+                message, images, vision = self._with_files(
+                    message,
+                    files,
+                    provider,
+                    model,
+                    session_key,
+                    prepared=prepared,
+                    on_progress=report,
+                )
+                if vision.get("error") and progress and home is not None:
+                    add_step(home, profile, progress, "vision", "error", error=str(vision.get("error")), secrets=secrets)
+            self._write_progress(progress, "thinking", model=model, images=vision.get("images") or 0, files=len(prepared or files))
+            stop = threading.Event()
+            threading.Thread(
+                target=self._phase_timer,
+                args=(progress, model, stop, vision.get("images") or 0, len(prepared or files)),
+                daemon=True,
+            ).start()
+            prefix = ""
+            if vision.get("error"):
+                prefix = "Gemini vision: " + str(vision["error"])
+            model_started = time_mod.time()
+            if progress and home is not None:
+                skill_hits = [token for token in (message or "").split() if token.startswith("/")][:4]
+                add_step(
+                    home,
+                    profile,
+                    progress,
+                    "model",
+                    "running",
+                    model=model,
+                    detail="skills " + ", ".join(skill_hits) if skill_hits else "",
+                    secrets=secrets,
+                )
+            try:
+                result = answer_agent(
+                    self.directory,
+                    home,
+                    self.directory.agents[profile],
+                    message,
+                    api_base=self.api_base,
+                    api_key=self.api_key,
+                    opener=getattr(self, "urlopen", urllib.request.urlopen),
+                    images=images,
+                    session_key=session_key,
+                    reply_prefix=prefix,
+                    reply_footer=str(vision.get("seal") or ""),
+                )
+            except BotUIError as exc:
+                if progress and home is not None:
+                    add_step(
+                        home,
+                        profile,
+                        progress,
+                        "model",
+                        "error",
+                        model=model,
+                        error=str(exc),
+                        ms=(time_mod.time() - model_started) * 1000,
+                        secrets=secrets,
+                    )
+                if str(exc) == "gateway api is not configured":
+                    payload = self._error_payload(str(exc))
+                    payload["model"] = model
+                    self._json(503, payload)
+                    return
+                raise
+            finally:
+                stop.set()
+            if progress and home is not None:
+                add_step(
+                    home,
+                    profile,
+                    progress,
+                    "model",
+                    "ok",
+                    model=model,
+                    ms=(time_mod.time() - model_started) * 1000,
+                    secrets=secrets,
+                )
+            if prepared:
+                line = citation(prepared)
+                if line and line not in (result.get("reply") or ""):
+                    result["reply"] = ((result.get("reply") or "").rstrip() + "\n\n" + line).strip()
+                if profile == "ui-reverse":
+                    if progress and home is not None:
+                        add_step(home, profile, progress, "study", "running", detail="BUILD.md background", secrets=secrets)
+                    self._start_study_from_files(prepared)
+            self._write_progress(progress, "typing", model=model, images=vision.get("images") or 0, files=len(prepared or []))
+            if progress and home is not None:
+                add_step(home, profile, progress, "reply", "ok", detail=(result.get("reply") or "")[:120], secrets=secrets)
+            result["vision"] = {
+                "seal": vision.get("seal") or "",
+                "error": vision.get("error") or "",
+                "read": vision.get("read") or 0,
+                "images": vision.get("images") or 0,
+                "models": vision.get("models") or [],
+            }
+            result["run_id"] = progress
+            ok = True
+            self._last_chat_run_id = ""
+            self._json(200, result)
+        except Exception as exc:
+            last_error = str(exc)
             raise
         finally:
-            stop.set()
-        if prepared:
-            line = citation(prepared)
-            if line and line not in (result.get("reply") or ""):
-                result["reply"] = ((result.get("reply") or "").rstrip() + "\n\n" + line).strip()
-            if profile == "ui-reverse":
-                self._start_study_from_files(prepared)
-        self._write_progress(progress, "typing", model=model, images=vision.get("images") or 0, files=len(prepared or []))
-        result["vision"] = {
-            "seal": vision.get("seal") or "",
-            "error": vision.get("error") or "",
-            "read": vision.get("read") or 0,
-            "images": vision.get("images") or 0,
-            "models": vision.get("models") or [],
-        }
-        self._json(200, result)
+            self._run_log_ctx = None
+            if progress and home is not None and profile in self.directory.agents:
+                finish_run(home, profile, progress, ok=ok, model=model, error=last_error, secrets=secrets)
+            self._active_run = None
+            if ok:
+                self._last_chat_run_id = ""
 
     def _phase_timer(self, token: str, model: str, stop: threading.Event, images: int, files: int) -> None:
         for phase in ("analyzing", "evaluating", "typing"):
@@ -1880,13 +2169,22 @@ def gateway_reply(request: urllib.request.Request, opener, api_key: str) -> tupl
             with opener(request, timeout=180) as response:
                 raw = response.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
-            failure = f"http {exc.code}"
-            print(f"panel chat {failure}", file=sys.stderr)
+            detail = _http_error_detail(exc, api_key)
+            failure = format_gateway_failure(f"http {exc.code}", detail)
+            print(f"panel chat gateway {failure}", file=sys.stderr)
             if attempt == 1 and exc.code in {429, 502, 503, 504}:
+                continue
+            return "", failure, empty
+        except TimeoutError:
+            failure = "Timeout after 180s"
+            print(f"panel chat {failure}", file=sys.stderr)
+            if attempt == 1:
                 continue
             return "", failure, empty
         except Exception as exc:
             failure = type(exc).__name__
+            if "timed out" in str(exc).lower():
+                failure = "Timeout after 180s"
             print(f"panel chat {failure}", file=sys.stderr)
             if attempt == 1:
                 continue
@@ -1980,7 +2278,7 @@ def answer_agent(
         request = completion_request(api_base, api_key, api_profile, model, messages, provider or "deepseek")
         reply, failure, runtime = gateway_reply(request, opener, api_key)
         if not reply:
-            raise BotUIError(f"gateway request failed ({failure})")
+            raise BotUIError(format_gateway_failure(failure) if "Model returned" in failure else f"Model error: {failure}")
     reply_footer = "\n".join(part for part in (reply_footer, model_stamp(runtime, provider or "deepseek", model)) if part)
     if reply_prefix:
         reply = reply_prefix.strip() + "\n\n" + reply

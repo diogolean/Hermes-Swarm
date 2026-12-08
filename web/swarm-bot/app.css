@@ -309,6 +309,22 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 .lib-card, .job-card, .info-card {
   background: #101010; border: 1px solid #222; border-radius: 16px; padding: 12px;
 }
+.run-log-card { background: #121212; }
+.run-log-entry { border-top: 1px solid #1e1e1e; padding: 8px 0; font-size: 11.5px; color: #bdbdbd; }
+.run-log-entry summary { cursor: pointer; color: #d6d6d6; font-size: 11.5px; }
+.run-log-steps { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.run-log-step { display: grid; gap: 2px; padding: 6px 8px; border-radius: 8px; background: #1e1e1e; }
+.run-log-step.error { border: 1px solid #4a2b2b; }
+.run-log-step-name { color: #ececec; font-weight: 600; text-transform: capitalize; }
+.run-log-step-meta { color: #9a9a9a; font-size: 11px; }
+.run-log-error { margin: 6px 0 0; padding: 8px; background: #151515; border-radius: 8px; color: #f0b0b0; font-size: 11px; white-space: pre-wrap; word-break: break-word; }
+.send-status.is-error { align-items: center; gap: 10px; }
+.send-retry, .chat-retry {
+  border: 1px solid #3a3a3a; background: #1e1e1e; color: #f1f1f1; border-radius: 999px;
+  padding: 4px 12px; font-size: 12px;
+}
+.bubble.error { background: #1a1414; border: 1px solid #3f2a2a; color: #f2c7c7; }
+.chat-error { margin: 0 0 8px; }
 .lib-row, .activity-row { display: flex; gap: 8px; align-items: center; padding: 7px 6px; font-size: 13px; }
 .lib-thumb { width: 28px; height: 28px; border-radius: 6px; background: #2a2a2a; flex: none; }
 .lib-thumb.media { background: #3a3428; }

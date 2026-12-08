@@ -1,5 +1,6 @@
 const tools = ["web", "memory", "todo", "clarify", "file", "terminal", "vision"];
 const state = { agents: [], current: "general", model: "deepseek-flash", creating: false, transcript: [], catalog: { models: [], favorites: [] } };
+let lastRetry = null;
 const KNOWN_MODELS = {
   "deepseek-flash": "DeepSeek V4 Flash",
   "deepseek-v4-pro": "DeepSeek V4 Pro",
@@ -33,8 +34,8 @@ function errorFromResponse(status, text, data) {
   if (status === 413) return "Upload is too large (max 100 MB).";
   if (status === 502 || status === 503) return `Server error (HTTP ${status}). Try again in a moment.`;
   if (status === 401) return "Sign in required.";
-  if (status) return `Request failed (HTTP ${status}).`;
-  return "Request failed: connection lost (the panel may have restarted). Try again.";
+  if (status) return `Server error (HTTP ${status}).`;
+  return "Connection lost (the panel may have restarted). Try again.";
 }
 
 async function api(path, options = {}) {
@@ -145,6 +146,9 @@ function drawAgents(liftId) {
 
 function bubbleHtml(item) {
   const text = item.text || "";
+  if (item.role === "error") {
+    return `<p class="chat-error">${escapeHtml(text)}</p><button type="button" class="chat-retry" data-retry="1">Retry</button>`;
+  }
   const mark = text.match(/\n\n(lido por Gemini [^\n]+)\s*$/);
   const body = mark ? text.slice(0, mark.index) : text;
   const rendered = item.role === "assistant" ? renderMarkdown(body) : escapeHtml(body);
@@ -158,6 +162,11 @@ function drawTranscript() {
     <article class="bubble ${item.role}">${bubbleHtml(item)}</article>
   `).join("") || `<p class="empty-chat">No messages yet.</p>`;
   $("transcript").scrollTop = $("transcript").scrollHeight;
+}
+
+function refreshRunLogIfOpen() {
+  if ($("info-panel").hidden || infoState.tab !== "runlog") return;
+  loadInfo().catch(() => {});
 }
 
 function fillEditor() {
@@ -488,6 +497,8 @@ function setStatus(text, failed) {
   box.classList.toggle("is-error", Boolean(failed));
   const label = $("send-status-text");
   if (label) label.textContent = text || "";
+  const retry = $("send-retry");
+  if (retry) retry.hidden = !(failed && lastRetry);
 }
 
 function phaseLabel(data) {
@@ -504,13 +515,15 @@ function phaseLabel(data) {
   return `${words[data.phase] || "Thinking"}…${extra}`;
 }
 
-function uploadPending(files, onProgress) {
+function uploadPending(files, onProgress, runId) {
   const body = new FormData();
   body.append("session", sessionKey());
   for (const file of files) body.append("file", file, file.name);
+  const query = new URLSearchParams({ agent: state.current });
+  if (runId) query.set("run", runId);
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/attachments");
+    xhr.open("POST", `/api/attachments?${query.toString()}`);
     xhr.withCredentials = true;
     xhr.timeout = 600000;
     xhr.upload.onprogress = (event) => {
@@ -545,20 +558,20 @@ $("message").addEventListener("keydown", (event) => {
   }
 });
 
-$("composer").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const text = $("message").value.trim();
-  const files = pendingFiles.slice();
-  if ((!text && !files.length) || $("send").disabled) return;
-  const shown = [text, files.length ? files.map((file) => file.name).join(", ") : ""].filter(Boolean).join("\n");
+async function sendComposerMessage(text, files) {
+  const trimmed = (text || "").trim();
+  const attachments = (files || []).slice();
+  if ((!trimmed && !attachments.length) || $("send").disabled) return;
+  const shown = [trimmed, attachments.length ? attachments.map((file) => file.name).join(", ") : ""].filter(Boolean).join("\n");
   const prior = history();
-  const savedMessage = $("message").value;
-  const savedFiles = files.slice();
+  const savedMessage = text;
+  const savedFiles = attachments.slice();
+  lastRetry = { message: savedMessage, files: savedFiles };
   state.transcript = prior.concat([{ role: "user", text: shown }]);
   growMessage();
   drawTranscript();
   $("send").disabled = true;
-  setStatus(files.length ? `Uploading ${files.length} ${files.length === 1 ? "file" : "files"}…` : "Thinking…");
+  setStatus(attachments.length ? `Uploading ${attachments.length} ${attachments.length === 1 ? "file" : "files"}…` : "Thinking…");
   const progress = (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}`).replace(/-/g, "").slice(0, 32);
   const stop = { done: false };
   const watch = (async () => {
@@ -575,15 +588,15 @@ $("composer").addEventListener("submit", async (event) => {
   })();
   try {
     let staged = "";
-    if (files.length) {
-      const uploaded = await uploadPending(files, (ratio) => drawPending(ratio));
+    if (attachments.length) {
+      const uploaded = await uploadPending(attachments, (ratio) => drawPending(ratio), progress);
       staged = uploaded.id;
       const images = Number(uploaded.images) || 0;
       setStatus(images ? `Reading ${images} ${images === 1 ? "image" : "images"} with Gemini…` : "Reading files…");
     }
     const data = await api("/api/chat", {
       method: "POST",
-      body: JSON.stringify({ agent: state.current, message: text, session: sessionKey(), staged, progress }),
+      body: JSON.stringify({ agent: state.current, message: trimmed, session: sessionKey(), staged, progress }),
     });
     pendingFiles.splice(0, pendingFiles.length);
     $("message").value = "";
@@ -595,20 +608,49 @@ $("composer").addEventListener("submit", async (event) => {
     const stored = saved.some((item) => item.role === "assistant" && item.text === (data.reply || ""));
     if (!stored) state.transcript = prior.concat([{ role: "user", text: shown }, { role: "assistant", text: data.reply || "" }]);
     bumpAgent(state.current);
+    lastRetry = null;
     setStatus("");
+    refreshRunLogIfOpen();
   } catch (error) {
     state.transcript = prior;
     $("message").value = savedMessage;
     pendingFiles.splice(0, pendingFiles.length, ...savedFiles);
     growMessage();
     drawPending();
-    setStatus(error.message || "Message was not sent", true);
+    const reason = error.message || "Message was not sent";
+    setStatus(reason, true);
+    state.transcript = prior.concat([{ role: "error", text: reason }]);
+    refreshRunLogIfOpen();
   } finally {
     stop.done = true;
     await watch;
     $("send").disabled = false;
     drawTranscript();
   }
+}
+
+$("composer").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  await sendComposerMessage($("message").value, pendingFiles.slice());
+});
+
+$("send-retry").addEventListener("click", async () => {
+  if (!lastRetry || $("send").disabled) return;
+  $("message").value = lastRetry.message || "";
+  pendingFiles.splice(0, pendingFiles.length, ...(lastRetry.files || []));
+  growMessage();
+  drawPending();
+  await sendComposerMessage($("message").value, pendingFiles.slice());
+});
+
+$("transcript").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-retry]");
+  if (!button || !lastRetry || $("send").disabled) return;
+  $("message").value = lastRetry.message || "";
+  pendingFiles.splice(0, pendingFiles.length, ...(lastRetry.files || []));
+  growMessage();
+  drawPending();
+  await sendComposerMessage($("message").value, pendingFiles.slice());
 });
 
 $("attach-button").addEventListener("click", () => $("attach").click());
@@ -1133,7 +1175,7 @@ $("agent-icon").addEventListener("change", async () => {
 });
 
 const infoKey = "cadu-info";
-const INFO_TABS = new Set(["context", "memory", "models", "cron", "mcp", "skills"]);
+const INFO_TABS = new Set(["context", "runlog", "memory", "models", "cron", "mcp", "skills"]);
 const infoState = { tab: "context", filter: "all", query: "", shown: 1, data: null, avatarAgent: "" };
 
 function saveInfo() {
@@ -1178,7 +1220,8 @@ function renderInfo() {
     tab.classList.toggle("is-active", tab.dataset.info === infoState.tab);
   }
   const body = $("info-body");
-  if (infoState.tab === "memory") body.innerHTML = memoryHtml(data);
+  if (infoState.tab === "runlog") body.innerHTML = runLogHtml(data);
+  else if (infoState.tab === "memory") body.innerHTML = memoryHtml(data);
   else if (infoState.tab === "models") body.innerHTML = modelsHtml(agent, data);
   else if (infoState.tab === "cron") body.innerHTML = jobsHtml(data);
   else if (infoState.tab === "mcp") body.innerHTML = mcpHtml(data);
@@ -1292,6 +1335,28 @@ function skillsHtml(data) {
     <label class="lib-row"><input type="checkbox" data-tool="${escapeHtml(name)}" ${enabled.has(name) ? "checked" : ""}> <span>${escapeHtml(name)}</span></label>`).join("");
   return `<section class="info-card"><h3>Skills</h3>${skills || `<p class="hint">No skills installed.</p>`}</section>
     <section class="info-card"><h3>Tool access</h3>${tools || `<p class="hint">No toolsets available.</p>`}</section>`;
+}
+
+function runLogHtml(data) {
+  const runs = (data.run_logs || []).filter((run) => matchesQuery(`${run.status} ${run.model} ${run.id}`));
+  if (!runs.length) {
+    return `<section class="info-card run-log-card"><h3>Run log</h3><p class="hint">No runs yet. Send a message to start a timeline.</p></section>`;
+  }
+  return `<section class="info-card run-log-card"><h3>Run log</h3>${runs.map((run) => {
+    const steps = (run.steps || []).map((step) => {
+      const meta = [
+        step.model ? escapeHtml(step.model) : "",
+        step.ms ? `${step.ms}ms` : "",
+        step.detail ? escapeHtml(step.detail) : "",
+      ].filter(Boolean).join(" · ");
+      const err = step.error ? `<pre class="run-log-error">${escapeHtml(step.error)}</pre>` : "";
+      return `<li class="run-log-step ${escapeHtml(step.status || "")}"><span class="run-log-step-name">${escapeHtml(step.name || "step")}</span><span class="run-log-step-meta">${meta}</span>${err}</li>`;
+    }).join("");
+    const topError = run.error ? `<pre class="run-log-error">${escapeHtml(run.error)}</pre>` : "";
+    const when = escapeHtml(run.started || "");
+    const title = `${when} · ${escapeHtml(run.status || "")}${run.model ? ` · ${escapeHtml(run.model)}` : ""}`;
+    return `<details class="run-log-entry" ${runs[0] === run ? "open" : ""}><summary>${title}</summary><ul class="run-log-steps">${steps || "<li class='hint'>No steps recorded</li>"}</ul>${topError}</details>`;
+  }).join("")}</section>`;
 }
 
 function modelsHtml(agent, data) {
