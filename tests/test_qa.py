@@ -46,6 +46,33 @@ def test_qa_review_corrects_once_with_mock_models():
     assert calls == ["deepseek-flash", "gemini-4-hydrogen"]
 
 
+def test_qa_same_model_as_principal_is_allowed():
+    models: list[str] = []
+
+    def complete(model: str, messages: list[dict[str, str]]) -> dict:
+        models.append(model)
+        prompt = messages[-1]["content"]
+        if prompt.startswith("You are the QA judge"):
+            return {
+                "text": '{"scores": {"evidence": 9}, "errors": [], "unsupported_claims": [], "verdict": "approve"}',
+                "tokens": {"prompt": 3, "completion": 2},
+            }
+        return {"text": "draft", "tokens": {"prompt": 2, "completion": 2}}
+
+    result = run_qa_turn(
+        request="hello",
+        reply="draft",
+        principal="deepseek-flash",
+        qa_model="deepseek-flash",
+        rounds=1,
+        files=[],
+        skill_text="",
+        complete=complete,
+    )
+    assert result["verdict"]["verdict"] == "approve"
+    assert models == ["deepseek-flash"]
+
+
 def test_qa_approve_skips_correction():
     def complete(model: str, messages: list[dict[str, str]]) -> dict:
         del model

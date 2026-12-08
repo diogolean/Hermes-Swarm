@@ -22,9 +22,10 @@ def test_defaults_keep_flash_principal_and_qa(tmp_path: Path):
     assert row["qa_rounds"] == 1
 
 
-def test_cannot_save_the_same_principal_and_qa(tmp_path: Path):
-    with pytest.raises(AgentModelError, match="cannot be the same"):
-        save_agent_models(tmp_path, "general", principal=HYDROGEN_MODEL, qa=HYDROGEN_MODEL)
+def test_may_save_the_same_principal_and_qa(tmp_path: Path):
+    row = save_agent_models(tmp_path, "general", principal=HYDROGEN_MODEL, qa=HYDROGEN_MODEL)
+    assert row["principal"] == HYDROGEN_MODEL
+    assert row["qa"] == HYDROGEN_MODEL
 
 
 def test_connected_chat_models_only_include_providers_with_keys(tmp_path: Path):

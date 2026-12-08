@@ -122,6 +122,12 @@ async function loadOlderTranscript() {
 function scrollTranscriptToEnd() {
   const box = $("transcript");
   if (!box) return;
+  const app = $("app");
+  if (app?.hidden) {
+    state.transcriptScrollPending = true;
+    return;
+  }
+  state.transcriptScrollPending = false;
   const jump = () => {
     box.scrollTop = box.scrollHeight;
   };
@@ -129,6 +135,16 @@ function scrollTranscriptToEnd() {
   requestAnimationFrame(() => {
     jump();
     requestAnimationFrame(jump);
+  });
+}
+
+function flushPendingTranscriptScroll() {
+  if (!$("transcript")?.children?.length) return;
+  scrollTranscriptToEnd();
+  if (!state.transcriptScrollPending) return;
+  requestAnimationFrame(() => {
+    scrollTranscriptToEnd();
+    requestAnimationFrame(scrollTranscriptToEnd);
   });
 }
 
@@ -710,6 +726,7 @@ async function boot() {
   $("login").hidden = true;
   $("app").hidden = false;
   $("boot-loading").hidden = true;
+  flushPendingTranscriptScroll();
 }
 
 $("login-form").addEventListener("submit", async (event) => {
@@ -998,7 +1015,6 @@ function drawQaTierPairs() {
   const tiers = state.catalog.tiers || [];
   if (!box) return;
   box.innerHTML = "";
-  const principal = state.model || state.agentModels.principal || "";
   for (const tier of tiers) {
     const row = document.createElement("div");
     row.className = "tier-pair-row";
@@ -1013,7 +1029,6 @@ function drawQaTierPairs() {
       const col = document.createElement("button");
       col.type = "button";
       col.className = `tier-pair-cell tier-pair-${side}`;
-      if (id === principal) col.disabled = true;
       if (id === state.agentModels.qa) col.classList.add("is-selected");
       const priceText = price && price.length <= 14 ? price : priceSnippet(price || "");
       col.innerHTML = `<span class="tier-pair-name">${escapeHtml(title || shortLabelOf(id))}</span><span class="tier-pair-price">${escapeHtml(priceText)}</span>`;
@@ -1045,14 +1060,6 @@ async function saveAgentQaModels(patch) {
 
 async function pickQaJudge(id, provider) {
   const err = $("qa-menu-error");
-  const principal = state.model || state.agentModels.principal || "";
-  if (id && id === principal) {
-    if (err) {
-      err.textContent = "Judge cannot match the principal model.";
-      err.hidden = false;
-    }
-    return;
-  }
   if (err) err.hidden = true;
   state.agentModels = { ...state.agentModels, qa: id };
   try {
@@ -1468,10 +1475,6 @@ $("cfg-agent-models").addEventListener("submit", async (event) => {
   event.preventDefault();
   const principal = $("cfg-principal").value;
   const qa = $("cfg-qa").value;
-  if (principal === qa) {
-    $("cfg-error").textContent = "Principal and QA cannot be the same model";
-    return;
-  }
   try {
     const saved = await api("/api/settings", {
       method: "POST",
@@ -2224,10 +2227,6 @@ $("info-body").addEventListener("submit", async (event) => {
       const agent = currentAgent();
       const principal = form.principal.value;
       const qa = form.qa.value;
-      if (principal === qa) {
-        $("info-error").textContent = "Principal and QA cannot be the same model";
-        return;
-      }
       await api("/api/settings", {
         method: "POST",
         body: JSON.stringify({

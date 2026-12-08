@@ -70,8 +70,6 @@ def save_agent_models(
 ) -> dict[str, Any]:
     if not valid_model_id(principal) or not valid_model_id(qa):
         raise AgentModelError("unknown model")
-    if principal == qa:
-        raise AgentModelError("principal and QA cannot be the same model")
     if available is not None and (principal not in available or qa not in available):
         raise AgentModelError("model is not available for a connected provider")
     try:

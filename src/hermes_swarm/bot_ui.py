@@ -2537,8 +2537,6 @@ def answer_agent(
         model = overrides.get("principal") or default_principal or session_model
     qa_model = str(overrides.get("qa") or saved["qa"])
     qa_wanted = bool(qa or saved.get("qa_enabled") or overrides.get("qa"))
-    if qa_wanted and model == qa_model:
-        raise BotUIError("principal and QA cannot be the same model")
     if os.environ.get("HERMES_SWARM_BOT_DEMO") == "1":
         return {"model": model, "reply": f"pong\n\n```python\nprint({agent.id!r})\n```", "session": session_key or agent.id}
     owners = load_owners(home / "swarm-bot" / "model-owners.json") if home is not None else {}

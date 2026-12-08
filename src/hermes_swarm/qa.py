@@ -113,8 +113,6 @@ def run_qa_turn(
     secrets: list[str] | None = None,
     on_phase: Callable[[str, str], None] | None = None,
 ) -> dict[str, Any]:
-    if principal == qa_model:
-        raise QAError("principal and QA cannot be the same model")
     checklist = skill_checklist(skill_text)
     used_rounds = 1 if rounds < 1 else min(int(rounds), 2)
     steps: list[dict[str, Any]] = []
