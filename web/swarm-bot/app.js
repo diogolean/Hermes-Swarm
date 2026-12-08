@@ -346,7 +346,7 @@ function labelOf(model) {
 function shortLabelOf(model) {
   const row = catalogRows().find((item) => item.id === model);
   let text = (row && row.label) || KNOWN_MODELS[model] || model;
-  text = text.replace(/\s*·\s*visão$/i, "");
+  text = text.replace(/\s*·\s*vision$/i, "").replace(/\s*·\s*visão$/i, "");
   if (text.length > 42) text = `${text.slice(0, 40)}…`;
   return text;
 }

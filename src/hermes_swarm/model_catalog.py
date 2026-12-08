@@ -402,8 +402,8 @@ def _chat_models_from_payload(provider: str, payload: dict) -> list[dict[str, st
         seen.add(model_id)
         vision = _model_supports_vision(provider, model_id, raw_item if isinstance(raw_item, dict) else {})
         label = _public_label(provider, model_id, api_label)
-        if vision and "visão" not in label.lower():
-            label = f"{label} · visão"
+        if vision and "vision" not in label.lower():
+            label = f"{label} · vision"
         found.append(
             {
                 "id": model_id,
