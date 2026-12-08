@@ -136,8 +136,24 @@ function history() {
   return state.transcript;
 }
 
+function transcriptHasReply(messages, replyText) {
+  const text = (replyText || "").trim();
+  if (!text) return true;
+  return messages.some((item) => item.role === "assistant" && String(item.text || "").trim() === text);
+}
+
+function ensureTranscriptTurn(messages, { shown, reply }) {
+  const replyText = (reply || "").trim();
+  if (!replyText) return messages.slice();
+  if (transcriptHasReply(messages, replyText)) return messages.slice();
+  let next = messages.slice();
+  const hasUser = next.some((item) => item.role === "user" && item.text === shown);
+  if (!hasUser) next = next.concat([{ role: "user", text: shown }]);
+  return next.concat([{ role: "assistant", text: reply }]);
+}
+
 async function loadTranscript() {
-  const data = await api(`/api/transcript?agent=${encodeURIComponent(state.current)}&limit=40`);
+  const data = await api(`/api/transcript?agent=${encodeURIComponent(state.current)}&limit=80`);
   state.transcript = data.messages || [];
   state.transcriptPaging.hasMore = Boolean(data.has_more);
   state.transcriptPaging.loadingOlder = false;
@@ -1002,9 +1018,7 @@ async function sendComposerMessage(text, files) {
       setStatus("Model mismatch: the API served a different model than selected. See the reply and Logs.", true);
     }
     await loadTranscript();
-    const saved = history();
-    const stored = saved.some((item) => item.role === "assistant" && item.text === (data.reply || ""));
-    if (!stored) state.transcript = prior.concat([{ role: "user", text: shown }, { role: "assistant", text: data.reply || "" }]);
+    state.transcript = ensureTranscriptTurn(history(), { shown, reply: data.reply });
     bumpAgent(state.current);
     lastRetry = null;
     lastFix = null;
