@@ -159,6 +159,10 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   display: grid; place-items: center; font-size: 1.4rem; line-height: 1;
 }
 .foot-btn svg { width: 22px; height: 22px; }
+.foot-btn .icon-gear .gear-hole { fill: #050505; }
+:root[data-theme="light"] .foot-btn .icon-gear .gear-hole { fill: #d5dce3; }
+.foot-btn:hover .icon-gear .gear-hole { fill: #0a0a0a; }
+:root[data-theme="light"] .foot-btn:hover .icon-gear .gear-hole { fill: #c8d1da; }
 .foot-btn:hover, #new-agent:hover { background: rgba(255, 255, 255, 0.06); color: #9ff6fb; }
 .add-menu {
   position: fixed; z-index: 8; min-width: 180px;
