@@ -117,12 +117,20 @@ def main(argv: list[str] | None = None) -> int:
     ui_sub = ui.add_subparsers(dest="ui_command", required=True)
     estimate = ui_sub.add_parser("estimate", help="price a zip or folder without calling a model")
     estimate.add_argument("path")
-    estimate.add_argument("--model", default="deepseek-v4-pro", help="deepseek-flash or deepseek-v4-pro")
+    estimate.add_argument(
+        "--model",
+        default="gemini-4-hydrogen",
+        help="gemini-4-hydrogen, deepseek-flash, or deepseek-v4-pro",
+    )
     study = ui_sub.add_parser("run", help="run vision then the plan for a zip or folder")
     study.add_argument("path")
     study.add_argument("--output", default="")
     study.add_argument("--logged-in-from", default="")
-    study.add_argument("--model", default="deepseek-v4-pro", help="deepseek-flash or deepseek-v4-pro")
+    study.add_argument(
+        "--model",
+        default="gemini-4-hydrogen",
+        help="gemini-4-hydrogen, deepseek-flash, or deepseek-v4-pro",
+    )
 
     args = parser.parse_args(argv)
     try:

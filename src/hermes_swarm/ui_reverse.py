@@ -1,9 +1,10 @@
 """Screenshot study for the UI reverse-engineering profile.
 
 Each screen is described by Gemini 3.5 Flash-Lite. Gemini 3.8 Flash reviews the
-flow once, from that JSON, without sending the pixels again. DeepSeek V4 Pro
-writes BUILD.md with reasoning_effort high. Both Gemini models are on the free
-tier. The client never puts an API key in a URL or an error.
+flow once, from that JSON, without sending the pixels again. Gemini 4 Hydrogen
+writes BUILD.md by default; DeepSeek V4 Pro is the fallback if Hydrogen fails.
+Both Gemini vision models are on the free tier. The client never puts an API key
+in a URL or an error.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from hermes_swarm.inference.usage import Usage
 
 VISION_MODEL = "gemini-3.5-flash-lite"
 REVIEW_MODEL = "gemini-3.8-flash"
+WRITER_MODEL = "gemini-4-hydrogen"
 VISION_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{VISION_MODEL}:generateContent"
 GEMINI_KEY = "GEMINI_API_KEY"
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
@@ -47,6 +49,12 @@ REASONING_EFFORTS = ("low", "high", "max")
 GEMINI_MODELS = {
     "gemini-3.5-flash-lite": {"label": "Gemini 3.5 Flash-Lite", "input": Decimal("0.30"), "output": Decimal("2.50")},
     "gemini-3.8-flash": {"label": "Gemini 3.8 Flash", "input": Decimal("0.75"), "output": Decimal("3.75")},
+    # https://ai.google.dev/gemini-api/docs/models/gemini-4-hydrogen (2026-12-07)
+    WRITER_MODEL: {
+        "label": "Gemini 4 Hydrogen · Google",
+        "input": Decimal("1.50"),
+        "output": Decimal("7.50"),
+    },
 }
 VISION_INPUT_PER_MILLION = GEMINI_MODELS[VISION_MODEL]["input"]
 VISION_OUTPUT_PER_MILLION = GEMINI_MODELS[VISION_MODEL]["output"]
@@ -94,24 +102,45 @@ def image_tokens(width: int, height: int) -> int:
 
 
 def text_model(name: str) -> str:
-    """DeepSeek V4 Flash or DeepSeek V4 Pro. An empty name stays on Flash for older callers."""
+    """BUILD.md writer: Gemini 4 Hydrogen by default, or DeepSeek V4 Flash or Pro."""
     from hermes_swarm.inference.deepseek import ECONOMY_MODEL as FLASH
     from hermes_swarm.inference.deepseek import STRONG_MODEL as PRO
     from hermes_swarm.inference.deepseek import family
 
-    chosen = (name or FLASH).strip()
+    chosen = (name or WRITER_MODEL).strip()
+    if chosen == WRITER_MODEL:
+        return WRITER_MODEL
     if family(chosen) is None or chosen not in {FLASH, PRO}:
-        raise UiReverseError("o texto do BUILD.md usa DeepSeek V4 Flash (deepseek-flash) ou DeepSeek V4 Pro (deepseek-v4-pro)")
+        raise UiReverseError(
+            "o texto do BUILD.md usa Gemini 4 Hydrogen (gemini-4-hydrogen), "
+            "DeepSeek V4 Flash (deepseek-flash) ou DeepSeek V4 Pro (deepseek-v4-pro)"
+        )
     return chosen
+
+
+def is_gemini_writer(model: str) -> bool:
+    return (model or "").strip() == WRITER_MODEL
+
+
+def hydrogen_thinking_level(effort: str) -> str:
+    """Map study reasoning_effort to Gemini thinking_level."""
+    level = (effort or "high").strip().lower()
+    if level in {"none", "off", "disabled"}:
+        return "low"
+    if level == "max":
+        return "xhigh"
+    if level in {"low", "medium", "high", "xhigh"}:
+        return level
+    return "high"
 
 
 def study_config(raw: dict | None = None) -> dict[str, str]:
     """The two vision models, the writer, and the reasoning level. Unknown values fall back."""
     data = raw or {}
     try:
-        reason = text_model(str(data.get("reason_model") or STRONG_MODEL))
+        reason = text_model(str(data.get("reason_model") or WRITER_MODEL))
     except UiReverseError:
-        reason = STRONG_MODEL
+        reason = WRITER_MODEL
     effort = str(data.get("reasoning_effort") or "high").strip().lower()
     if effort not in REASONING_EFFORTS and effort not in {"none", "off", "disabled"}:
         effort = "high"
@@ -236,7 +265,7 @@ def estimate_study(
     *,
     notes_tokens: int = ASSUMED_NOTE_TOKENS,
     moment: datetime | None = None,
-    reason_model: str = STRONG_MODEL,
+    reason_model: str = WRITER_MODEL,
     vision_model: str = VISION_MODEL,
     review_model: str = REVIEW_MODEL,
 ) -> dict[str, object]:
@@ -253,8 +282,15 @@ def estimate_study(
     reason_in = (ASSUMED_VISION_OUTPUT_TOKENS * len(jobs)) + notes_tokens + review_out
     when = moment or datetime.now(timezone.utc)
     peak = is_peak(when)
-    miss, output = _text_rates(chosen, peak)
-    reason = (Decimal(reason_in) * miss + Decimal(ASSUMED_BUILD_OUTPUT_TOKENS) * output) / Decimal(1_000_000)
+    if is_gemini_writer(chosen):
+        reason_usd = _gemini_usd(chosen, reason_in, ASSUMED_BUILD_OUTPUT_TOKENS)
+        reason_window = "free-tier"
+        reasoning_effort = "high"
+    else:
+        miss, output = _text_rates(chosen, peak)
+        reason_usd = _money((Decimal(reason_in) * miss + Decimal(ASSUMED_BUILD_OUTPUT_TOKENS) * output) / Decimal(1_000_000))
+        reason_window = "peak" if peak else "off-peak"
+        reasoning_effort = "high"
     return {
         "images": len(jobs),
         "vision_model": vision,
@@ -270,9 +306,9 @@ def estimate_study(
         "reason_model": chosen,
         "reason_input_tokens_assumed": reason_in,
         "reason_output_tokens_assumed": ASSUMED_BUILD_OUTPUT_TOKENS,
-        "reason_window": "peak" if peak else "off-peak",
-        "reason_usd": _money(reason),
-        "reasoning_effort": "high",
+        "reason_window": reason_window,
+        "reason_usd": reason_usd,
+        "reasoning_effort": reasoning_effort,
         "sources": [
             "https://ai.google.dev/gemini-api/docs/pricing",
             "https://ai.google.dev/gemini-api/docs/image-understanding",
@@ -291,7 +327,7 @@ def run_study(
     logged_in_from: str = "",
     opener: Callable | None = None,
     reasoner: Callable[[str], str] | None = None,
-    reason_model: str = STRONG_MODEL,
+    reason_model: str = WRITER_MODEL,
     vision_model: str = VISION_MODEL,
     review_model: str = REVIEW_MODEL,
     reasoning_effort: str = "high",
@@ -304,7 +340,7 @@ def run_study(
     if not gemini_key.strip():
         raise UiReverseError("GEMINI_API_KEY is missing. Create it in Google AI Studio, free tier.")
     if reasoner is None and not deepseek_key.strip():
-        raise UiReverseError("DEEPSEEK_API_KEY is missing")
+        raise UiReverseError("DEEPSEEK_API_KEY is missing for BUILD.md fallback")
     options = study_config(
         {
             "vision_model": vision_model,
@@ -356,10 +392,20 @@ def run_study(
         review_in = ASSUMED_REVIEW_INPUT_TOKENS
         review_out = ASSUMED_REVIEW_OUTPUT_TOKENS
     prompt = _build_prompt(kept, skipped, notes, logged_in_from, review_text or review_error, method_skill)
-    chosen = options["reason_model"]
-    effort = options["reasoning_effort"]
+    build_options = dict(options)
+    used_writer = build_options["reason_model"]
+    effort = build_options["reasoning_effort"]
     if reasoner is None:
-        text, writer = _deepseek_build(prompt, deepseek_key, chosen, effort)
+        if is_gemini_writer(used_writer):
+            try:
+                text, writer = _gemini_build(prompt, gemini_key, used_writer, effort, opener)
+            except UiReverseError:
+                used_writer = STRONG_MODEL
+                build_options["reason_model"] = used_writer
+                text, writer = _deepseek_build(prompt, deepseek_key, used_writer, effort)
+                writer["fallback_from"] = WRITER_MODEL
+        else:
+            text, writer = _deepseek_build(prompt, deepseek_key, used_writer, effort)
     else:
         text = reasoner(prompt)
         writer = {"input_tokens": 0, "output_tokens": 0, "usd": "", "window": "", "from_api": False}
@@ -367,7 +413,16 @@ def run_study(
         raise UiReverseError("the plan came back empty")
     if not writer["from_api"]:
         assumed_in = (ASSUMED_VISION_OUTPUT_TOKENS * len(jobs)) + ASSUMED_NOTE_TOKENS + review_out
-        writer = _assumed_writer(chosen, assumed_in, ASSUMED_BUILD_OUTPUT_TOKENS)
+        if is_gemini_writer(used_writer):
+            writer = {
+                "input_tokens": assumed_in,
+                "output_tokens": ASSUMED_BUILD_OUTPUT_TOKENS,
+                "usd": _gemini_usd(used_writer, assumed_in, ASSUMED_BUILD_OUTPUT_TOKENS),
+                "window": "free-tier",
+                "from_api": False,
+            }
+        else:
+            writer = _assumed_writer(used_writer, assumed_in, ASSUMED_BUILD_OUTPUT_TOKENS)
     ledger = _ledger(
         jobs,
         kept,
@@ -381,6 +436,7 @@ def run_study(
         review_usage,
         review_error,
         writer,
+        build_options,
     )
     footer = format_ledger(ledger)
     build_path = output / "BUILD.md"
@@ -390,7 +446,7 @@ def run_study(
         "build": str(build_path),
         "screens": len(kept),
         "skipped": skipped,
-        "reason_model": chosen,
+        "reason_model": used_writer,
         "vision_model": options["vision_model"],
         "review_model": options["review_model"],
         "reasoning_effort": effort,
@@ -495,6 +551,30 @@ def _review_prompt(screens: list[dict[str, Any]], skipped: list[str]) -> str:
     )
 
 
+def _writer_stage_note(effort: str, model: str, writer: dict[str, object]) -> str:
+    bits = []
+    if is_gemini_writer(model):
+        bits.append(f"thinking_level {hydrogen_thinking_level(effort)}")
+    else:
+        bits.append("reasoning_effort " + effort)
+    bits.append("Tokens de raciocínio entram na saída quando a API os devolve.")
+    if writer.get("fallback_from"):
+        bits.append(f"Fallback de {writer['fallback_from']} após falha do Hydrogen.")
+    return " ".join(bits)
+
+
+def _writer_label(model: str) -> str:
+    if model in GEMINI_MODELS:
+        return str(GEMINI_MODELS[model]["label"])
+    from hermes_swarm.inference.deepseek import ECONOMY_MODEL as FLASH
+
+    if model == STRONG_MODEL:
+        return "DeepSeek V4 Pro"
+    if model == FLASH:
+        return "DeepSeek V4 Flash"
+    return model
+
+
 def _ledger(
     jobs: list[ImageJob],
     kept: list[dict[str, Any]],
@@ -508,7 +588,9 @@ def _ledger(
     review_usage: bool,
     review_error: str,
     writer: dict[str, object],
+    build_options: dict[str, str] | None = None,
 ) -> dict[str, object]:
+    options = build_options or options
     vision_source = "api" if jobs and vision_gaps == 0 else "estimado" if vision_gaps == len(jobs) else "misto"
     review_note = "Revisão do JSON, sem reenviar as fotos."
     review_source = "api" if review_usage else "estimado"
@@ -549,7 +631,7 @@ def _ledger(
             {
                 "stage": "texto",
                 "model": options["reason_model"],
-                "label": "DeepSeek V4 Pro" if options["reason_model"] == STRONG_MODEL else "DeepSeek V4 Flash",
+                "label": _writer_label(options["reason_model"]),
                 "effort": effort,
                 "images": 0,
                 "input_tokens": int(writer.get("input_tokens") or 0),
@@ -557,7 +639,7 @@ def _ledger(
                 "tokens_source": "api" if writer.get("from_api") else "estimado",
                 "usd": str(writer.get("usd") or "0"),
                 "window": str(writer.get("window") or ""),
-                "note": "reasoning_effort " + effort + ". Tokens de raciocínio entram na saída quando a API os devolve.",
+                "note": _writer_stage_note(effort, options["reason_model"], writer),
             },
         ],
     }
@@ -628,6 +710,43 @@ def _text_rates(model: str, peak: bool) -> tuple[Decimal, Decimal]:
     table = _PEAK if peak else _OFF_PEAK
     _hit, miss, output = table[kind or "flash"]
     return miss, output
+
+
+def _gemini_build(
+    prompt: str,
+    api_key: str,
+    model: str,
+    effort: str = "high",
+    opener: Callable | None = None,
+) -> tuple[str, dict[str, object]]:
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    payload = {
+        "systemInstruction": {
+            "parts": [
+                {
+                    "text": (
+                        "Você escreve BUILD.md curto, em português do Brasil. "
+                        "Não copie senha, cartão ou asset."
+                    )
+                }
+            ]
+        },
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": 0,
+            "thinkingConfig": {"thinkingLevel": hydrogen_thinking_level(effort)},
+        },
+    }
+    text, pin, pout = _gemini(url, payload, api_key, opener)
+    if not text.strip():
+        raise UiReverseError("hydrogen reply was empty")
+    return text, {
+        "input_tokens": pin,
+        "output_tokens": pout,
+        "usd": _gemini_usd(model, pin, pout),
+        "window": "free-tier",
+        "from_api": pin > 0 or pout > 0,
+    }
 
 
 def _deepseek_build(
@@ -905,7 +1024,10 @@ def _read_response(request: Request, opener: Callable, api_key: str) -> tuple[st
         raise UiReverseError("vision reply had no candidate")
     content = candidates[0].get("content") if isinstance(candidates[0], dict) else None
     parts = content.get("parts") if isinstance(content, dict) else None
-    if not isinstance(parts, list) or not parts or not isinstance(parts[0], dict):
+    if not isinstance(parts, list) or not parts:
+        raise UiReverseError("vision reply had no text")
+    texts = [str(part.get("text") or "") for part in parts if isinstance(part, dict) and part.get("text")]
+    if not texts:
         raise UiReverseError("vision reply had no text")
     usage = payload.get("usageMetadata") if isinstance(payload, dict) else None
     prompt_tokens = 0
@@ -913,7 +1035,7 @@ def _read_response(request: Request, opener: Callable, api_key: str) -> tuple[st
     if isinstance(usage, dict):
         prompt_tokens = _count(usage.get("promptTokenCount"))
         output_tokens = _count(usage.get("candidatesTokenCount")) + _count(usage.get("thoughtsTokenCount"))
-    return str(parts[0].get("text") or ""), prompt_tokens, output_tokens
+    return "\n".join(texts), prompt_tokens, output_tokens
 
 
 def _count(value: object) -> int:

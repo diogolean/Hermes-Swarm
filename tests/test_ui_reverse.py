@@ -124,7 +124,7 @@ def test_run_writes_json_and_hides_a_card(tmp_path: Path):
     assert "Imagens lidas: 2" in build
     assert "gemini-3.5-flash-lite" in build
     assert "gemini-3.8-flash" in build
-    assert "deepseek-v4-pro" in build
+    assert "gemini-4-hydrogen" in build
     assert "raciocínio high" in build
     first = json.loads((tmp_path / "out" / "screens" / "01-teste-01-cadastro.json").read_text(encoding="utf-8"))
     assert first["logado"] is False
@@ -136,7 +136,7 @@ def test_run_writes_json_and_hides_a_card(tmp_path: Path):
     assert estimate["vision_model"] == "gemini-3.5-flash-lite"
     assert estimate["review_model"] == "gemini-3.8-flash"
     assert estimate["review_usd_free_tier"] == "0"
-    assert estimate["reason_model"] == "deepseek-v4-pro"
+    assert estimate["reason_model"] == "gemini-4-hydrogen"
     assert estimate["reasoning_effort"] == "high"
 
 
@@ -162,6 +162,46 @@ def test_file_secret_reads_the_hermes_env_bundle(tmp_path: Path, monkeypatch: py
     from hermes_swarm.cli import _file_secret
 
     assert _file_secret("DEEPSEEK_API_KEY") == "desk-value"
+
+
+def test_hydrogen_writer_falls_back_to_deepseek_v4_pro(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import urllib.error
+    from unittest.mock import patch
+
+    folder = tmp_path / "in"
+    folder.mkdir()
+    (folder / "a.png").write_bytes(_png())
+
+    def opener(request, timeout=60):
+        del timeout
+        if "gemini-4-hydrogen" in request.full_url:
+            raise urllib.error.HTTPError(request.full_url, 503, "unavailable", None, None)
+        payload = {"tela": "home", "logado": False}
+        return _Response(json.dumps({"candidates": [{"content": {"parts": [{"text": json.dumps(payload)}]}}]}).encode())
+
+    def fake_deepseek(prompt, api_key, model, effort="high", transport=None):
+        del prompt, api_key, effort, transport
+        assert model == "deepseek-v4-pro"
+        return "# BUILD\n", {
+            "input_tokens": 2,
+            "output_tokens": 3,
+            "usd": "0.000001",
+            "window": "off-peak",
+            "from_api": True,
+        }
+
+    with patch("hermes_swarm.ui_reverse._deepseek_build", side_effect=fake_deepseek):
+        result = run_study(
+            folder,
+            tmp_path / "out",
+            gemini_key="csecret",
+            deepseek_key="desk-key",
+            opener=opener,
+            reason_model="gemini-4-hydrogen",
+        )
+    assert result["reason_model"] == "deepseek-v4-pro"
+    build = Path(result["build"]).read_text(encoding="utf-8")
+    assert "deepseek-v4-pro" in build
 
 
 def test_reasoning_effort_high_is_sent_and_none_disables_thinking():
@@ -207,7 +247,7 @@ def test_record_question_uses_the_saved_models(tmp_path: Path):
     empty = ledger_reply(None, study_config(None))
     assert "gemini-3.5-flash-lite" in empty
     assert "gemini-3.8-flash" in empty
-    assert "deepseek-v4-pro" in empty
+    assert "gemini-4-hydrogen" in empty
     assert "Imagens lidas: 0" in empty
 
     home = tmp_path / "home"

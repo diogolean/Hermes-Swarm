@@ -218,7 +218,7 @@ def command_rows(home: Path) -> list[tuple[str, str, str]]:
                 rows = connection.execute(
                     "select m.id, m.content, ifnull(s.thread_id, '') "
                     "from messages m left join sessions s on s.id = m.session_id "
-                    "where m.role = 'user' and (m.content like '/novoagente%' or m.content like '/v4%' or m.content like '/flash%') "
+                    "where m.role = 'user' and (m.content like '/novoagente%' or m.content like '/v4%' or m.content like '/flash%' or m.content like '/hydrogen%') "
                     "order by m.id"
                 ).fetchall()
             finally:
@@ -228,7 +228,12 @@ def command_rows(home: Path) -> list[tuple[str, str, str]]:
         for row_id, content, thread_id in rows:
             text = str(content or "").strip()
             lowered = text.lower()
-            if not (lowered.startswith("/novoagente") or lowered.startswith("/v4") or lowered.startswith("/flash")):
+            if not (
+                lowered.startswith("/novoagente")
+                or lowered.startswith("/v4")
+                or lowered.startswith("/flash")
+                or lowered.startswith("/hydrogen")
+            ):
                 continue
             found.append((f"{db.parent.name}:{row_id}", text, str(thread_id or "")))
     return found

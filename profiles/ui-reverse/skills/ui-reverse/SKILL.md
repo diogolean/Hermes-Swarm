@@ -16,7 +16,7 @@ the screenshot, not a browser session. Do not use the Anvil copy of that skill.
 
 1. Ask where the logged-in screenshots start if the operator has not said.
 2. Run `hermes-swarm ui-reverse estimate` and show the cost before a large zip.
-3. The panel and the Telegram topic run the study. This profile has no terminal. Vision is always Gemini 3.5 Flash-Lite (`gemini-3.5-flash-lite`). Gemini 2.5 Flash-Lite is not available to a new key. The BUILD.md writer is DeepSeek V4 Flash (`deepseek-flash`) or DeepSeek V4 Pro (`deepseek-v4-pro`). `/flash` and `/v4` are shortcuts for those two. `/modelo deepseek-v4-pro` selects the full id.
+3. The panel and the Telegram topic run the study. This profile has no terminal. Vision is always Gemini 3.5 Flash-Lite (`gemini-3.5-flash-lite`). Gemini 2.5 Flash-Lite is not available to a new key. The BUILD.md writer defaults to Gemini 4 Hydrogen (`gemini-4-hydrogen`); DeepSeek V4 Pro (`deepseek-v4-pro`) is the fallback if Hydrogen fails. You can force DeepSeek V4 Flash (`deepseek-flash`) or Pro in the panel. `/hydrogen` selects Hydrogen; `/flash` and `/v4` are DeepSeek shortcuts. `/modelo <id>` selects the full id.
 4. Keep FATO, HIPOTESE, and PENDENCIA apart. A fact names the screenshot.
 5. If a screenshot shows a password, an API password, or a card, skip it and warn. Do not repeat the secret.
 6. Do not copy code, brand, or assets. Proposed screens need a checklist another agent can verify.

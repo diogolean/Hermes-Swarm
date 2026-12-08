@@ -22,12 +22,16 @@ LABELS = {
     "gemini-2.5-flash-lite": "Gemini 2.5 Flash-Lite",
     "gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite",
     "gemini-3.8-flash": "Gemini 3.8 Flash",
+    "gemini-4-hydrogen": "Gemini 4 Hydrogen · Google",
 }
+
+HYDROGEN_MODEL = "gemini-4-hydrogen"
 
 DEFAULT_FAVORITES = (
     "deepseek-flash",
     "deepseek-v4-pro",
     "gemini-3.5-flash-lite",
+    "gemini-4-hydrogen",
 )
 
 PROVIDERS = {

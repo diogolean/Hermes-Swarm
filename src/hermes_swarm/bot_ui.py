@@ -2060,7 +2060,9 @@ def consume_ui_reverse_uploads(directory: AgentDirectory, home: Path) -> int:
         return 0
     chosen = directory.active_model("panel:ui-reverse")
     options = load_study_config(home)
-    if chosen in {"deepseek-flash", "deepseek-v4-pro"}:
+    from hermes_swarm.model_catalog import HYDROGEN_MODEL
+
+    if chosen in {"deepseek-flash", "deepseek-v4-pro", HYDROGEN_MODEL}:
         options["reason_model"] = chosen
     model = options["reason_model"]
     inbox = home / "ui-reverse" / "inbox" / f"telegram-{newest_id}"

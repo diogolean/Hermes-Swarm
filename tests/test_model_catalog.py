@@ -4,6 +4,7 @@ import urllib.request
 from pathlib import Path
 
 from hermes_swarm.bot_agents import FLASH_MODEL, PRO_MODEL, parse_model_command
+from hermes_swarm.model_catalog import HYDROGEN_MODEL
 from hermes_swarm.bot_ui import AgentDirectory, make_server
 from hermes_swarm.model_catalog import (
     CatalogError,
@@ -34,8 +35,10 @@ def test_labels_name_the_provider_and_commands_keep_deepseek_shortcuts(tmp_path:
     assert label_for("deepseek-flash") == "DeepSeek V4 Flash"
     assert label_for("deepseek-v4-pro") == "DeepSeek V4 Pro"
     assert label_for("gemini-2.5-flash-lite") == "Gemini 2.5 Flash-Lite"
+    assert label_for("gemini-4-hydrogen") == "Gemini 4 Hydrogen · Google"
     assert parse_model_command("/flash") == FLASH_MODEL
     assert parse_model_command("/v4") == PRO_MODEL
+    assert parse_model_command("/hydrogen") == HYDROGEN_MODEL
     assert parse_model_command("/modelo deepseek-v4-pro") == PRO_MODEL
     assert parse_model_command("/modelo gemini-2.5-flash") == "gemini-2.5-flash"
     directory = AgentDirectory(tmp_path / "agents.json", tmp_path / "sessions.json")

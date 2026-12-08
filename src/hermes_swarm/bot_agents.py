@@ -199,8 +199,8 @@ def parse_novoagente(text: str) -> tuple[str, str]:
 
 
 def parse_model_command(text: str) -> str | None:
-    """/flash and /v4 are DeepSeek shortcuts. /modelo takes the full model id."""
-    from hermes_swarm.model_catalog import valid_model_id
+    """/flash and /v4 are DeepSeek shortcuts. /hydrogen is Gemini 4 Hydrogen. /modelo takes the full model id."""
+    from hermes_swarm.model_catalog import HYDROGEN_MODEL, valid_model_id
 
     parts = text.strip().split()
     if not parts:
@@ -210,6 +210,8 @@ def parse_model_command(text: str) -> str | None:
         return PRO_MODEL
     if word == "/flash":
         return FLASH_MODEL
+    if word == "/hydrogen":
+        return HYDROGEN_MODEL
     if word == "/modelo" and len(parts) >= 2 and valid_model_id(parts[1]):
         return parts[1]
     return None
@@ -236,7 +238,7 @@ def model_reply(model: str) -> str:
     return (
         f"Modelo deste tópico: {label_for(model)} ({model}). "
         f"O padrão gravado continua {label_for(FLASH_MODEL)}. "
-        "/flash é DeepSeek V4 Flash e /v4 é DeepSeek V4 Pro."
+        "/flash é DeepSeek V4 Flash, /v4 é DeepSeek V4 Pro e /hydrogen é Gemini 4 Hydrogen."
     )
 
 
