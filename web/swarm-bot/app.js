@@ -8,7 +8,6 @@ const state = {
   transcriptPaging: { hasMore: false, loadingOlder: false },
   catalog: { models: [], favorites: [], chat_models: [], curated: [], tiers: [] },
   agentModels: { principal: "deepseek-flash", qa: "deepseek-flash", qa_enabled: false, qa_rounds: 1, available: [] },
-  qaArm: false,
   showAllModels: false,
   tierModalKind: "reasoning",
 };
@@ -782,13 +781,20 @@ function phaseLabel(data) {
   const images = Number(data.images) || 0;
   const files = Number(data.files) || 0;
   const elapsed = Number(data.elapsed) || 0;
-  const tail = [data.model, elapsed ? `${elapsed}s` : ""].filter(Boolean).join(" · ");
+  const modelLabel = data.model ? shortLabelOf(data.model) : "";
+  const tail = [modelLabel, elapsed ? `${elapsed}s` : ""].filter(Boolean).join(" · ");
   const extra = tail ? ` · ${tail}` : "";
   if (data.phase === "reading") {
     const count = images || files || 1;
     return `Reading ${count} ${count === 1 ? "image" : "images"} with Gemini…${extra}`;
   }
-  const words = { thinking: "Thinking", analyzing: "Analyzing", evaluating: "Evaluating", typing: "Typing" };
+  if (data.phase === "evaluating") {
+    return `QA Judge is reviewing the reply…${extra}`;
+  }
+  if (data.phase === "correcting") {
+    return `Applying QA feedback…${extra}`;
+  }
+  const words = { thinking: "Thinking", analyzing: "Analyzing", typing: "Typing" };
   return `${words[data.phase] || "Thinking"}…${extra}`;
 }
 
@@ -879,10 +885,9 @@ async function sendComposerMessage(text, files) {
         session: sessionKey(),
         staged,
         progress,
-        qa: state.qaArm || Boolean(state.agentModels.qa_enabled),
+        qa: Boolean(state.agentModels.qa_enabled),
       }),
     });
-    state.qaArm = false;
     drawQaArm();
     pendingFiles.splice(0, pendingFiles.length);
     $("message").value = "";
@@ -923,17 +928,168 @@ async function sendComposerMessage(text, files) {
 function drawQaArm() {
   const button = $("qa-arm");
   if (!button) return;
-  const name = shortLabelOf(state.agentModels.qa || "deepseek-flash");
-  const on = state.qaArm || Boolean(state.agentModels.qa_enabled);
-  button.textContent = on ? `QA Judge · ${name}` : "QA Judge";
-  button.title = on ? `QA Judge on · ${labelOf(state.agentModels.qa || "deepseek-flash")}` : "QA Judge off";
+  const judgeId = state.agentModels.qa || "deepseek-flash";
+  const name = shortLabelOf(judgeId);
+  const on = Boolean(state.agentModels.qa_enabled);
+  button.textContent = on ? `QA · ${name}` : "QA Judge";
+  button.title = on ? `QA Judge on · ${labelOf(judgeId)}` : "QA Judge off · open to choose judge";
   button.setAttribute("aria-pressed", on ? "true" : "false");
+  const toggle = $("qa-enabled-toggle");
+  const label = $("qa-toggle-label");
+  if (toggle) toggle.checked = on;
+  if (label) label.textContent = on ? "On" : "Off";
 }
 
-$("qa-arm").addEventListener("click", () => {
-  state.qaArm = !state.qaArm;
+function placeQaMenu() {
+  const menu = $("qa-menu");
+  const button = $("qa-arm");
+  if (!menu || !button) return;
+  const view = window.visualViewport;
+  const widthPx = view ? view.width : window.innerWidth;
+  const heightPx = view ? view.height : window.innerHeight;
+  const originTop = view ? view.offsetTop : 0;
+  const originLeft = view ? view.offsetLeft : 0;
+  const gutter = 8;
+  const rect = button.getBoundingClientRect();
+  const width = Math.min(420, widthPx - gutter * 2);
+  let left = rect.right - width;
+  left = Math.max(gutter, Math.min(left, widthPx - width - gutter));
+  let top = rect.top - 8;
+  const menuHeight = Math.min(360, heightPx - gutter * 2);
+  top = top - menuHeight;
+  if (top < originTop + gutter) {
+    top = rect.bottom + 8;
+  }
+  menu.style.top = `${Math.round(originTop + top)}px`;
+  menu.style.left = `${Math.round(originLeft + left)}px`;
+  menu.style.width = `${Math.round(width)}px`;
+  menu.style.maxHeight = `${Math.round(menuHeight)}px`;
+}
+
+function closeQaMenu() {
+  const menu = $("qa-menu");
+  if (menu) menu.hidden = true;
+  $("qa-arm")?.setAttribute("aria-expanded", "false");
+  const err = $("qa-menu-error");
+  if (err) err.hidden = true;
+}
+
+async function openQaMenu() {
+  const menu = $("qa-menu");
+  if (!menu) return;
+  if (!(state.catalog.tiers || []).length) {
+    try {
+      await loadCatalog();
+    } catch (error) {
+      /* tier list may stay empty if catalog failed */
+    }
+  }
+  closeModelMenu();
+  menu.hidden = false;
+  $("qa-arm")?.setAttribute("aria-expanded", "true");
+  placeQaMenu();
+  drawQaTierPairs();
   drawQaArm();
+}
+
+function drawQaTierPairs() {
+  const box = $("qa-tier-pairs");
+  const tiers = state.catalog.tiers || [];
+  if (!box) return;
+  box.innerHTML = "";
+  const principal = state.model || state.agentModels.principal || "";
+  for (const tier of tiers) {
+    const row = document.createElement("div");
+    row.className = "tier-pair-row";
+    const head = document.createElement("div");
+    head.className = "tier-pair-provider";
+    head.textContent = (tier.provider || "").toUpperCase();
+    row.appendChild(head);
+    const cols = document.createElement("div");
+    cols.className = "tier-pair-cols";
+    const addCol = (id, side, price, title, provider) => {
+      if (!id) return;
+      const col = document.createElement("button");
+      col.type = "button";
+      col.className = `tier-pair-cell tier-pair-${side}`;
+      if (id === principal) col.disabled = true;
+      if (id === state.agentModels.qa) col.classList.add("is-selected");
+      const priceText = price && price.length <= 14 ? price : priceSnippet(price || "");
+      col.innerHTML = `<span class="tier-pair-name">${escapeHtml(title || shortLabelOf(id))}</span><span class="tier-pair-price">${escapeHtml(priceText)}</span>`;
+      col.title = `${title || labelOf(id)} (${id})`;
+      col.addEventListener("click", () => pickQaJudge(id, provider || providerOf(id)));
+      cols.appendChild(col);
+    };
+    addCol(tier.economy, "economy", tier.economy_price, tier.economy_label, tier.economy_provider);
+    addCol(tier.advanced, "advanced", tier.advanced_price, tier.advanced_label, tier.advanced_provider);
+    row.appendChild(cols);
+    if (cols.childNodes.length) box.appendChild(row);
+  }
+}
+
+async function saveAgentQaModels(patch) {
+  const principal = state.agentModels.principal || state.model || "deepseek-flash";
+  const body = {
+    agent: state.current,
+    kind: "models",
+    principal,
+    qa: patch.qa ?? state.agentModels.qa ?? "deepseek-flash",
+    qa_enabled: patch.qa_enabled ?? Boolean(state.agentModels.qa_enabled),
+    qa_rounds: patch.qa_rounds ?? Number(state.agentModels.qa_rounds || 1),
+  };
+  const data = await api("/api/settings", { method: "POST", body: JSON.stringify(body) });
+  if (data.models) state.agentModels = data.models;
+  drawQaArm();
+}
+
+async function pickQaJudge(id, provider) {
+  const err = $("qa-menu-error");
+  const principal = state.model || state.agentModels.principal || "";
+  if (id && id === principal) {
+    if (err) {
+      err.textContent = "Judge cannot match the principal model.";
+      err.hidden = false;
+    }
+    return;
+  }
+  if (err) err.hidden = true;
+  state.agentModels = { ...state.agentModels, qa: id };
+  try {
+    await saveAgentQaModels({ qa: id, qa_enabled: true });
+    state.agentModels.qa_enabled = true;
+    drawQaArm();
+    closeQaMenu();
+  } catch (error) {
+    if (err) {
+      err.textContent = error.message || "Could not save judge model";
+      err.hidden = false;
+    }
+  }
+}
+
+$("qa-arm").addEventListener("click", (event) => {
+  event.stopPropagation();
+  const menu = $("qa-menu");
+  if (!menu.hidden) closeQaMenu();
+  else openQaMenu().catch(() => {});
 });
+
+$("qa-enabled-toggle")?.addEventListener("change", async (event) => {
+  event.stopPropagation();
+  const enabled = $("qa-enabled-toggle").checked;
+  try {
+    await saveAgentQaModels({ qa_enabled: enabled });
+  } catch (error) {
+    drawQaArm();
+    const err = $("qa-menu-error");
+    if (err) {
+      err.textContent = error.message || "Could not update QA setting";
+      err.hidden = false;
+    }
+  }
+});
+
+$("qa-menu")?.addEventListener("click", (event) => event.stopPropagation());
 
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -1551,12 +1707,16 @@ document.addEventListener("click", (event) => {
   if (!inside) $("add-menu").hidden = true;
   const inModel = $("model-menu")?.contains(event.target) || event.target === $("model-pill");
   if (!inModel) closeModelMenu();
+  const inQa = $("qa-menu")?.contains(event.target) || event.target === $("qa-arm") || event.target.closest?.(".qa-arm-wrap");
+  if (!inQa) closeQaMenu();
 });
 window.addEventListener("resize", () => {
   if (!$("model-menu")?.hidden) placeModelMenu();
+  if (!$("qa-menu")?.hidden) placeQaMenu();
 });
 window.visualViewport?.addEventListener("resize", () => {
   if (!$("model-menu")?.hidden) placeModelMenu();
+  if (!$("qa-menu")?.hidden) placeQaMenu();
 });
 $("sidebar-collapse").addEventListener("click", () => {
   const saved = readBox(sidebarKey);
@@ -1839,7 +1999,7 @@ function modelsHtml(agent, data) {
     <label>Principal model<select name="principal">${optionList(saved.principal || state.model || "deepseek-flash")}</select></label>
     <label>QA Judge model<select name="qa">${optionList(saved.qa || "deepseek-flash")}</select></label>
     <label class="check"><input name="qa_enabled" type="checkbox" ${saved.qa_enabled ? "checked" : ""}> QA Judge enabled</label>
-    <label>Rodadas QA<select name="qa_rounds"><option value="1" ${String(saved.qa_rounds || 1) === "1" ? "selected" : ""}>1</option><option value="2" ${String(saved.qa_rounds) === "2" ? "selected" : ""}>2</option></select></label>
+    <label>QA rounds<select name="qa_rounds"><option value="1" ${String(saved.qa_rounds || 1) === "1" ? "selected" : ""}>1</option><option value="2" ${String(saved.qa_rounds) === "2" ? "selected" : ""}>2</option></select></label>
     ${study}
     <button type="submit">Save models</button>
     <span class="info-save-status" role="status"></span>

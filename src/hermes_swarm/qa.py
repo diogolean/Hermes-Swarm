@@ -111,6 +111,7 @@ def run_qa_turn(
     skill_text: str,
     complete: CompleteFn,
     secrets: list[str] | None = None,
+    on_phase: Callable[[str, str], None] | None = None,
 ) -> dict[str, Any]:
     if principal == qa_model:
         raise QAError("principal and QA cannot be the same model")
@@ -121,11 +122,15 @@ def run_qa_turn(
     last_verdict: dict[str, Any] | None = None
     changed = ""
     for index in range(used_rounds):
+        if on_phase:
+            on_phase("evaluating", qa_model)
         judged = complete(qa_model, [{"role": "user", "content": judge_prompt(request, current, files, checklist)}])
         steps.append(_step("qa", qa_model, judged, secrets))
         last_verdict = parse_verdict(str(judged.get("text") or ""))
         if last_verdict["verdict"] != "review" or index > 0:
             break
+        if on_phase:
+            on_phase("correcting", principal)
         corrected = complete(
             principal,
             [{"role": "user", "content": correction_prompt(request, current, last_verdict)}],
@@ -148,7 +153,7 @@ def run_qa_turn(
 
 def format_qa_footer(result: dict[str, Any], principal: str, qa_model: str) -> str:
     verdict = result.get("verdict") or {}
-    label = "aprovar" if verdict.get("verdict") == "approve" else "revisar"
+    label = "approve" if verdict.get("verdict") == "approve" else "review"
     scores = verdict.get("scores") or {}
     score_line = ", ".join(f"{key} {value}" for key, value in scores.items()) or "—"
     errors = verdict.get("errors") or []
@@ -170,18 +175,18 @@ def format_qa_footer(result: dict[str, Any], principal: str, qa_model: str) -> s
     parts = [
         f"Judge ({qa_model}): {label}",
         f"Principal: {principal}",
-        f"Notas: {score_line}",
+        f"Scores: {score_line}",
     ]
     if error_lines:
-        parts.append("Erros:")
+        parts.append("Issues:")
         parts.extend(error_lines)
     if unsupported:
-        parts.append("Afirmações sem evidência:")
+        parts.append("Unsupported claims:")
         parts.extend(f"- {item}" for item in unsupported)
     if result.get("changed"):
-        parts.append("O que mudou: o principal reescreveu a resposta após o parecer.")
+        parts.append("Changes: the principal rewrote the reply after the judge review.")
     if step_lines:
-        parts.append("Etapas:")
+        parts.append("Steps:")
         parts.extend(step_lines)
     return "\n".join(parts)
 

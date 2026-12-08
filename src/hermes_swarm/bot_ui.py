@@ -1784,6 +1784,26 @@ class BotHandler(BaseHTTPRequestHandler):
                     catalog_rows = self._models_view().get("models") or []
                 except Exception:
                     catalog_rows = []
+
+                def chat_progress_hook(phase: str, model_name: str) -> None:
+                    if not progress:
+                        return
+                    image_count = int(vision.get("images") or 0)
+                    file_count = len(prepared or files)
+                    self._write_progress(progress, phase, model=model_name, images=image_count, files=file_count)
+                    if home is None or phase not in {"evaluating", "correcting"}:
+                        return
+                    add_step(
+                        home,
+                        profile,
+                        progress,
+                        "qa" if phase == "evaluating" else "correction",
+                        "running",
+                        model=model_name,
+                        detail="QA Judge is reviewing the reply." if phase == "evaluating" else "Applying QA feedback.",
+                        secrets=secrets,
+                    )
+
                 result = answer_agent(
                     self.directory,
                     home,
@@ -1801,6 +1821,7 @@ class BotHandler(BaseHTTPRequestHandler):
                     files=[Path(item[0]).name for item in (prepared or [])],
                     run_id=progress or "",
                     catalog_models=catalog_rows,
+                    progress_hook=chat_progress_hook if progress else None,
                 )
             except BotUIError as exc:
                 if progress and home is not None:
@@ -2482,6 +2503,7 @@ def answer_agent(
     complete: Callable | None = None,
     run_id: str = "",
     catalog_models: list | None = None,
+    progress_hook: Callable[[str, str], None] | None = None,
 ) -> dict:
     """One turn for this agent. The same session Telegram already uses."""
     from hermes_swarm.agent_models import load_agent_models
@@ -2513,7 +2535,7 @@ def answer_agent(
         model = overrides.get("principal") or panel_pick or session_model or default_principal
     else:
         model = overrides.get("principal") or default_principal or session_model
-    qa_model = overrides.get("qa") or str(saved["qa"])
+    qa_model = str(overrides.get("qa") or saved["qa"])
     qa_wanted = bool(qa or saved.get("qa_enabled") or overrides.get("qa"))
     if qa_wanted and model == qa_model:
         raise BotUIError("principal and QA cannot be the same model")
@@ -2683,6 +2705,7 @@ def answer_agent(
                 skill_text=skill_text,
                 complete=lambda chosen, payload: run_complete(chosen, payload, kind="judge"),
                 secrets=[api_key] if api_key else [],
+                on_phase=progress_hook,
             )
         except QAError as exc:
             raise BotUIError(str(exc)) from None

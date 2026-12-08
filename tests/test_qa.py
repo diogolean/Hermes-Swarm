@@ -112,10 +112,75 @@ def test_answer_agent_saves_qa_footer_with_mock_models(tmp_path: Path):
         complete=complete,
     )
     assert "Fixed with a.png" in result["reply"]
-    assert "Judge (deepseek-flash): revisar" in result["reply"]
+    assert "Judge (deepseek-flash): review" in result["reply"]
     assert result["qa"]["verdict"] == "review"
     assert calls[0] == "gemini-4-hydrogen"
     assert "deepseek-flash" in calls
+
+
+def test_answer_agent_reports_qa_progress_hook(tmp_path: Path):
+    from hermes_swarm.agent_models import save_agent_models
+    from hermes_swarm.model_catalog import HYDROGEN_MODEL
+
+    directory = AgentDirectory(tmp_path / "agents.json", tmp_path / "sessions.json", hermes_home=tmp_path)
+    agent = Agent(id="general", name="Cadu", description="", instructions="")
+    directory.agents["general"] = agent
+    save_agent_models(
+        tmp_path,
+        "general",
+        principal=HYDROGEN_MODEL,
+        qa="deepseek-flash",
+        qa_enabled=True,
+        qa_rounds=1,
+    )
+    phases: list[tuple[str, str]] = []
+
+    def complete(model: str, messages: list[dict[str, str]]) -> dict:
+        prompt = messages[-1]["content"]
+        if prompt.startswith("You are the QA judge"):
+            return {
+                "text": '{"scores": {"clarity": 8}, "errors": [], "unsupported_claims": [], "verdict": "approve"}',
+                "tokens": {"prompt": 4, "completion": 4},
+            }
+        return {"text": "Draft.", "tokens": {"prompt": 2, "completion": 2}}
+
+    answer_agent(
+        directory,
+        tmp_path,
+        agent,
+        "hello",
+        api_base="http://127.0.0.1:9",
+        api_key="",
+        opener=None,
+        qa=False,
+        complete=complete,
+        progress_hook=lambda phase, model: phases.append((phase, model)),
+    )
+    assert ("evaluating", "deepseek-flash") in phases
+
+
+def test_qa_turn_reports_evaluating_phase():
+    phases: list[tuple[str, str]] = []
+
+    def complete(model: str, messages: list[dict[str, str]]) -> dict:
+        del messages
+        return {
+            "text": '{"scores": {"evidence": 9}, "errors": [], "unsupported_claims": [], "verdict": "approve"}',
+            "tokens": {"prompt": 3, "completion": 2},
+        }
+
+    run_qa_turn(
+        request="hello",
+        reply="ok",
+        principal="gemini-4-hydrogen",
+        qa_model="deepseek-flash",
+        rounds=1,
+        files=[],
+        skill_text="",
+        complete=complete,
+        on_phase=lambda phase, model: phases.append((phase, model)),
+    )
+    assert phases == [("evaluating", "deepseek-flash")]
 
 
 def test_parse_verdict_rejects_unknown_status():

@@ -107,7 +107,23 @@
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 8-6.5 6.5a2.5 2.5 0 0 1-3.5-3.5L13 4.5a4 4 0 0 1 5.7 5.7L11.5 17.5a5.5 5.5 0 0 1-7.8-7.8L11 2.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
                 </button>
                 <textarea id="message" rows="3" placeholder="Message"></textarea>
-                <button id="qa-arm" class="qa-arm" type="button" aria-pressed="false" title="QA Judge off">QA Judge</button>
+                <div class="qa-arm-wrap">
+                  <button id="qa-arm" class="qa-arm" type="button" aria-haspopup="dialog" aria-expanded="false" aria-pressed="false" title="Choose QA Judge">QA Judge</button>
+                  <div id="qa-menu" class="qa-menu" hidden>
+                    <div class="qa-menu-head">
+                      <span class="qa-menu-title">QA Judge</span>
+                      <label class="qa-toggle">
+                        <span>QA</span>
+                        <input id="qa-enabled-toggle" type="checkbox">
+                        <span class="qa-toggle-track" aria-hidden="true"><i></i></span>
+                        <span id="qa-toggle-label">Off</span>
+                      </label>
+                    </div>
+                    <p class="qa-menu-hint">Economy · Advanced pairs (per provider)</p>
+                    <div id="qa-tier-pairs" class="tier-pairs qa-tier-pairs"></div>
+                    <p id="qa-menu-error" class="qa-menu-error" hidden></p>
+                  </div>
+                </div>
                 <button id="send" class="send" type="submit" aria-label="Send">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V6M7 11l5-5 5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
                 </button>
