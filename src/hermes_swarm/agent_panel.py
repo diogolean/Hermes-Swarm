@@ -63,7 +63,7 @@ def panel_view(home: Path, agent: Agent) -> dict:
         "mcp": [_public_mcp(item) for item in settings.get("mcp") or []],
         "toolsets": settings.get("toolsets") or {"enabled": [], "disabled": []},
         "activity": [{"role": item["role"], "text": item["text"][:280]} for item in messages[-12:]],
-        "run_logs": list_runs(home, agent.id, limit=8),
+        "run_logs": list_runs(home, agent.id, limit=16),
         "library": library_files(home, agent.id, session_id),
         "jobs": [_public_job(job) for job in _jobs(home, agent.id)],
         "models": public_agent_models(home, agent.id),

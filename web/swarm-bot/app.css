@@ -23,6 +23,7 @@
   --danger: #e07a72;
   --shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
   --composer-fade: linear-gradient(180deg, rgba(8, 8, 8, 0) 0%, rgba(8, 8, 8, 0.72) 48%, #080808 100%);
+  --chat-column-width: min(88%, 50rem);
   color-scheme: dark;
   font-family: "Segoe UI", "Helvetica Neue", sans-serif;
 }
@@ -360,10 +361,14 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 .model-results .model-row-price { flex: 0 0 auto; color: #8d8d8d; font-size: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .model-v4 { background: #1a1a1a; color: #ececec; border-color: #2c2c2c; }
 .model-v4.is-active, .model-v4:hover { background: #2a2a2a; color: #fff; border-color: #3a3a3a; }
-.chat-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.chat-body {
+  flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
+  align-items: center;
+}
 .transcript {
   flex: 1; overflow-x: hidden; overflow-y: auto;
-  padding: 18px clamp(12px, 3vw, 28px) 48px;
+  width: 100%; max-width: var(--chat-column-width);
+  padding: 18px 0 48px;
   display: flex; flex-direction: column; gap: 20px; align-items: stretch;
   min-height: 0;
 }
@@ -374,7 +379,10 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   background: #080808;
 }
 .boot-loading .dots i { background: #6a6a6a; }
-.composer-stack { position: relative; flex-shrink: 0; z-index: 2; }
+.composer-stack {
+  position: relative; flex-shrink: 0; z-index: 2;
+  width: 100%; max-width: var(--chat-column-width);
+}
 .composer-fade {
   pointer-events: none; position: absolute; left: 0; right: 0; top: -64px; height: 64px;
   background: var(--composer-fade);
@@ -399,6 +407,8 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   line-height: 1.5;
 }
 .bubble.assistant {
+  width: 100%;
+  max-width: 100%;
   background: var(--chat-bg);
   border: 1px solid var(--herdz-turquoise-border);
   box-shadow: none;
@@ -507,7 +517,7 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   0%, 70%, 100% { background: #3a3a3a; opacity: 0.4; transform: scale(0.8); }
   35% { background: #f5f5f5; opacity: 1; transform: scale(1); }
 }
-.composer { display: flex; gap: 8px; padding: 0 16px 16px; border-top: 0; align-items: stretch; }
+.composer { display: flex; gap: 8px; padding: 0 0 16px; border-top: 0; align-items: stretch; width: 100%; }
 .input-shell { flex: 1; display: grid; gap: 6px; background: var(--shell-bg); border: 1px solid var(--shell-line); border-radius: 24px; padding: 8px 8px 8px 6px; min-width: 0; }
 .input-row { display: flex; gap: 4px; align-items: flex-end; min-width: 0; flex-wrap: nowrap; }
 .input-row .qa-arm-wrap { flex: 0 0 auto; align-self: flex-end; margin-bottom: 2px; }

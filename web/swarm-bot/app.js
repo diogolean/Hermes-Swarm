@@ -169,7 +169,50 @@ function splitAssistantMessage(text) {
     if (!meta.modelLine) meta.modelLine = `${using[1].trim()} (${using[2].trim()})`;
     body = body.slice(using[0].length);
   }
-  return { body: body.trim(), meta, qaTail: qaSplit[1] ? `QA (${qaSplit.slice(1).join("QA (")}` : "" };
+  body = body.replace(/^\s*Model for this turn:\s*.+$/gim, "").replace(/\n{3,}/g, "\n\n").trim();
+  if (!meta.modelLine) {
+    const inline = body.match(/^Model for this turn:\s*(.+)$/im);
+    if (inline) {
+      meta.modelLine = inline[1].trim();
+      body = body.replace(/^Model for this turn:\s*.+$/gim, "").trim();
+    }
+  }
+  return { body, meta, qaTail: qaSplit[1] ? `QA (${qaSplit.slice(1).join("QA (")}` : "" };
+}
+
+function modelFooterLabel(modelLine, vision) {
+  let model = (modelLine || "").trim().replace(/^model for this turn:\s*/i, "");
+  const bits = [];
+  if (model) bits.push(`Model for this turn: ${model}`);
+  else if (vision) bits.push(vision);
+  else bits.push("Model for this turn: (metadata pending)");
+  if (vision && model) bits.push(vision);
+  return bits.join(" · ");
+}
+
+function mergeTranscriptRows(fetched, local) {
+  const byId = new Map();
+  for (const row of fetched || []) {
+    if (row && row.id) byId.set(String(row.id), row);
+  }
+  for (const row of local || []) {
+    if (!row) continue;
+    if (row.id) {
+      const key = String(row.id);
+      const merged = { ...(byId.get(key) || {}), ...row };
+      merged.run_id = row.run_id || byId.get(key)?.run_id || "";
+      byId.set(key, merged);
+    }
+  }
+  const ordered = [...byId.entries()]
+    .sort((a, b) => Number(a[0]) - Number(b[0]))
+    .map(([, row]) => row);
+  for (const row of local || []) {
+    if (!row || row.id) continue;
+    const exists = ordered.some((item) => item.role === row.role && item.text === row.text);
+    if (!exists) ordered.push(row);
+  }
+  return ordered;
 }
 
 function reconcileUserDisplay(messages, shown) {
@@ -212,9 +255,10 @@ function ensureTranscriptTurn(messages, { shown, reply, runId }) {
   return next.concat([turn]);
 }
 
-async function loadTranscript() {
-  const data = await api(`/api/transcript?agent=${encodeURIComponent(state.current)}&limit=80`);
-  state.transcript = data.messages || [];
+async function loadTranscript({ preserveLocal } = {}) {
+  const local = preserveLocal ? history().slice() : [];
+  const data = await api(`/api/transcript?agent=${encodeURIComponent(state.current)}&limit=120`);
+  state.transcript = preserveLocal ? mergeTranscriptRows(data.messages || [], local) : data.messages || [];
   state.transcriptPaging.hasMore = Boolean(data.has_more);
   state.transcriptPaging.loadingOlder = false;
   state.hermesSession = data.session || "";
@@ -358,15 +402,9 @@ function errorFixHint(message) {
 
 function turnMetaHtml(item, meta) {
   if (item.role !== "assistant") return "";
-  const model = meta.modelLine
-    ? `Model for this turn: ${meta.modelLine}`
-    : meta.vision
-      ? meta.vision
-      : "";
-  if (!model && !item.run_id) return meta.vision ? `<p class="vision-seal">${escapeHtml(meta.vision)}</p>` : "";
+  const label = modelFooterLabel(meta.modelLine, meta.vision);
   const runId = item.run_id ? escapeHtml(item.run_id) : "";
-  const vision = meta.vision && model !== meta.vision ? `<p class="vision-seal">${escapeHtml(meta.vision)}</p>` : "";
-  return `${vision}<footer class="turn-meta"><span class="turn-meta-model">${escapeHtml(model || "Model for this turn: (metadata pending)")}</span><button type="button" class="turn-meta-log" data-run-log="${runId}" ${runId ? "" : "disabled"} title="Open execution log">View log</button></footer>`;
+  return `<footer class="turn-meta"><span class="turn-meta-model">${escapeHtml(label)}</span><button type="button" class="turn-meta-log" data-run-log="${runId}" ${runId ? "" : "disabled"} title="Open execution log in the right panel">View log</button></footer>`;
 }
 
 function bubbleHtml(item) {
@@ -1090,8 +1128,11 @@ async function sendComposerMessage(text, files) {
     if (data.model_mismatch) {
       setStatus("Model mismatch: the API served a different model than selected. See the reply and Logs.", true);
     }
-    await loadTranscript();
-    state.transcript = ensureTranscriptTurn(history(), { shown, reply: data.reply, runId: data.run_id || activeChat?.progress || "" });
+    const localTail = history();
+    await loadTranscript({ preserveLocal: true });
+    const runId = data.run_id || progress || "";
+    state.transcript = ensureTranscriptTurn(history(), { shown, reply: data.reply, runId });
+    drawTranscript();
     bumpAgent(state.current);
     lastRetry = null;
     lastFix = null;
@@ -1317,8 +1358,7 @@ $("transcript").addEventListener("scroll", () => {
 $("transcript").addEventListener("click", async (event) => {
   const logButton = event.target.closest("[data-run-log]");
   if (logButton && !logButton.disabled) {
-    infoState.runFocus = logButton.dataset.runLog || "";
-    await openInfo("runlog");
+    await openRunLog(logButton.dataset.runLog || "");
     return;
   }
   if (event.target.closest("[data-fix-now]")) {
@@ -2240,6 +2280,36 @@ async function openInfo(tab, agentId) {
   $("info-toggle").setAttribute("aria-pressed", "true");
   saveInfo();
   await loadInfo();
+}
+
+async function openRunLog(runId) {
+  const id = (runId || "").trim();
+  if (!id) return;
+  infoState.runFocus = id;
+  infoState.tab = "runlog";
+  $("info-panel").hidden = false;
+  $("app").classList.add("has-info");
+  $("info-toggle").setAttribute("aria-pressed", "true");
+  saveInfo();
+  await loadInfo();
+  let target = $("info-body").querySelector(`details[data-run-id="${id}"]`);
+  if (!target) {
+    try {
+      const row = await api(`/api/run-log?agent=${encodeURIComponent(state.current)}&run=${encodeURIComponent(id)}`);
+      if (row.run && infoState.data) {
+        const others = (infoState.data.run_logs || []).filter((item) => item.id !== id);
+        infoState.data.run_logs = [row.run, ...others];
+        renderInfo();
+        target = $("info-body").querySelector(`details[data-run-id="${id}"]`);
+      }
+    } catch (error) {
+      $("info-error").textContent = error.message || "Could not load run log";
+    }
+  }
+  if (target) {
+    target.open = true;
+    target.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
 }
 
 function closeInfo() {
