@@ -31,12 +31,44 @@ function applyTheme(mode) {
   const theme = mode === "light" ? "light" : "dark";
   document.documentElement.dataset.theme = theme;
   localStorage.setItem("swarm-theme", theme);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = theme === "light" ? "#e8edf1" : "#000000";
+  const toggle = $("theme-toggle");
+  if (toggle) {
+    const light = theme === "light";
+    toggle.title = light ? "Modo escuro" : "Modo claro";
+    toggle.setAttribute("aria-label", light ? "Ativar modo escuro" : "Ativar modo claro");
+  }
+}
+
+function setComposerBusy(busy) {
+  $("composer")?.classList.toggle("is-busy", busy);
+  for (const id of ["chat-stop", "send-stop"]) {
+    const button = $(id);
+    if (button) button.hidden = !busy;
+  }
+}
+
+async function stopActiveChat() {
+  if (!activeChat) return;
+  activeChat.abort.abort();
+  try {
+    await api("/api/chat/cancel", {
+      method: "POST",
+      body: JSON.stringify({ id: activeChat.progress, agent: state.current }),
+    });
+  } catch (error) {
+    /* server may already be done */
+  }
+  setStatus("Stopping…", true);
 }
 
 applyTheme(localStorage.getItem("swarm-theme") || "dark");
 $("theme-toggle")?.addEventListener("click", () => {
   applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
 });
+$("chat-stop")?.addEventListener("click", () => stopActiveChat());
+$("send-stop")?.addEventListener("click", () => stopActiveChat());
 
 function escapeHtml(text) {
   return text.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
@@ -892,7 +924,7 @@ async function sendComposerMessage(text, files) {
   growMessage();
   drawTranscript();
   $("send").disabled = true;
-  $("chat-stop").hidden = false;
+  setComposerBusy(true);
   setStatus(attachments.length ? `Uploading ${attachments.length} ${attachments.length === 1 ? "file" : "files"}…` : "Thinking…");
   const progress = (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}`).replace(/-/g, "").slice(0, 32);
   const abort = new AbortController();
@@ -977,25 +1009,12 @@ async function sendComposerMessage(text, files) {
     stop.done = true;
     await watch;
     activeChat = null;
-    $("chat-stop").hidden = true;
+    setComposerBusy(false);
     $("send").disabled = false;
     drawTranscript();
   }
 }
 
-$("chat-stop")?.addEventListener("click", async () => {
-  if (!activeChat) return;
-  activeChat.abort.abort();
-  try {
-    await api("/api/chat/cancel", {
-      method: "POST",
-      body: JSON.stringify({ id: activeChat.progress, agent: state.current }),
-    });
-  } catch (error) {
-    /* server may already be done */
-  }
-  setStatus("Stopping…", true);
-});
 
 function drawQaArm() {
   const button = $("qa-arm");
