@@ -1128,11 +1128,25 @@ async function sendComposerMessage(text, files) {
     if (data.model_mismatch) {
       setStatus("Model mismatch: the API served a different model than selected. See the reply and Logs.", true);
     }
-    const localTail = history();
-    await loadTranscript({ preserveLocal: true });
     const runId = data.run_id || progress || "";
-    state.transcript = ensureTranscriptTurn(history(), { shown, reply: data.reply, runId });
-    drawTranscript();
+    const turnPatch = { shown, reply: data.reply, runId };
+    async function refreshTranscriptFromServer() {
+      const local = history().slice();
+      await loadTranscript({ preserveLocal: true });
+      state.transcript = ensureTranscriptTurn(history(), turnPatch);
+      const hadReply = local.some((item) => item.role === "assistant" && assistantStampKey(item.text) === assistantStampKey(data.reply));
+      const hasReply = history().some((item) => item.role === "assistant" && assistantStampKey(item.text) === assistantStampKey(data.reply));
+      if (!hasReply && (data.reply || "").trim()) {
+        state.transcript = mergeTranscriptRows(history(), local.concat([
+          { role: "user", text: shown },
+          { role: "assistant", text: data.reply, run_id: runId },
+        ]));
+      }
+      drawTranscript();
+      return hadReply || hasReply;
+    }
+    await refreshTranscriptFromServer();
+    window.setTimeout(() => refreshTranscriptFromServer(), 700);
     bumpAgent(state.current);
     lastRetry = null;
     lastFix = null;
