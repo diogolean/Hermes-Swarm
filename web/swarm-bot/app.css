@@ -425,6 +425,35 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   box-shadow: none;
   text-align: left;
 }
+.chat-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: fit-content;
+  max-width: min(88%, 50rem);
+  align-self: flex-start;
+}
+.chat-turn .bubble {
+  align-self: stretch;
+  width: 100%;
+  max-width: 100%;
+  margin-left: 0;
+}
+.chat-turn .bubble.user {
+  text-align: left;
+}
+.see-more {
+  border: 0;
+  background: transparent;
+  color: var(--herdz-turquoise);
+  font-size: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  padding: 0;
+  cursor: pointer;
+}
+.see-more:hover { color: #7ed4da; }
 .bubble pre, .bubble code { font-family: ui-monospace, monospace; }
 .bubble code {
   overflow-wrap: anywhere;
@@ -508,14 +537,9 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   0%, 70%, 100% { background: #3a3a3a; opacity: 0.4; transform: scale(0.8); }
   35% { background: #f5f5f5; opacity: 1; transform: scale(1); }
 }
-.composer {
-  display: flex; gap: 8px;
-  padding: 0 clamp(12px, 3vw, 28px) 16px;
-  border-top: 0; align-items: stretch; width: 100%; box-sizing: border-box;
-}
+.composer { display: flex; gap: 8px; padding: 0 16px 16px; border-top: 0; align-items: stretch; }
 .input-shell {
   flex: 1; display: grid; gap: 6px;
-  width: 100%; max-width: min(88%, 50rem);
   background: var(--shell-bg);
   border: 1px solid var(--shell-line);
   border-radius: 24px; padding: 8px 8px 8px 6px; min-width: 0;
@@ -867,8 +891,8 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
   .model-switch { margin-left: 0; max-width: none; flex: 1 1 140px; min-width: 0; }
   .model-pill--active { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .transcript { gap: 16px; padding-inline: 10px; }
-  .composer { padding-inline: 10px; }
-  .input-shell { max-width: min(94%, 50rem); }
+  .composer { padding: 0 10px max(10px, env(safe-area-inset-bottom)); }
+  .chat-turn { max-width: min(94%, 50rem); }
   .bubble { max-width: 94%; }
   .bubble.assistant { max-width: min(94%, 50rem); }
   .bubble.user { max-width: 88%; }

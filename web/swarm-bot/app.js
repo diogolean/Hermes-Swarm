@@ -7,6 +7,7 @@ const state = {
   transcript: [],
   transcriptPaging: { hasMore: false, loadingOlder: false },
   transcriptScrollPending: false,
+  expandedUser: new Set(),
   catalog: { models: [], favorites: [], chat_models: [], curated: [], tiers: [] },
   agentModels: { principal: "deepseek-flash", qa: "deepseek-flash", qa_enabled: false, qa_rounds: 1, available: [] },
   showAllModels: false,
@@ -407,7 +408,22 @@ function turnMetaHtml(item, meta) {
   return `<footer class="turn-meta"><span class="turn-meta-model">${escapeHtml(label)}</span><button type="button" class="turn-meta-log" data-run-log="${runId}" ${runId ? "" : "disabled"} title="Open execution log in the right panel">View log</button></footer>`;
 }
 
-function bubbleHtml(item) {
+const USER_PREVIEW_CHARS = 520;
+
+function userMessageKey(item, index) {
+  return item.id ? String(item.id) : `local:${index}:${item.role}`;
+}
+
+function userBubbleHtml(item, index) {
+  const text = item.text || "";
+  const key = userMessageKey(item, index);
+  if (text.length <= USER_PREVIEW_CHARS || state.expandedUser.has(key)) {
+    return escapeHtml(text);
+  }
+  return `${escapeHtml(text.slice(0, USER_PREVIEW_CHARS))}… <button type="button" class="see-more" data-expand-user="${escapeHtml(key)}">See more</button>`;
+}
+
+function bubbleHtml(item, index) {
   const text = item.text || "";
   if (item.role === "error") {
     return `<p class="chat-error">${escapeHtml(text)}</p><div class="chat-error-actions"><button type="button" class="chat-retry" data-retry="1">Retry</button><button type="button" class="chat-fix" data-fix-now="1">Fix Now</button></div>`;
@@ -418,7 +434,37 @@ function bubbleHtml(item) {
     const qa = split.qaTail ? `<aside class="qa-card"><strong>Judge</strong><pre>${escapeHtml(split.qaTail)}</pre></aside>` : "";
     return rendered + qa + turnMetaHtml(item, split.meta);
   }
+  if (item.role === "user") return userBubbleHtml(item, index);
   return escapeHtml(text);
+}
+
+function groupTranscriptTurns(items) {
+  const turns = [];
+  let index = 0;
+  while (index < items.length) {
+    const item = items[index];
+    if (item.role === "user") {
+      const assistant = items[index + 1]?.role === "assistant" ? items[index + 1] : null;
+      turns.push({ user: item, assistant, userIndex: index, assistantIndex: assistant ? index + 1 : -1 });
+      index += assistant ? 2 : 1;
+      continue;
+    }
+    turns.push({ user: null, assistant: item, userIndex: -1, assistantIndex: index });
+    index += 1;
+  }
+  return turns;
+}
+
+function turnToHtml(turn) {
+  if (turn.user && turn.assistant) {
+    return `<div class="chat-turn">${bubbleArticle(turn.user, turn.userIndex)}${bubbleArticle(turn.assistant, turn.assistantIndex)}</div>`;
+  }
+  if (turn.user) return `<div class="chat-turn">${bubbleArticle(turn.user, turn.userIndex)}</div>`;
+  return bubbleArticle(turn.assistant, turn.assistantIndex);
+}
+
+function bubbleArticle(item, index) {
+  return `<article class="bubble ${item.role}" ${item.id ? `data-id="${escapeHtml(item.id)}"` : ""}>${bubbleHtml(item, index)}</article>`;
 }
 
 function drawTranscript({ preserveScroll, prevHeight, prevTop } = {}) {
@@ -428,9 +474,9 @@ function drawTranscript({ preserveScroll, prevHeight, prevTop } = {}) {
     : state.transcriptPaging.hasMore
       ? `<p class="transcript-older">Scroll up for earlier messages</p>`
       : "";
-  const body = items.map((item) => `
-    <article class="bubble ${item.role}" ${item.id ? `data-id="${escapeHtml(item.id)}"` : ""}>${bubbleHtml(item)}</article>
-  `).join("") || `<p class="empty-chat">No messages yet.</p>`;
+  const body = items.length
+    ? groupTranscriptTurns(items).map((turn) => turnToHtml(turn)).join("")
+    : `<p class="empty-chat">No messages yet.</p>`;
   $("transcript").innerHTML = head + body;
   if (preserveScroll && prevHeight != null) {
     const box = $("transcript");
@@ -1368,6 +1414,12 @@ $("transcript").addEventListener("scroll", () => {
 }, { passive: true });
 
 $("transcript").addEventListener("click", async (event) => {
+  const more = event.target.closest("[data-expand-user]");
+  if (more) {
+    state.expandedUser.add(more.dataset.expandUser || "");
+    drawTranscript();
+    return;
+  }
   const logButton = event.target.closest("[data-run-log]");
   if (logButton && !logButton.disabled) {
     await openRunLog(logButton.dataset.runLog || "");
