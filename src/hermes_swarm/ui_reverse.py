@@ -332,6 +332,7 @@ def run_study(
     review_model: str = REVIEW_MODEL,
     reasoning_effort: str = "high",
     method_skill: str = "",
+    on_progress: Callable[[str, int, int], None] | None = None,
 ) -> dict[str, object]:
     """Describe each screenshot, review the flow, then write BUILD.md."""
     jobs = list_images(path)
@@ -360,6 +361,8 @@ def run_study(
     vision_out = 0
     vision_gaps = 0
     for index, job in enumerate(jobs, start=1):
+        if on_progress is not None:
+            on_progress("vision", index, len(jobs))
         described, pin, pout, had_usage = _describe(job, index, gemini_key, opener, options["vision_model"])
         if had_usage:
             vision_in += pin

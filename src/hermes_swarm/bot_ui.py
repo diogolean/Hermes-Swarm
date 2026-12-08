@@ -988,6 +988,27 @@ class BotHandler(BaseHTTPRequestHandler):
             raise BotUIError("study output is not configured")
         return home
 
+    def _reconcile_study_state(self) -> str:
+        from hermes_swarm.study_activity import reconcile_stale_study
+
+        home = getattr(self, "hermes_home", None) or self.directory.hermes_home
+        if home is None:
+            return ""
+        reason = reconcile_stale_study(home, self.study_state)
+        if not reason:
+            return ""
+        try:
+            from hermes_swarm.run_log import add_step, begin_run
+            import secrets as sec
+
+            run_id = sec.token_hex(16)
+            begin_run(home, "ui-reverse", run_id, model="", message="study reconcile")
+            add_step(home, "ui-reverse", run_id, "study", "error", error=reason, detail="orphan cleared")
+        except Exception:
+            pass
+        print(f"panel study reconcile {reason}", file=sys.stderr)
+        return reason
+
     def _study_view(self) -> dict:
         state = getattr(self, "study_state", None) or {"state": "idle"}
         view = {
@@ -1041,8 +1062,11 @@ class BotHandler(BaseHTTPRequestHandler):
         stamp = time.strftime("%Y%m%d%H%M%S")
         source = write_upload(parse_upload(self.headers.get("Content-Type") or "", body), home / "ui-reverse" / "inbox" / stamp)
         output = home / "ui-reverse" / "out" / "panel-latest"
+        from hermes_swarm.study_activity import clear_study, study_is_live, touch_study
+
+        self._reconcile_study_state()
         state = self.study_state
-        if state.get("state") == "running":
+        if study_is_live(home, state):
             raise BotUIError("a study is already running")
         state.clear()
         state.update(
@@ -1054,6 +1078,7 @@ class BotHandler(BaseHTTPRequestHandler):
                 "reasoning_effort": options["reasoning_effort"],
             }
         )
+        touch_study(home, phase="starting", detail=source.name)
 
         def job() -> None:
             try:
@@ -1082,6 +1107,8 @@ class BotHandler(BaseHTTPRequestHandler):
                 if key and key in text:
                     text = "study failed"
                 state.update({"state": "error", "error": text[:240]})
+            finally:
+                clear_study(home)
 
         threading.Thread(target=job, daemon=True).start()
         self._json(202, self._study_view())
@@ -1231,6 +1258,11 @@ class BotHandler(BaseHTTPRequestHandler):
             method_skill = load_skill(home, "ui-reverse", "res")
         except SkillNotFound as exc:
             raise BotUIError(str(exc)) from None
+        from hermes_swarm.study_activity import touch_study
+
+        def on_progress(phase: str, index: int, total: int) -> None:
+            touch_study(home, phase=phase, detail=f"{index}/{total}")
+
         return run_study(
             source,
             output,
@@ -1241,6 +1273,7 @@ class BotHandler(BaseHTTPRequestHandler):
             review_model=chosen["review_model"],
             reasoning_effort=chosen["reasoning_effort"],
             method_skill=method_skill,
+            on_progress=on_progress,
         )
 
     def _usage_view(self) -> None:
@@ -1881,10 +1914,13 @@ class BotHandler(BaseHTTPRequestHandler):
                 notes.append((name, host))
         if not images:
             return
-        state = self.study_state
-        if state.get("state") == "running":
-            return
+        from hermes_swarm.study_activity import clear_study, study_is_live, touch_study
+
         home = self._study_home()
+        self._reconcile_study_state()
+        state = self.study_state
+        if study_is_live(home, state):
+            return
         inbox = home / "ui-reverse" / "inbox" / f"panel-{time.strftime('%Y%m%d%H%M%S')}"
         inbox.mkdir(parents=True, exist_ok=True)
         for name, host in images + notes:
@@ -1904,6 +1940,7 @@ class BotHandler(BaseHTTPRequestHandler):
                 "reasoning_effort": options["reasoning_effort"],
             }
         )
+        touch_study(home, phase="starting", detail=inbox.name)
 
         def job() -> None:
             try:
@@ -1932,6 +1969,8 @@ class BotHandler(BaseHTTPRequestHandler):
                 if key and key in text:
                     text = "study failed"
                 state.update({"state": "error", "error": text[:240]})
+            finally:
+                clear_study(home)
 
         threading.Thread(target=job, daemon=True).start()
 
@@ -2280,6 +2319,9 @@ class BotHandler(BaseHTTPRequestHandler):
 
     def _guard(self, action: Callable[[], None]) -> None:
         try:
+            if not getattr(self, "_study_reconciled_once", False):
+                self._reconcile_study_state()
+                self._study_reconciled_once = True
             self._user()
             action()
         except BotUIError as exc:
