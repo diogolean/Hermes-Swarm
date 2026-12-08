@@ -843,6 +843,9 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/attachments/file":
             self._guard(self._attachments_file)
             return
+        if path == "/api/attachments/archive":
+            self._guard(self._attachments_archive)
+            return
         if path == "/api/connections":
             self._guard(lambda: self._json(200, self._connections_view()))
             return
@@ -1641,6 +1644,36 @@ class BotHandler(BaseHTTPRequestHandler):
                 }
             )
         self._json(200, {"id": token, "count": len(files), "files": files})
+
+    def _attachments_archive(self) -> None:
+        import io
+        import zipfile
+
+        from hermes_swarm.attachments import AttachmentError, load_staged
+
+        query = parse_qs(urlparse(self.path).query)
+        token = (query.get("id") or [""])[0].strip()
+        home = getattr(self, "hermes_home", None)
+        if home is None:
+            raise BotUIError("attachments are not available")
+        try:
+            prepared = load_staged(home, token)
+        except AttachmentError as exc:
+            raise BotUIError(str(exc)) from None
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+            for name, data, host, _container in prepared:
+                label = Path(name).name
+                payload = data if data else Path(host).read_bytes()
+                archive.writestr(label, payload)
+        payload = buffer.getvalue()
+        filename = f"hermes-attachments-{token[:8]}.zip"
+        self._send(
+            200,
+            payload,
+            "application/zip",
+            {"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
 
     def _attachments_file(self) -> None:
         from hermes_swarm.attachments import AttachmentError, load_staged

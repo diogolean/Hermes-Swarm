@@ -221,7 +221,12 @@ def citation(prepared: list[tuple[str, bytes, str, str]], *, browse_id: str = ""
             folder = str(Path(item[2]).parent)
             break
     where = f" (host folder: {folder})" if folder else ""
-    browse_bit = f" Browse/download: /api/attachments/browse?id={browse_id}" if browse_id else ""
+    browse_bit = (
+        f" Browse/download: /api/attachments/browse?id={browse_id}"
+        f" · Zip: /api/attachments/archive?id={browse_id}"
+        if browse_id
+        else ""
+    )
     return f"Files saved on the Hermes host{where}: {label}.{browse_bit}"
 
 
