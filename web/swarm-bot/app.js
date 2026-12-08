@@ -6,6 +6,7 @@ const state = {
   creating: false,
   transcript: [],
   transcriptPaging: { hasMore: false, loadingOlder: false },
+  transcriptScrollPending: false,
   catalog: { models: [], favorites: [], chat_models: [], curated: [], tiers: [] },
   agentModels: { principal: "deepseek-flash", qa: "deepseek-flash", qa_enabled: false, qa_rounds: 1, available: [] },
   showAllModels: false,
