@@ -297,12 +297,10 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   35% { background: #f5f5f5; opacity: 1; transform: scale(1); }
 }
 .composer { display: flex; gap: 8px; padding: 0 16px 16px; border-top: 0; align-items: stretch; }
-.composer.is-busy #chat-stop { display: inline-flex !important; }
 .input-shell { flex: 1; display: grid; gap: 6px; background: var(--shell-bg); border: 1px solid var(--shell-line); border-radius: 24px; padding: 8px 8px 8px 6px; min-width: 0; }
 .input-row { display: flex; gap: 4px; align-items: flex-end; min-width: 0; }
 .composer-toolbar { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; padding: 2px 2px 0 4px; }
-.composer-send-col { display: flex; flex-direction: column; align-items: stretch; gap: 6px; flex: 0 0 auto; }
-.composer-send-col .send { align-self: flex-end; }
+.composer-send-col { display: flex; flex-direction: row; align-items: flex-end; gap: 6px; flex: 0 0 auto; }
 .clip, #composer .send {
   width: 34px; height: 34px; border-radius: 50%; border: 0; background: transparent; color: #d0d0d0;
   display: grid; place-items: center; padding: 0; flex: 0 0 auto;
@@ -316,12 +314,14 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 .qa-arm[aria-pressed="true"] { background: #f2f2f2; color: #111; border-color: #f2f2f2; }
 .chat-stop {
   border: 1px solid #8a4040; background: #3a1818; color: #ffc8c8; border-radius: 999px;
-  padding: 4px 12px; font-size: 12px; min-height: 34px; flex: 0 0 auto; font-weight: 650;
-  display: none;
+  padding: 4px 12px; font-size: 12px; min-height: 34px; min-width: 52px; flex: 0 0 auto; font-weight: 650;
+  display: inline-flex; align-items: center; justify-content: center;
 }
-.chat-stop--status { display: none; min-height: 28px; font-size: 11px; padding: 2px 10px; }
+.chat-stop:disabled { opacity: 0.45; cursor: not-allowed; filter: grayscale(0.35); }
+.chat-stop:not(:disabled):hover { background: #4f2020; }
+.composer.is-busy .chat-stop:not(:disabled) { box-shadow: 0 0 0 1px rgba(255, 160, 160, 0.35); }
+.chat-stop--status { min-height: 28px; font-size: 11px; padding: 2px 10px; }
 .send-status:not([hidden]) .chat-stop--status:not([hidden]) { display: inline-flex !important; align-items: center; }
-.chat-stop:hover { background: #4f2020; }
 :root[data-theme="light"] .chat-stop { border-color: #c77; background: #fdeaea; color: #8b1c1c; }
 :root[data-theme="light"] .chat-stop:hover { background: #f8d6d6; }
 .qa-arm-wrap { position: relative; flex: 0 0 auto; }

@@ -43,14 +43,14 @@ function applyTheme(mode) {
 
 function setComposerBusy(busy) {
   $("composer")?.classList.toggle("is-busy", busy);
-  for (const id of ["chat-stop", "send-stop"]) {
-    const button = $(id);
-    if (button) button.hidden = !busy;
-  }
+  const stop = $("chat-stop");
+  if (stop) stop.disabled = !busy;
+  const sendStop = $("send-stop");
+  if (sendStop) sendStop.hidden = !busy;
 }
 
 async function stopActiveChat() {
-  if (!activeChat) return;
+  if (!activeChat || $("chat-stop")?.disabled) return;
   activeChat.abort.abort();
   try {
     await api("/api/chat/cancel", {
