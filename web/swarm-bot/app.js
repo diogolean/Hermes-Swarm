@@ -555,6 +555,35 @@ function findAssistantForCopy(copyKey) {
   return row?.role === "assistant" ? row : null;
 }
 
+let copyToastHideTimer = 0;
+let copyToastRemoveTimer = 0;
+
+function showCopyToast() {
+  let toast = $("copy-toast");
+  if (!toast) {
+    toast = document.createElement("div");
+    toast.id = "copy-toast";
+    toast.className = "copy-toast";
+    toast.setAttribute("role", "status");
+    toast.setAttribute("aria-live", "polite");
+    toast.textContent = "Copied to clipboard";
+    document.body.appendChild(toast);
+  }
+  clearTimeout(copyToastHideTimer);
+  clearTimeout(copyToastRemoveTimer);
+  toast.hidden = false;
+  toast.classList.remove("is-out");
+  toast.classList.add("is-visible");
+  copyToastHideTimer = window.setTimeout(() => {
+    toast.classList.remove("is-visible");
+    toast.classList.add("is-out");
+    copyToastRemoveTimer = window.setTimeout(() => {
+      toast.hidden = true;
+      toast.classList.remove("is-out");
+    }, 380);
+  }, 1800);
+}
+
 async function copyAssistantMessage(copyKey, button) {
   const item = findAssistantForCopy(copyKey);
   const text = assistantPlaintext(item);
@@ -572,6 +601,7 @@ async function copyAssistantMessage(copyKey, button) {
     document.execCommand("copy");
     area.remove();
   }
+  showCopyToast();
   if (button) {
     button.classList.add("is-copied");
     window.setTimeout(() => button.classList.remove("is-copied"), 1400);
