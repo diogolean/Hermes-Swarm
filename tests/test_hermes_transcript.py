@@ -22,6 +22,7 @@ from hermes_swarm.hermes_transcript import (
     read_transcript_page,
     resolve_chat_target,
     save_panel_export_link,
+    save_panel_run_link,
     telegram_session_key,
 )
 
@@ -173,6 +174,21 @@ def test_delete_panel_message_removes_linked_export_file(tmp_path: Path):
     remaining = read_transcript(db, "tg-general")
     assert any(item["text"] == "build md" for item in remaining)
     assert not any("long body" in item["text"] for item in remaining)
+
+
+def test_append_turn_updates_same_run_instead_of_duplicating(tmp_path: Path):
+    home = tmp_path / "home"
+    home.mkdir()
+    db = home / "state.db"
+    _db(db)
+    first = append_turn(db, "tg-general", "user-a", "reply-v1")
+    save_panel_run_link(home, "general", first, "run-abc")
+    second = append_turn(db, "tg-general", "user-b", "reply-v2", home=home, agent_id="general", run_id="run-abc")
+    assert first == second
+    page = read_transcript_page(db, "tg-general", limit=10)
+    assistants = [row for row in page["messages"] if row["role"] == "assistant"]
+    assert len(assistants) == 1
+    assert assistants[0]["text"] == "reply-v2"
 
 
 def test_a_repeated_reply_is_kept_when_the_user_text_is_new(tmp_path: Path):

@@ -142,6 +142,36 @@ def save_panel_run_link(home: Path | None, agent_id: str, message_id: str, run_i
     _save_panel_sidecar(path, runs, exports)
 
 
+def message_id_for_run(home: Path | None, agent_id: str, run_id: str) -> str:
+    if not run_id:
+        return ""
+    for message_id, linked in load_panel_run_links(home, agent_id).items():
+        if linked == run_id:
+            return str(message_id)
+    return ""
+
+
+def update_assistant_turn(db: Path, session_id: str, assistant_message_id: str, assistant_text: str) -> bool:
+    if not db.is_file() or not session_id or not assistant_message_id:
+        return False
+    try:
+        connection = sqlite3.connect(db)
+        try:
+            columns = _columns(connection, "messages")
+            if "content" not in columns:
+                return False
+            cur = connection.execute(
+                f"update messages set content = ? where id = ? and session_id = ? and role = 'assistant'",
+                (assistant_text.strip(), int(assistant_message_id), session_id),
+            )
+            connection.commit()
+            return cur.rowcount > 0
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        return False
+
+
 def pop_panel_message_sidecar(home: Path | None, agent_id: str, message_id: str) -> tuple[str, dict[str, str] | None]:
     if home is None or not agent_id or not message_id:
         return "", None
@@ -377,10 +407,23 @@ def bind_thread(db: Path, session_id: str, agent_id: str, chat_id: str, thread_i
         return
 
 
-def append_turn(db: Path, session_id: str, user_text: str, assistant_text: str) -> str:
+def append_turn(
+    db: Path,
+    session_id: str,
+    user_text: str,
+    assistant_text: str,
+    *,
+    home: Path | None = None,
+    agent_id: str = "",
+    run_id: str = "",
+) -> str:
     """Write a turn when the gateway has not already stored the same one."""
     if not db.is_file() or not session_id:
         return ""
+    if run_id and home is not None and agent_id:
+        existing = message_id_for_run(home, agent_id, run_id)
+        if existing and update_assistant_turn(db, session_id, existing, assistant_text):
+            return existing
     current = read_transcript(db, session_id)
     same_turn = (
         len(current) >= 2

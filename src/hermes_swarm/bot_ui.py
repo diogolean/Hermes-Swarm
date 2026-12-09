@@ -1917,6 +1917,7 @@ class BotHandler(BaseHTTPRequestHandler):
         prepared = None
         model = ""
         ok = False
+        cached_hit = False
         last_error = ""
         try:
             if profile not in self.directory.agents or (not message and not files and not staged):
@@ -1955,6 +1956,43 @@ class BotHandler(BaseHTTPRequestHandler):
                 )
                 return
             if progress and home is not None and profile in self.directory.agents:
+                from hermes_swarm.hermes_transcript import (
+                    db_for_profile,
+                    load_panel_export_links,
+                    load_panel_run_links,
+                    message_id_for_run,
+                    read_transcript_page,
+                    resolve_chat_target,
+                )
+
+                prior_id = message_id_for_run(home, profile, progress)
+                if prior_id:
+                    agent_obj = self.directory.agents[profile]
+                    api_profile, session_id = resolve_chat_target(home, agent_obj)
+                    page = read_transcript_page(
+                        db_for_profile(home, api_profile),
+                        session_id,
+                        limit=40,
+                        run_links=load_panel_run_links(home, profile),
+                        export_links=load_panel_export_links(home, profile),
+                    )
+                    messages = page.get("messages") or []
+                    assistant = next(
+                        (row for row in messages if str(row.get("id") or "") == prior_id and row.get("role") == "assistant"),
+                        None,
+                    )
+                    if assistant and (assistant.get("text") or "").strip():
+                        cached = {
+                            "model": model,
+                            "reply": str(assistant.get("text") or ""),
+                            "session": session_id,
+                            "run_id": progress,
+                            "message_id": prior_id,
+                            "export": assistant.get("export"),
+                        }
+                        cached_hit = True
+                        self._json(200, cached)
+                        return
                 begin_run(home, profile, progress, model=model, message=message, secrets=secrets)
             if staged:
                 if home is None:
@@ -2209,7 +2247,7 @@ class BotHandler(BaseHTTPRequestHandler):
             self._run_log_ctx = None
             if progress:
                 self._chat_cancel_flags().pop(progress, None)
-            if progress and home is not None and profile in self.directory.agents:
+            if not cached_hit and progress and home is not None and profile in self.directory.agents:
                 finish_run(home, profile, progress, ok=ok, model=model, error=last_error, secrets=secrets)
             self._active_run = None
             if ok:
@@ -3110,7 +3148,15 @@ def answer_agent(
         from hermes_swarm.hermes_transcript import save_panel_run_link
 
         stored_user = (user_display or message).strip()
-        message_id = append_turn(db, session_id, stored_user, reply)
+        message_id = append_turn(
+            db,
+            session_id,
+            stored_user,
+            reply,
+            home=home,
+            agent_id=agent.id,
+            run_id=run_id,
+        )
         if message_id and run_id:
             save_panel_run_link(home, agent.id, message_id, run_id)
         try:

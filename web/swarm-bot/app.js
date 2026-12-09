@@ -433,6 +433,23 @@ function ensureTranscriptTurn(
     }
   };
   if (!replyText) return next;
+  if (runId) {
+    dropPending();
+    for (let i = next.length - 1; i >= 0; i--) {
+      if (next[i].role !== "assistant") continue;
+      if (next[i].run_id === runId) {
+        next[i] = {
+          ...next[i],
+          text: replyText,
+          ...metaPatch,
+          pending: false,
+          run_id: runId,
+          export: exportMeta || next[i].export || null,
+        };
+        return next;
+      }
+    }
+  }
   if (transcriptHasReply(next, replyText)) {
     dropPending();
     for (let i = next.length - 1; i >= 0; i--) {
@@ -472,7 +489,12 @@ function pollTranscriptForStudyExport(messageId, turnPatch, attempt) {
           : assistantStampKey(item.text) === assistantStampKey(turnPatch.reply)),
     );
     if (row?.export?.url) {
-      state.transcript = ensureTranscriptTurn(history(), { ...turnPatch, export: row.export });
+      const rid = messageId || row.id;
+      state.transcript = history().map((item) =>
+        item.role === "assistant" && (rid ? String(item.id) === String(rid) : item.run_id === turnPatch.runId)
+          ? { ...item, export: row.export }
+          : item,
+      );
       drawTranscript();
       setStatus("BUILD file is ready — use Download on the reply.");
       window.setTimeout(() => setStatus(""), 8000);
@@ -1628,7 +1650,7 @@ $("message").addEventListener("keydown", (event) => {
 async function sendComposerMessage(text, files) {
   const trimmed = (text || "").trim();
   const attachments = (files || []).slice();
-  if ((!trimmed && !attachments.length) || $("send").disabled) return;
+  if ((!trimmed && !attachments.length) || $("send").disabled || activeChat) return;
   const shown = [trimmed, attachments.length ? attachments.map((file) => file.name).join(", ") : ""].filter(Boolean).join("\n");
   const prior = history();
   const savedMessage = text;
@@ -1736,21 +1758,21 @@ async function sendComposerMessage(text, files) {
     drawPending();
     showModel(data.model || chatModel || state.model);
     async function refreshTranscriptFromServer() {
-      const local = history().slice();
       await loadTranscript({ preserveLocal: true });
-      state.transcript = ensureTranscriptTurn(history(), turnPatch);
-      const hasReply = history().some(
-        (item) => item.role === "assistant" && assistantStampKey(item.text) === assistantStampKey(data.reply),
-      );
-      if (!hasReply && (data.reply || "").trim()) {
-        state.transcript = mergeTranscriptRows(history(), local);
-        state.transcript = ensureTranscriptTurn(state.transcript, turnPatch);
+      if (runId) {
+        const row = history().find((item) => item.role === "assistant" && item.run_id === runId);
+        if (row?.id && (row.text || "").trim()) {
+          state.transcript = history();
+          drawTranscript();
+          scrollTranscriptToEnd();
+          return;
+        }
       }
+      state.transcript = ensureTranscriptTurn(history(), turnPatch);
       drawTranscript();
       scrollTranscriptToEnd();
     }
     await refreshTranscriptFromServer();
-    window.setTimeout(refreshTranscriptFromServer, 800);
     window.setTimeout(refreshTranscriptFromServer, 2500);
     if (
       state.current === "ui-reverse" &&
