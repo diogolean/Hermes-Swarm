@@ -139,20 +139,18 @@ def panel_model_gate(
     api_key: str,
     catalog: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Return ok, reason, and suggestions before an expensive chat run."""
+    """Return ok and reason before an expensive chat run."""
     from hermes_swarm.model_catalog import label_for, provider_for, valid_model_id
     from hermes_swarm.model_routing import provider_chain
 
     requested = (model or "").strip()
     catalog = catalog or []
     catalog_ids = {str(row.get("id") or "") for row in catalog if isinstance(row, dict) and row.get("id")}
-    suggestions = lambda: suggest_similar_models(requested, catalog)
 
     if not requested or not valid_model_id(requested):
         return {
             "ok": False,
             "reason": f"Unknown or invalid model id: {requested or '(empty)'}",
-            "suggestions": suggestions(),
         }
 
     owners = _load_owners(home)
@@ -162,15 +160,14 @@ def panel_model_gate(
 
     if not chain:
         if gateway:
-            return {"ok": True, "reason": "", "suggestions": [], "route": ["gateway"]}
+            return {"ok": True, "reason": "", "route": ["gateway"]}
         label = label_for(requested)
         return {
             "ok": False,
             "reason": (
-                f"No provider route to **{label}** ({requested}). "
-                "Add an API key in Connections (e.g. DeepInfra or OpenRouter for Claude)."
+                f"Active model **{label}** ({requested}) has no provider route. "
+                "Add the right API key in Connections, or choose another model in the top selector."
             ),
-            "suggestions": suggestions(),
         }
 
     if catalog and not in_catalog:
@@ -178,10 +175,9 @@ def panel_model_gate(
         return {
             "ok": False,
             "reason": (
-                f"**{label}** is not available with your connected providers. "
-                f"Primary route: {provider_for(requested, owners) or 'none'}."
+                f"Active model **{label}** ({requested}) is not available with connected providers "
+                f"(expected route: {provider_for(requested, owners) or 'none'})."
             ),
-            "suggestions": suggestions(),
         }
 
-    return {"ok": True, "reason": "", "suggestions": [], "route": chain[:3] if chain else (["gateway"] if gateway else [])}
+    return {"ok": True, "reason": "", "route": chain[:3]}

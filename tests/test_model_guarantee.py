@@ -101,7 +101,7 @@ def test_panel_model_gate_requires_route(tmp_path):
     with mock.patch("hermes_swarm.model_routing.read_provider_key", return_value=""):
         gate = panel_model_gate(tmp_path, "anthropic/claude-opus-5-5", api_key="", catalog=catalog)
     assert gate["ok"] is False
-    assert any(item["id"] != "anthropic/claude-opus-5-5" for item in gate["suggestions"])
+    assert "provider route" in gate["reason"].lower()
 
 
 def test_panel_model_gate_ok_with_deepinfra_key(tmp_path):

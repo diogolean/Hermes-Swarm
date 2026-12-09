@@ -1528,14 +1528,13 @@ class BotHandler(BaseHTTPRequestHandler):
             return pick
         return self.directory.active_model(key)
 
-    def _reject_model_unavailable(self, *, requested: str, reason: str, suggestions: list) -> None:
+    def _reject_model_unavailable(self, *, requested: str, reason: str) -> None:
         self._json(
             422,
             {
                 "error": reason,
                 "code": "model_unavailable",
                 "requested": requested,
-                "suggestions": suggestions,
             },
         )
 
@@ -1927,7 +1926,6 @@ class BotHandler(BaseHTTPRequestHandler):
                 self._reject_model_unavailable(
                     requested=model,
                     reason=str(gate.get("reason") or "Model is not available."),
-                    suggestions=gate.get("suggestions") or [],
                 )
                 return
             if progress and home is not None and profile in self.directory.agents:
