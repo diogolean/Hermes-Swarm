@@ -27,7 +27,12 @@ def test_answer_agent_prefers_session_principal_over_saved_default(tmp_path: Pat
 
     def complete(model: str, messages: list[dict[str, str]]) -> dict:
         calls.append(model)
-        return {"text": "ok", "tokens": {"prompt": 1, "completion": 1}}
+        return {
+            "text": "ok",
+            "tokens": {"prompt": 1, "completion": 1},
+            "model": model,
+            "runtime": {"provider": "gemini", "model": model},
+        }
 
     with mock.patch("hermes_swarm.skills.requested_skills_context", return_value=""):
         result = answer_agent(

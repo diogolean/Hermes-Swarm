@@ -1298,16 +1298,9 @@ class BotHandler(BaseHTTPRequestHandler):
         self._json(200, {"config": saved})
 
     def _remember_study(self, summary: str) -> None:
-        home = getattr(self, "hermes_home", None)
-        agent = self.directory.agents.get("ui-reverse")
-        if home is None or agent is None or not summary:
-            return
-        from hermes_swarm.hermes_transcript import append_turn, bind_thread, db_for_profile, resolve_chat_target
-
-        api_profile, session_id = resolve_chat_target(home, agent)
-        db = db_for_profile(home, api_profile)
-        bind_thread(db, session_id, agent.id, self.directory.chat_id, agent.topic_id)
-        append_turn(db, session_id, "Gerar BUILD.md", summary)
+        """Study completion updates UI Reverse state only; it does not open a chat turn."""
+        _ = summary
+        return
 
     def _run_uploaded_study(self, source: Path, output: Path, model: str, options: dict | None = None) -> dict:
         runner = getattr(self, "study_runner", None)
@@ -1495,7 +1488,7 @@ class BotHandler(BaseHTTPRequestHandler):
             raise BotUIError(text.strip() or "provider key is missing") from None
         self._json(200, {"ok": True, "status": "chave guardada"})
 
-    def _read_chat_body(self) -> tuple[str, str, str, list[tuple[str, bytes]], str, str]:
+    def _read_chat_body(self) -> tuple[str, str, str, list[tuple[str, bytes]], str, str, str]:
         from hermes_swarm.attachments import parse_chat_upload
 
         self._qa_this_turn = False
@@ -1512,6 +1505,7 @@ class BotHandler(BaseHTTPRequestHandler):
                 files,
                 "",
                 str(fields.get("progress") or ""),
+                str(fields.get("model") or "").strip(),
             )
         body = self._read_json()
         self._qa_this_turn = bool(body.get("qa"))
@@ -1522,6 +1516,27 @@ class BotHandler(BaseHTTPRequestHandler):
             [],
             str(body.get("staged") or ""),
             str(body.get("progress") or ""),
+            str(body.get("model") or "").strip(),
+        )
+
+    def _panel_chat_model(self, session_key: str, client_model: str, profile: str) -> str:
+        key = session_key or f"panel:{profile}"
+        pick = (client_model or "").strip()
+        if pick:
+            set_session_model(self.directory.sessions, key, pick)
+            self.directory.save()
+            return pick
+        return self.directory.active_model(key)
+
+    def _reject_model_unavailable(self, *, requested: str, reason: str, suggestions: list) -> None:
+        self._json(
+            422,
+            {
+                "error": reason,
+                "code": "model_unavailable",
+                "requested": requested,
+                "suggestions": suggestions,
+            },
         )
 
     def _stage_upload(self) -> None:
@@ -1871,9 +1886,9 @@ class BotHandler(BaseHTTPRequestHandler):
         from hermes_swarm.attachments import AttachmentError, citation, load_staged
         from hermes_swarm.run_log import add_step, begin_run, finish_run
 
-        profile, message, session_key, files, staged, progress = self._read_chat_body()
+        profile, message, session_key, files, staged, progress, client_model = self._read_chat_body()
         operator_message = message
-        session_key = session_key or profile or "panel"
+        session_key = session_key or f"panel:{profile or 'general'}"
         home = getattr(self, "hermes_home", None)
         secrets = self._run_log_secrets()
         self._active_run = (profile, progress) if progress else None
@@ -1883,8 +1898,40 @@ class BotHandler(BaseHTTPRequestHandler):
         ok = False
         last_error = ""
         try:
+            if profile not in self.directory.agents or (not message and not files and not staged):
+                raise BotUIError("agent and message are required")
+            model = self._panel_chat_model(session_key, client_model, profile)
+            catalog_rows: list = []
+            try:
+                catalog_rows = self._models_view().get("models") or []
+            except Exception:
+                catalog_rows = []
+            from hermes_swarm.model_guarantee import panel_model_gate
+
+            gate = panel_model_gate(home, model, api_key=self.api_key, catalog=catalog_rows)
+            if not gate.get("ok"):
+                if progress and home is not None and profile in self.directory.agents:
+                    begin_run(home, profile, progress, model=model, message=message, secrets=secrets)
+                    add_step(
+                        home,
+                        profile,
+                        progress,
+                        "model",
+                        "error",
+                        model=model,
+                        error=str(gate.get("reason") or "model unavailable"),
+                        secrets=secrets,
+                    )
+                    finish_run(home, profile, progress, ok=False, model=model, error=str(gate.get("reason") or ""), secrets=secrets)
+                    self._active_run = None
+                self._reject_model_unavailable(
+                    requested=model,
+                    reason=str(gate.get("reason") or "Model is not available."),
+                    suggestions=gate.get("suggestions") or [],
+                )
+                return
             if progress and home is not None and profile in self.directory.agents:
-                begin_run(home, profile, progress, model="", message=message, secrets=secrets)
+                begin_run(home, profile, progress, model=model, message=message, secrets=secrets)
             if staged:
                 if home is None:
                     raise BotUIError("Attachments were not saved")
@@ -1907,8 +1954,6 @@ class BotHandler(BaseHTTPRequestHandler):
                         ms=(time_mod.time() - started) * 1000,
                         secrets=secrets,
                     )
-            if profile not in self.directory.agents or (not message and not files and not prepared):
-                raise BotUIError("agent and message are required")
             if not files and not prepared:
                 record = self._study_record_reply(profile, message, progress or "")
                 if record is not None:
@@ -1918,9 +1963,6 @@ class BotHandler(BaseHTTPRequestHandler):
                     record["run_id"] = progress
                     self._json(200, record)
                     return
-            model = self.directory.active_model(session_key)
-            if progress and home is not None:
-                begin_run(home, profile, progress, model=model, message=message, secrets=secrets)
             if os.environ.get("HERMES_SWARM_BOT_DEMO") == "1" and not files and not prepared:
                 ok = True
                 self._json(200, {"model": model, "reply": f"pong\n\n```python\nprint({profile!r})\n```", "run_id": progress})
@@ -2786,7 +2828,7 @@ def answer_agent(
     from hermes_swarm.hermes_transcript import append_turn, bind_thread, db_for_profile, read_transcript, resolve_chat_target
     from hermes_swarm.model_catalog import CatalogError, complete_direct, load_owners, provider_for, read_provider_key
     from hermes_swarm.bot_agents import parse_per_turn_models, resolve_prompt_models
-    from hermes_swarm.model_guarantee import mismatch_banner
+    from hermes_swarm.model_guarantee import mismatch_banner, models_equivalent
     from hermes_swarm.model_routing import provider_chain
     from hermes_swarm.usage_hooks import UsageTimer, log_inference
     from hermes_swarm.qa import QAError, format_qa_footer, run_qa_turn
@@ -2810,7 +2852,7 @@ def answer_agent(
     if panel_pick:
         model = overrides.get("principal") or panel_pick or session_model or default_principal
     else:
-        model = overrides.get("principal") or default_principal or session_model
+        model = overrides.get("principal") or session_model or default_principal
     qa_model = str(overrides.get("qa") or saved["qa"])
     qa_wanted = bool(qa or saved.get("qa_enabled") or overrides.get("qa"))
     if os.environ.get("HERMES_SWARM_BOT_DEMO") == "1":
@@ -2957,9 +2999,15 @@ def answer_agent(
     first = run_complete(model, messages, kind="chat")
     reply = str(first.get("text") or "")
     runtime = first.get("runtime") or runtime
-    mismatch = mismatch_banner(model, str(runtime.get("model") or ""), str(runtime.get("provider") or ""))
-    if mismatch:
-        reply = mismatch + "\n\n" + reply
+    served = str(runtime.get("model") or first.get("model") or "")
+    served_provider = str(runtime.get("provider") or first.get("served_provider") or "")
+    if not models_equivalent(model, served):
+        served_label = f"{served_provider} {served}".strip() or served or "unknown"
+        raise BotUIError(
+            f"Model guarantee failed: you selected {model}, but the API served {served_label}. "
+            "The reply was not saved. Check Connections or pick another model."
+        )
+    mismatch = ""
     if prompt_notes:
         reply = "\n".join(prompt_notes) + "\n\n" + reply
     print(

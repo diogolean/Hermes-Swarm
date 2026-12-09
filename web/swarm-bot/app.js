@@ -123,8 +123,63 @@ async function api(path, options = {}) {
   } catch (error) {
     data = {};
   }
-  if (!response.ok) throw new Error(errorFromResponse(response.status, text, data));
+  if (!response.ok) {
+    const err = new Error(errorFromResponse(response.status, text, data));
+    err.status = response.status;
+    err.data = data;
+    throw err;
+  }
   return data;
+}
+
+function askModelFallback(data) {
+  return new Promise((resolve) => {
+    const suggestions = (data && data.suggestions) || [];
+    const requested = (data && data.requested) || state.model || "";
+    const reason = (data && data.error) || "The selected model is not available.";
+    let layer = $("model-fallback-layer");
+    if (!layer) {
+      layer = document.createElement("div");
+      layer.id = "model-fallback-layer";
+      layer.className = "model-fallback-layer";
+      layer.innerHTML = `<div class="model-fallback" role="dialog" aria-modal="true" aria-labelledby="model-fallback-title"><p id="model-fallback-title" class="model-fallback-title"></p><p class="model-fallback-reason"></p><div class="model-fallback-actions"></div><button type="button" class="model-fallback-cancel">Cancel</button></div>`;
+      document.body.appendChild(layer);
+    }
+    const card = layer.querySelector(".model-fallback");
+    const title = layer.querySelector(".model-fallback-title");
+    const reasonEl = layer.querySelector(".model-fallback-reason");
+    const actions = layer.querySelector(".model-fallback-actions");
+    const cancel = layer.querySelector(".model-fallback-cancel");
+    title.textContent = "Model not available";
+    reasonEl.textContent = `${reason} (requested: ${requested})`;
+    actions.innerHTML = "";
+    const finish = (value) => {
+      layer.hidden = true;
+      resolve(value);
+    };
+    cancel.onclick = () => finish(null);
+    layer.onclick = (event) => {
+      if (event.target === layer) finish(null);
+    };
+    for (const item of suggestions) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "model-fallback-pick";
+      const prov = item.provider ? ` · ${item.provider}` : "";
+      button.textContent = `${item.label || item.id}${prov}`;
+      button.title = item.id;
+      button.addEventListener("click", () => finish(item.id));
+      actions.appendChild(button);
+    }
+    if (!suggestions.length) {
+      const note = document.createElement("p");
+      note.className = "hint";
+      note.textContent = "No similar models are connected. Open Connections or pick another model at the top.";
+      actions.appendChild(note);
+    }
+    layer.hidden = false;
+    (actions.querySelector("button") || cancel).focus();
+  });
 }
 
 function currentAgent() {
@@ -1501,6 +1556,7 @@ function phaseLabel(data) {
 function uploadPending(files, onProgress, runId) {
   const body = new FormData();
   body.append("session", sessionKey());
+  if (state.model) body.append("model", state.model);
   for (const file of files) body.append("file", file, file.name);
   const query = new URLSearchParams({ agent: state.current });
   if (runId) query.set("run", runId);
@@ -1626,18 +1682,36 @@ async function sendComposerMessage(text, files) {
       const images = Number(uploaded.images) || 0;
       setStatus(images ? `Preparing ${images} ${images === 1 ? "image" : "images"}…` : "Reading files…");
     }
-    const data = await api("/api/chat", {
-      method: "POST",
-      signal: abort.signal,
-      body: JSON.stringify({
-        agent: state.current,
-        message: trimmed,
-        session: sessionKey(),
-        staged,
-        progress,
-        qa: Boolean(state.agentModels.qa_enabled),
-      }),
-    });
+    let chatModel = state.model;
+    let data = null;
+    while (true) {
+      try {
+        data = await api("/api/chat", {
+          method: "POST",
+          signal: abort.signal,
+          body: JSON.stringify({
+            agent: state.current,
+            message: trimmed,
+            session: sessionKey(),
+            model: chatModel,
+            staged,
+            progress,
+            qa: Boolean(state.agentModels.qa_enabled),
+          }),
+        });
+        break;
+      } catch (error) {
+        if (error.status === 422 && error.data && error.data.code === "model_unavailable") {
+          const pick = await askModelFallback(error.data);
+          if (!pick) throw new Error("Message cancelled — the selected model is not available.");
+          chatModel = pick;
+          await setModel(pick, providerOf(pick));
+          setStatus(`Retrying with ${shortLabelOf(pick)}…`);
+          continue;
+        }
+        throw error;
+      }
+    }
     stop.done = true;
     setStatus("");
     const runId = data.run_id || progress || "";
@@ -1660,10 +1734,7 @@ async function sendComposerMessage(text, files) {
     $("message").value = "";
     growMessage();
     drawPending();
-    showModel(data.model || state.model);
-    if (data.model_mismatch) {
-      setStatus("Model mismatch: the API served a different model than selected. See the reply and Logs.", true);
-    }
+    showModel(data.model || chatModel || state.model);
     async function refreshTranscriptFromServer() {
       const local = history().slice();
       await loadTranscript({ preserveLocal: true });
@@ -1828,7 +1899,7 @@ function drawQaTierPairs() {
 }
 
 async function saveAgentQaModels(patch) {
-  const principal = state.agentModels.principal || state.model || "deepseek-flash";
+  const principal = patch.principal ?? state.model ?? state.agentModels.principal ?? "deepseek-flash";
   const body = {
     agent: state.current,
     kind: "models",

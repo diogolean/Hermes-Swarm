@@ -379,6 +379,17 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 .transcript-loading { display: grid; place-items: center; min-height: 40vh; color: #9a9a9a; }
 .bubble-body .transcript-loading { min-height: 2.75rem; }
 .pending-hint { margin: 0.35rem 0 0; font-size: 0.82rem; line-height: 1.35; color: #9a9a9a; text-align: center; max-width: 28rem; }
+.model-fallback-layer { position: fixed; inset: 0; z-index: 1200; display: grid; place-items: center; padding: 1rem; background: rgba(0, 0, 0, 0.55); }
+.model-fallback-layer[hidden] { display: none !important; }
+.model-fallback { max-width: 26rem; width: 100%; padding: 1.1rem 1.15rem; border-radius: 14px; background: #1a1a1a; border: 1px solid #333; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45); }
+html[data-theme="light"] .model-fallback { background: #fff; border-color: #c8d0d8; }
+.model-fallback-title { margin: 0 0 0.35rem; font-weight: 600; }
+.model-fallback-reason { margin: 0 0 0.75rem; font-size: 0.9rem; line-height: 1.4; color: #9a9a9a; }
+.model-fallback-actions { display: flex; flex-direction: column; gap: 0.45rem; margin-bottom: 0.65rem; }
+.model-fallback-pick { text-align: left; padding: 0.55rem 0.65rem; border-radius: 10px; border: 1px solid #444; background: #111; color: inherit; cursor: pointer; }
+html[data-theme="light"] .model-fallback-pick { background: #f4f6f8; border-color: #c8d0d8; }
+.model-fallback-pick:hover { border-color: #7a9cff; }
+.model-fallback-cancel { width: 100%; padding: 0.45rem; border: none; background: transparent; color: #9a9a9a; cursor: pointer; }
 .transcript-older { align-self: center; font-size: 11px; color: #777; padding: 4px 0 2px; }
 .boot-loading {
   position: fixed; inset: 0; z-index: 60; display: grid; place-items: center;

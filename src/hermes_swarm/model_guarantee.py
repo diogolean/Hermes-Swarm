@@ -1,8 +1,11 @@
-"""Requested vs served model checks for the panel."""
+"""Requested vs served model checks and panel preflight for chat."""
 
 from __future__ import annotations
 
+import json
 import re
+from pathlib import Path
+from typing import Any
 
 _ALIAS = (
     ("deepseek-flash", ("deepseek-chat", "deepseek-v4-flash")),
@@ -20,16 +23,22 @@ def _norm(model: str) -> str:
 
 def models_equivalent(requested: str, served: str) -> bool:
     if not served:
-        return True
+        return False
     a = _norm(requested)
     b = _norm(served)
     if not a or not b:
-        return True
+        return False
     if a == b or a in b or b in a:
         return True
     for canonical, aliases in _ALIAS:
         group = {_norm(canonical), *(_norm(item) for item in aliases)}
         if a in group and b in group:
+            return True
+    # anthropic/claude-opus-5.5 vs anthropic/claude-opus-5-5
+    if "claude" in a and "claude" in b:
+        a_tail = a.split("claude", 1)[-1]
+        b_tail = b.split("claude", 1)[-1]
+        if a_tail and b_tail and (a_tail in b_tail or b_tail in a_tail):
             return True
     return False
 
@@ -42,3 +51,137 @@ def mismatch_banner(requested: str, served: str, served_provider: str) -> str:
         f"⚠ Model mismatch: you selected **{requested}**, but the API served **{served_label}**. "
         "See Logs and Usage for this call."
     )
+
+
+def _load_owners(home: Path | None) -> dict[str, str]:
+    if home is None:
+        return {}
+    path = home / "swarm-bot" / "model-owners.json"
+    if not path.is_file():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def suggest_similar_models(requested: str, catalog: list[dict[str, Any]], *, limit: int = 4) -> list[dict[str, str]]:
+    """Connected catalog rows nearest to the requested id."""
+    from hermes_swarm.bot_agents import _nearest_models
+    from hermes_swarm.model_catalog import label_for
+
+    rows = [row for row in catalog if isinstance(row, dict) and row.get("id")]
+    ids = [str(row["id"]) for row in rows]
+    if not ids:
+        return []
+    wanted = (requested or "").strip().lower()
+    tokens = [part for part in re.split(r"[^a-z0-9]+", wanted) if len(part) > 2]
+    scored: list[tuple[int, dict[str, Any]]] = []
+    for row in rows:
+        mid = str(row.get("id") or "")
+        low = mid.lower()
+        score = 0
+        if wanted and wanted in low:
+            score += 8
+        for part in tokens:
+            if part in low:
+                score += 2
+        if "opus" in wanted and "opus" in low:
+            score += 5
+        if "claude" in wanted and "claude" in low:
+            score += 4
+        if "sonnet" in wanted and "sonnet" in low:
+            score += 3
+        if score > 0:
+            scored.append((score, row))
+    scored.sort(key=lambda item: (-item[0], len(str(item[1].get("id") or "")), str(item[1].get("id") or "")))
+    picked: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for _score, row in scored:
+        mid = str(row.get("id") or "")
+        if not mid or mid == requested or mid in seen:
+            continue
+        seen.add(mid)
+        picked.append(
+            {
+                "id": mid,
+                "label": str(row.get("label") or label_for(mid)),
+                "provider": str(row.get("provider") or ""),
+            }
+        )
+        if len(picked) >= limit:
+            break
+    if picked:
+        return picked
+    for mid in _nearest_models(requested, ids, limit=limit + 2):
+        if mid == requested or mid in seen:
+            continue
+        row = next((item for item in rows if str(item.get("id") or "") == mid), None)
+        if row is None:
+            continue
+        picked.append(
+            {
+                "id": mid,
+                "label": str(row.get("label") or label_for(mid)),
+                "provider": str(row.get("provider") or ""),
+            }
+        )
+        if len(picked) >= limit:
+            break
+    return picked
+
+
+def panel_model_gate(
+    home: Path | None,
+    model: str,
+    *,
+    api_key: str,
+    catalog: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Return ok, reason, and suggestions before an expensive chat run."""
+    from hermes_swarm.model_catalog import label_for, provider_for, valid_model_id
+    from hermes_swarm.model_routing import provider_chain
+
+    requested = (model or "").strip()
+    catalog = catalog or []
+    catalog_ids = {str(row.get("id") or "") for row in catalog if isinstance(row, dict) and row.get("id")}
+    suggestions = lambda: suggest_similar_models(requested, catalog)
+
+    if not requested or not valid_model_id(requested):
+        return {
+            "ok": False,
+            "reason": f"Unknown or invalid model id: {requested or '(empty)'}",
+            "suggestions": suggestions(),
+        }
+
+    owners = _load_owners(home)
+    chain = provider_chain(home, requested, owners) if home is not None else []
+    in_catalog = requested in catalog_ids
+    gateway = bool((api_key or "").strip())
+
+    if not chain:
+        if gateway:
+            return {"ok": True, "reason": "", "suggestions": [], "route": ["gateway"]}
+        label = label_for(requested)
+        return {
+            "ok": False,
+            "reason": (
+                f"No provider route to **{label}** ({requested}). "
+                "Add an API key in Connections (e.g. DeepInfra or OpenRouter for Claude)."
+            ),
+            "suggestions": suggestions(),
+        }
+
+    if catalog and not in_catalog:
+        label = label_for(requested)
+        return {
+            "ok": False,
+            "reason": (
+                f"**{label}** is not available with your connected providers. "
+                f"Primary route: {provider_for(requested, owners) or 'none'}."
+            ),
+            "suggestions": suggestions(),
+        }
+
+    return {"ok": True, "reason": "", "suggestions": [], "route": chain[:3] if chain else (["gateway"] if gateway else [])}
