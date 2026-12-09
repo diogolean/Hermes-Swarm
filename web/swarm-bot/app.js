@@ -829,6 +829,16 @@ async function deleteTranscriptMessage(messageId, item) {
   bumpAgent(state.current);
 }
 
+function messageQaJudged(item) {
+  if (item?.qa_judged || item?.qa) return true;
+  const raw = String(item?.text || "");
+  return (
+    /\bJudge \([^)]+\):\s*(approve|review)\b/i.test(raw) ||
+    /Changes: the principal rewrote the reply after the judge review\./i.test(raw) ||
+    /\n- qa .+\n- correction /i.test(raw)
+  );
+}
+
 function turnMetaHtml(item, meta, userItem, copyKey) {
   if (item.role !== "assistant") return "";
   const label = modelFooterLabel(meta, item);
@@ -840,7 +850,10 @@ function turnMetaHtml(item, meta, userItem, copyKey) {
     : exp?.clientBody
       ? `<button type="button" class="turn-meta-download" data-client-export="${escapeHtml(item.id ? String(item.id) : "")}" title="Download ${escapeHtml(exp.name || "file")}">${escapeHtml(exportDownloadLabel(exp))}</button>`
       : "";
-  return `<footer class="turn-meta"><span class="turn-meta-model">${escapeHtml(label)}</span><div class="turn-meta-actions">${download}<button type="button" class="turn-meta-log" data-run-log="${runId}" data-message-id="${messageId}" title="Open execution log for this turn in the right panel">View log</button>${turnCopyButton(copyKey, "turn-copy--footer")}</div></footer>`;
+  const qaBadge = messageQaJudged(item)
+    ? `<span class="turn-meta-qa-judged" title="Reviewed by QA Judge before this text was saved">QA Judged</span>`
+    : "";
+  return `<footer class="turn-meta"><span class="turn-meta-model">${escapeHtml(label)}</span><div class="turn-meta-actions">${qaBadge}${download}<button type="button" class="turn-meta-log" data-run-log="${runId}" data-message-id="${messageId}" title="Open execution log for this turn in the right panel">View log</button>${turnCopyButton(copyKey, "turn-copy--footer")}</div></footer>`;
 }
 
 const USER_PREVIEW_CHARS = 520;

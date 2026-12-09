@@ -686,6 +686,21 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   margin-left: auto;
   height: 30px;
 }
+.turn-meta-qa-judged {
+  flex: 0 0 auto;
+  order: 0;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.02em;
+  padding: 4px 9px;
+  border-radius: 999px;
+  color: #c9d8e8;
+  background: color-mix(in srgb, #3a4a5c 55%, transparent);
+  border: 1px solid #4a5a6e;
+  user-select: none;
+  pointer-events: none;
+}
 .turn-meta-log {
   flex: 0 0 auto;
   order: 2;
