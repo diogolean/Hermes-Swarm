@@ -483,6 +483,38 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   color: #a8e8d8;
   background: color-mix(in srgb, var(--herdz-turquoise-border) 56%, #163a34);
 }
+.copy-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
+  z-index: 90;
+  transform: translateX(-50%);
+  padding: 9px 16px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: #dff5f7;
+  background: rgba(18, 36, 38, 0.95);
+  border: 1px solid color-mix(in srgb, var(--herdz-turquoise-border) 42%, transparent);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+  opacity: 0;
+  pointer-events: none;
+}
+.copy-toast.is-visible {
+  animation: copy-toast-in 0.22s ease forwards;
+}
+.copy-toast.is-out {
+  animation: copy-toast-out 0.38s ease forwards;
+}
+@keyframes copy-toast-in {
+  from { opacity: 0; transform: translate(-50%, 8px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+@keyframes copy-toast-out {
+  from { opacity: 1; transform: translate(-50%, 0); }
+  to { opacity: 0; transform: translate(-50%, -6px); }
+}
 .turn-copy--footer {
   flex: 0 0 auto;
   order: 3;
