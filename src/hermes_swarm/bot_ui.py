@@ -1910,7 +1910,7 @@ class BotHandler(BaseHTTPRequestHandler):
             if profile not in self.directory.agents or (not message and not files and not prepared):
                 raise BotUIError("agent and message are required")
             if not files and not prepared:
-                record = self._study_record_reply(profile, message)
+                record = self._study_record_reply(profile, message, progress or "")
                 if record is not None:
                     ok = True
                     if progress and home is not None:
@@ -2216,7 +2216,7 @@ class BotHandler(BaseHTTPRequestHandler):
 
         threading.Thread(target=job, daemon=True).start()
 
-    def _study_record_reply(self, profile: str, message: str) -> dict[str, str] | None:
+    def _study_record_reply(self, profile: str, message: str, run_id: str = "") -> dict[str, str] | None:
         """File and model questions on UI Reverse are read from the study record."""
         if profile != "ui-reverse" or not asks_study_record(message):
             return None
@@ -2226,14 +2226,29 @@ class BotHandler(BaseHTTPRequestHandler):
         reply = ledger_reply(ledger, config)
         session_id = "ui-reverse"
         agent = self.directory.agents.get("ui-reverse")
+        principal = self.directory.active_model(f"panel:{profile}")
+        ledger_label = "ui-reverse study ledger"
+        footer = f"Model for this turn: {ledger_label} · Principal panel model: {principal}."
+        if "Model for this turn:" not in reply:
+            reply = reply.rstrip() + "\n\n" + footer
         if home is not None and agent is not None:
-            from hermes_swarm.hermes_transcript import append_turn, bind_thread, db_for_profile, resolve_chat_target
+            from hermes_swarm.hermes_transcript import append_turn, bind_thread, db_for_profile, resolve_chat_target, save_panel_run_link
 
             api_profile, session_id = resolve_chat_target(home, agent)
+            principal = self.directory.active_model(session_id)
             db = db_for_profile(home, api_profile)
             bind_thread(db, session_id, agent.id, self.directory.chat_id, agent.topic_id)
-            append_turn(db, session_id, message, reply)
-        return {"model": "registro", "reply": reply, "session": session_id}
+            message_id = append_turn(db, session_id, message, reply)
+            if message_id and run_id:
+                save_panel_run_link(home, agent.id, message_id, run_id)
+        return {
+            "model": principal,
+            "served_model": ledger_label,
+            "served_provider": "ui-reverse",
+            "reply": reply,
+            "session": session_id,
+            "run_id": run_id,
+        }
 
     def _complete(self, request: urllib.request.Request) -> tuple[str, str]:
         """Call the gateway twice when the first attempt does not return text."""

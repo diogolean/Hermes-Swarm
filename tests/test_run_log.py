@@ -24,6 +24,18 @@ def test_begin_run_keeps_staging_steps_when_model_updates(tmp_path: Path):
     assert row["steps"][0]["name"] == "staging"
 
 
+def test_add_step_refreshes_run_index(tmp_path: Path):
+    home = tmp_path / "hermes"
+    run_id = "c" * 32
+    begin_run(home, "general", run_id, model="deepseek-flash", message="hello")
+    other_id = "d" * 32
+    begin_run(home, "general", other_id, model="deepseek-flash", message="other")
+    add_step(home, "general", run_id, "model", "running", detail="still going")
+    runs = list_runs(home, "general", limit=5)
+    assert runs and runs[0]["id"] == run_id
+    assert runs[0]["steps"][-1]["name"] == "model"
+
+
 def test_run_timeline_persists_steps(tmp_path: Path):
     home = tmp_path / "hermes"
     run_id = "a" * 32

@@ -377,6 +377,8 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   min-height: 0;
 }
 .transcript-loading { display: grid; place-items: center; min-height: 40vh; color: #9a9a9a; }
+.bubble-body .transcript-loading { min-height: 2.75rem; }
+.pending-hint { margin: 0.35rem 0 0; font-size: 0.82rem; line-height: 1.35; color: #9a9a9a; text-align: center; max-width: 28rem; }
 .transcript-older { align-self: center; font-size: 11px; color: #777; padding: 4px 0 2px; }
 .boot-loading {
   position: fixed; inset: 0; z-index: 60; display: grid; place-items: center;

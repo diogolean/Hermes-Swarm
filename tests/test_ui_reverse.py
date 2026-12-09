@@ -345,7 +345,9 @@ def test_record_question_uses_the_saved_models(tmp_path: Path):
     )
     with urllib.request.urlopen(request, timeout=5) as response:
         payload = json.loads(response.read().decode())
-    assert payload["model"] == "registro"
+    assert payload["model"] == "deepseek-flash"
+    assert payload.get("served_model") == "ui-reverse study ledger"
+    assert "Model for this turn:" in payload["reply"]
     assert "cadastro.png" in payload["reply"]
     assert "lista.png" in payload["reply"]
     assert "Imagens lidas: 2" in payload["reply"]

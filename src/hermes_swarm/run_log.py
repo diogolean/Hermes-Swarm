@@ -124,6 +124,7 @@ def add_step(
     payload["steps"] = steps[-80:]
     payload["_clock"] = time.time()
     _write_run(home, agent_id, run_id, payload)
+    _touch_index(home, agent_id, run_id, payload)
 
 
 def finish_run(

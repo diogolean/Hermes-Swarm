@@ -6,6 +6,7 @@ const state = {
   creating: false,
   transcript: [],
   transcriptPaging: { hasMore: false, loadingOlder: false },
+  transcriptCache: {},
   transcriptScrollPending: false,
   expandedUser: new Set(),
   catalog: { models: [], favorites: [], chat_models: [], curated: [], tiers: [] },
@@ -16,6 +17,7 @@ const state = {
 let lastRetry = null;
 let lastFix = null;
 let activeChat = null;
+let runLogPollTimer = 0;
 const KNOWN_MODELS = {
   "deepseek-flash": "DeepSeek V4 Flash",
   "deepseek-v4-pro": "DeepSeek V4 Pro",
@@ -216,16 +218,44 @@ function splitAssistantMessage(text) {
   return { body, meta, qaTail: qaSplit[1] ? `QA (${qaSplit.slice(1).join("QA (")}` : "" };
 }
 
-function modelFooterLabel(meta) {
-  let model = normalizeFooterModel(meta.modelLine);
-  if (!model && meta.vision) {
-    model = meta.vision.replace(/^lido por Gemini\s*/i, "").trim();
+function turnMetaFields(item, metaFromText) {
+  const meta = { ...metaFromText };
+  if (!meta.modelLine && item?.served_model) {
+    const prov = item.served_provider ? `${item.served_provider} ` : "";
+    meta.modelLine = `${prov}${item.served_model}`.trim();
   }
-  const cost = meta.costUsd ? `Est. cost: $${meta.costUsd}` : "";
+  if (!meta.modelLine && item?.api_model) {
+    meta.modelLine = String(item.api_model);
+  }
+  if (!meta.costUsd && item?.cost) {
+    const raw = String(item.cost).replace(/^\$/, "").trim();
+    if (raw) meta.costUsd = raw;
+  }
+  return meta;
+}
+
+function modelFooterLabel(meta, item) {
+  const merged = turnMetaFields(item || {}, meta);
+  let model = normalizeFooterModel(merged.modelLine);
+  if (!model && merged.vision) {
+    model = merged.vision.replace(/^lido por Gemini\s*/i, "").trim();
+  }
+  const cost = merged.costUsd ? `Est. cost: $${merged.costUsd}` : "";
   if (!model && !cost) return "Model for this turn: (metadata pending)";
   if (model && cost) return `Model for this turn: ${model} · ${cost}`;
   if (model) return `Model for this turn: ${model}`;
   return cost;
+}
+
+function syncTranscriptCache() {
+  if (!activeChat?.agent) return;
+  state.transcriptCache[activeChat.agent] = history().slice();
+}
+
+function applyTranscriptCache(agentId) {
+  const cached = state.transcriptCache?.[agentId];
+  if (!cached?.length) return;
+  state.transcript = mergeTranscriptRows(state.transcript, cached);
 }
 
 function wantedExportKind(userText) {
@@ -307,8 +337,27 @@ function mergeTranscriptRows(fetched, local) {
     .map(([, row]) => row);
   for (const row of local || []) {
     if (!row || row.id) continue;
-    const exists = ordered.some((item) => item.role === row.role && item.text === row.text);
-    if (!exists) ordered.push(row);
+    if (row.role === "user") {
+      const head = String(row.text || "").split("\n")[0].trim();
+      const exists = ordered.some((item) => {
+        if (item.role !== "user") return false;
+        const saved = String(item.text || "").trim();
+        return saved === row.text || saved === head || String(row.text || "").startsWith(saved);
+      });
+      if (!exists) ordered.push(row);
+      continue;
+    }
+    if (row.role === "assistant") {
+      const stamp = assistantStampKey(row.text);
+      const exists = ordered.some((item) => {
+        if (item.role !== "assistant") return false;
+        if (row.run_id && item.run_id === row.run_id) return true;
+        if (row.pending && item.pending && row.run_id === item.run_id) return true;
+        if (stamp && assistantStampKey(item.text) === stamp) return true;
+        return false;
+      });
+      if (!exists) ordered.push(row);
+    }
   }
   return ordered;
 }
@@ -330,29 +379,48 @@ function reconcileUserDisplay(messages, shown) {
   return next;
 }
 
-function ensureTranscriptTurn(messages, { shown, reply, runId, export: exportMeta }) {
+function ensureTranscriptTurn(
+  messages,
+  { shown, reply, runId, export: exportMeta, model, served_model, served_provider, cost },
+) {
   const replyText = (reply || "").trim();
   let next = reconcileUserDisplay(messages, shown);
+  const metaPatch = {
+    ...(model ? { api_model: model } : {}),
+    ...(served_model ? { served_model } : {}),
+    ...(served_provider ? { served_provider } : {}),
+    ...(cost ? { cost } : {}),
+  };
+  const dropPending = () => {
+    for (let i = next.length - 1; i >= 0; i -= 1) {
+      if (next[i].role === "assistant" && next[i].pending) {
+        next = next.slice(0, i).concat(next.slice(i + 1));
+        break;
+      }
+    }
+  };
   if (!replyText) return next;
   if (transcriptHasReply(next, replyText)) {
-    if (runId) {
-      for (let i = next.length - 1; i >= 0; i--) {
-        if (next[i].role !== "assistant") continue;
-        if (assistantStampKey(next[i].text) === assistantStampKey(replyText)) {
-          next[i] = {
-            ...next[i],
-            run_id: next[i].run_id || runId,
-            export: next[i].export || exportMeta || null,
-          };
-          break;
-        }
+    dropPending();
+    for (let i = next.length - 1; i >= 0; i--) {
+      if (next[i].role !== "assistant") continue;
+      if (assistantStampKey(next[i].text) === assistantStampKey(replyText)) {
+        next[i] = {
+          ...next[i],
+          ...metaPatch,
+          pending: false,
+          run_id: next[i].run_id || runId,
+          export: next[i].export || exportMeta || null,
+        };
+        break;
       }
     }
     return next;
   }
+  dropPending();
   const hasUser = next.some((item) => item.role === "user" && item.text === shown);
   if (!hasUser) next = next.concat([{ role: "user", text: shown }]);
-  const turn = { role: "assistant", text: reply };
+  const turn = { role: "assistant", text: reply, ...metaPatch, pending: false };
   if (runId) turn.run_id = runId;
   if (exportMeta) turn.export = exportMeta;
   return next.concat([turn]);
@@ -362,6 +430,7 @@ async function loadTranscript({ preserveLocal } = {}) {
   const local = preserveLocal ? history().slice() : [];
   const data = await api(`/api/transcript?agent=${encodeURIComponent(state.current)}&limit=120`);
   state.transcript = preserveLocal ? mergeTranscriptRows(data.messages || [], local) : data.messages || [];
+  applyTranscriptCache(state.current);
   state.transcriptPaging.hasMore = Boolean(data.has_more);
   state.transcriptPaging.loadingOlder = false;
   state.hermesSession = data.session || "";
@@ -684,7 +753,7 @@ async function deleteTranscriptMessage(messageId, item) {
 
 function turnMetaHtml(item, meta, userItem, copyKey) {
   if (item.role !== "assistant") return "";
-  const label = modelFooterLabel(meta);
+  const label = modelFooterLabel(meta, item);
   const runId = item.run_id ? escapeHtml(item.run_id) : "";
   const messageId = item.id ? escapeHtml(String(item.id)) : "";
   const exp = inferClientExport(item, userItem);
@@ -719,6 +788,11 @@ function bubbleHtml(item, index, userItem = null) {
   if (item.role === "assistant") {
     const split = splitAssistantMessage(text);
     const copyKey = assistantCopyKey(item, index);
+    if (item.pending && !split.body.trim()) {
+      const hint = item.statusHint ? `<p class="pending-hint">${escapeHtml(item.statusHint)}</p>` : "";
+      const body = `<div class="bubble-body"><p class="transcript-loading" aria-live="polite"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span></p>${hint}</div>`;
+      return `<div class="bubble-body-wrap">${bubbleTopActions(item, index)}${body}</div>` + turnMetaHtml(item, split.meta, userItem, copyKey);
+    }
     const rendered = `<div class="bubble-body-wrap">${bubbleTopActions(item, index)}<div class="bubble-body">${renderMarkdown(split.body)}</div></div>`;
     const qa = split.qaTail ? `<aside class="qa-card"><strong>Judge</strong><pre>${escapeHtml(split.qaTail)}</pre></aside>` : "";
     return rendered + qa + turnMetaHtml(item, split.meta, userItem, copyKey);
@@ -803,6 +877,61 @@ function syncChatTurnWidths() {
 
 function showTranscriptLoading() {
   $("transcript").innerHTML = `<p class="transcript-loading"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span></p>`;
+}
+
+function stopRunLogPolling() {
+  if (runLogPollTimer) {
+    clearInterval(runLogPollTimer);
+    runLogPollTimer = 0;
+  }
+}
+
+function upsertRunLog(run) {
+  if (!run?.id) return;
+  if (!infoState.data) infoState.data = { run_logs: [] };
+  const logs = infoState.data.run_logs || [];
+  infoState.data.run_logs = [run, ...logs.filter((row) => row.id !== run.id)];
+  if (!$("info-panel").hidden && infoState.tab === "runlog") {
+    renderInfo();
+    if (infoState.runFocus === run.id) {
+      const target = $("info-body").querySelector(`details[data-run-id="${CSS.escape(run.id)}"]`);
+      if (target) {
+        target.open = true;
+        target.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
+    }
+  }
+}
+
+function startRunLogPolling(runId) {
+  stopRunLogPolling();
+  if (!runId || !state.current) return;
+  const tick = async () => {
+    if (!activeChat) {
+      stopRunLogPolling();
+      return;
+    }
+    try {
+      const row = await api(`/api/run-log?agent=${encodeURIComponent(state.current)}&run=${encodeURIComponent(runId)}`);
+      if (row.run) upsertRunLog(row.run);
+    } catch (error) {
+      /* polling is best-effort */
+    }
+  };
+  tick();
+  runLogPollTimer = window.setInterval(tick, 900);
+}
+
+function patchPendingAssistant(hint) {
+  const items = history();
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    if (items[i].role === "assistant" && items[i].pending) {
+      items[i] = { ...items[i], statusHint: hint };
+      syncTranscriptCache();
+      drawTranscript({ preserveScroll: true });
+      return;
+    }
+  }
 }
 
 function refreshRunLogIfOpen() {
@@ -1213,7 +1342,7 @@ async function selectAgent(id) {
   bumpAgent(id);
   fillEditor();
   showTranscriptLoading();
-  await loadTranscript();
+  await loadTranscript({ preserveLocal: Boolean(state.transcriptCache?.[id]?.length) });
   drawTranscript();
   const data = await api(`/api/model?session=${encodeURIComponent(sessionKey())}`);
   showModel(data.model);
@@ -1433,18 +1562,22 @@ async function sendComposerMessage(text, files) {
   const savedMessage = text;
   const savedFiles = attachments.slice();
   lastRetry = { message: savedMessage, files: savedFiles };
-  state.transcript = prior.concat([{ role: "user", text: shown }]);
+  const progress = (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}`).replace(/-/g, "").slice(0, 32);
+  state.transcript = prior.concat([
+    { role: "user", text: shown, local: true },
+    { role: "assistant", text: "", pending: true, run_id: progress },
+  ]);
   resetComposerField();
   drawTranscript();
   scrollTranscriptToEnd();
   $("send").disabled = true;
   setComposerBusy(true);
   setStatus(attachments.length ? `Uploading ${attachments.length} ${attachments.length === 1 ? "file" : "files"}…` : "Thinking…");
-  const progress = (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}`).replace(/-/g, "").slice(0, 32);
   const abort = new AbortController();
   const startedAt = Date.now();
   const stop = { done: false };
   activeChat = {
+    agent: state.current,
     progress,
     abort,
     startedAt,
@@ -1453,6 +1586,9 @@ async function sendComposerMessage(text, files) {
       stop.done = true;
     },
   };
+  syncTranscriptCache();
+  infoState.runFocus = progress;
+  startRunLogPolling(progress);
   let progressErrors = 0;
   const watch = (async () => {
     while (!stop.done) {
@@ -1464,12 +1600,12 @@ async function sendComposerMessage(text, files) {
         if (stop.done) return;
         if (data.phase) {
           const elapsed = Number(data.elapsed);
-          setStatus(
-            phaseLabel({
-              ...data,
-              elapsed: elapsed > 0 ? elapsed : Math.round((Date.now() - startedAt) / 100) / 10,
-            }),
-          );
+          const label = phaseLabel({
+            ...data,
+            elapsed: elapsed > 0 ? elapsed : Math.round((Date.now() - startedAt) / 100) / 10,
+          });
+          setStatus(label);
+          patchPendingAssistant(label);
         }
       } catch (error) {
         if (stop.done) return;
@@ -1505,8 +1641,18 @@ async function sendComposerMessage(text, files) {
     stop.done = true;
     setStatus("");
     const runId = data.run_id || progress || "";
-    const turnPatch = { shown, reply: data.reply, runId, export: data.export || null };
+    const turnPatch = {
+      shown,
+      reply: data.reply,
+      runId,
+      export: data.export || null,
+      model: data.model,
+      served_model: data.served_model,
+      served_provider: data.served_provider,
+      cost: data.cost,
+    };
     state.transcript = ensureTranscriptTurn(history(), turnPatch);
+    syncTranscriptCache();
     drawTranscript();
     scrollTranscriptToEnd();
     drawQaArm();
@@ -1538,11 +1684,16 @@ async function sendComposerMessage(text, files) {
     bumpAgent(state.current);
     lastRetry = null;
     lastFix = null;
+    if (activeChat?.agent) delete state.transcriptCache[activeChat.agent];
     refreshRunLogIfOpen();
   } catch (error) {
     if (error && error.name === "AbortError") {
       if (!activeChat?.stopping) setStatus("Stopped — the run ended.", true);
-      state.transcript = prior;
+      const recovered = await tryRecoverCompletedReply(shown, prior);
+      if (!recovered) {
+        state.transcript = prior.concat([{ role: "user", text: shown }]);
+        drawTranscript();
+      }
       return;
     }
     const recovered = await tryRecoverCompletedReply(shown, prior);
@@ -1564,6 +1715,7 @@ async function sendComposerMessage(text, files) {
     refreshRunLogIfOpen();
   } finally {
     stop.done = true;
+    stopRunLogPolling();
     await watch;
     activeChat = null;
     setComposerBusy(false);
@@ -2879,24 +3031,19 @@ async function openRunLog(runId, messageId, button) {
   $("app").classList.add("has-info");
   $("info-toggle").setAttribute("aria-pressed", "true");
   saveInfo();
+  try {
+    const row = await api(`/api/run-log?agent=${encodeURIComponent(state.current)}&run=${encodeURIComponent(id)}`);
+    if (row.run) {
+      upsertRunLog(row.run);
+    } else {
+      showRunLogToast(button, "Run log file not found on disk for this turn.");
+    }
+  } catch (error) {
+    showRunLogToast(button, error.message || "Could not load run log");
+  }
   await loadInfo();
   renderInfo();
   let target = $("info-body").querySelector(`details[data-run-id="${CSS.escape(id)}"]`);
-  if (!target) {
-    try {
-      const row = await api(`/api/run-log?agent=${encodeURIComponent(state.current)}&run=${encodeURIComponent(id)}`);
-      if (row.run && infoState.data) {
-        const others = (infoState.data.run_logs || []).filter((item) => item.id !== id);
-        infoState.data.run_logs = [row.run, ...others];
-        renderInfo();
-        target = $("info-body").querySelector(`details[data-run-id="${CSS.escape(id)}"]`);
-      } else if (!row.run) {
-        showRunLogToast(button, "Run log file not found on disk for this turn.");
-      }
-    } catch (error) {
-      showRunLogToast(button, error.message || "Could not load run log");
-    }
-  }
   if (target) {
     target.open = true;
     target.scrollIntoView({ block: "nearest", behavior: "smooth" });
