@@ -2084,6 +2084,17 @@ class BotHandler(BaseHTTPRequestHandler):
                 self._chat_raise_if_cancelled(progress)
                 file_names = ", ".join(Path(item[0]).name for item in (prepared or []))
                 user_display = "\n".join(part for part in (operator_message.strip(), file_names) if part)
+                from hermes_swarm.turn_export import should_defer_ui_reverse_build_export
+
+                study_images = any(
+                    Path(item[0]).suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".zip"}
+                    for item in (prepared or [])
+                )
+                skip_chat_export = should_defer_ui_reverse_build_export(
+                    profile,
+                    operator_message,
+                    has_study_images=study_images,
+                )
 
                 result = answer_agent(
                     self.directory,
@@ -2104,6 +2115,7 @@ class BotHandler(BaseHTTPRequestHandler):
                     catalog_models=catalog_rows,
                     progress_hook=chat_progress_hook if progress else None,
                     user_display=user_display,
+                    skip_chat_export=skip_chat_export,
                 )
             except BotUIError as exc:
                 if progress and home is not None:
@@ -2171,7 +2183,11 @@ class BotHandler(BaseHTTPRequestHandler):
                 if profile == "ui-reverse":
                     if progress and home is not None:
                         add_step(home, profile, progress, "study", "running", detail="BUILD.md background", secrets=secrets)
-                    self._start_study_from_files(prepared)
+                    self._start_study_from_files(
+                        prepared,
+                        message_id=str(result.get("message_id") or ""),
+                        operator_message=operator_message,
+                    )
             self._write_progress(progress, "typing", model=model, images=vision.get("images") or 0, files=len(prepared or []))
             if progress and home is not None:
                 add_step(home, profile, progress, "reply", "ok", detail=(result.get("reply") or "")[:120], secrets=secrets)
@@ -2208,7 +2224,13 @@ class BotHandler(BaseHTTPRequestHandler):
                 phase = {"thinking": "analyzing", "analyzing": "typing", "typing": "thinking"}.get(phase, "typing")
             self._write_progress(token, phase, model=model, images=images, files=files)
 
-    def _start_study_from_files(self, prepared: list) -> None:
+    def _start_study_from_files(
+        self,
+        prepared: list,
+        *,
+        message_id: str = "",
+        operator_message: str = "",
+    ) -> None:
         """UI Reverse writes BUILD.md from the images that just arrived with the chat."""
         images = []
         notes = []
@@ -2271,6 +2293,17 @@ class BotHandler(BaseHTTPRequestHandler):
                 )
                 if summary:
                     self._remember_study(summary)
+                build_path = output / "BUILD.md"
+                if message_id and build_path.is_file():
+                    from hermes_swarm.turn_export import promote_study_build_export
+
+                    promote_study_build_export(
+                        home,
+                        "ui-reverse",
+                        message_id,
+                        operator_message,
+                        build_path,
+                    )
             except Exception as exc:
                 text = str(exc)
                 key = getattr(self, "api_key", "") or ""
@@ -2846,6 +2879,7 @@ def answer_agent(
     catalog_models: list | None = None,
     progress_hook: Callable[[str, str], None] | None = None,
     user_display: str = "",
+    skip_chat_export: bool = False,
 ) -> dict:
     """One turn for this agent. The same session Telegram already uses."""
     from hermes_swarm.agent_models import load_agent_models
@@ -3082,7 +3116,7 @@ def answer_agent(
         try:
             from hermes_swarm.turn_export import save_turn_export
 
-            export_row = save_turn_export(home, agent.id, operator_text, reply)
+            export_row = save_turn_export(home, agent.id, operator_text, reply, skip=skip_chat_export)
             if export_row and message_id:
                 from hermes_swarm.hermes_transcript import save_panel_export_link
 
@@ -3099,10 +3133,12 @@ def answer_agent(
         "qa_model": qa_model if qa_wanted else "",
         "tokens": first.get("tokens") or {},
         "cost": str(first.get("cost") or ""),
-        "model_mismatch": bool(mismatch),
+        "model_mismatch": not models_equivalent(model, served),
         "served_model": str(runtime.get("model") or ""),
         "served_provider": str(runtime.get("provider") or first.get("served_provider") or ""),
     }
+    if message_id:
+        payload["message_id"] = message_id
     if export_row:
         payload["export"] = export_row
     if qa_result is not None:

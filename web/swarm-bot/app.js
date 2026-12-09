@@ -284,6 +284,33 @@ function userMessageWantsFileExport(text) {
   return Boolean(wantedExportKind(text));
 }
 
+function planSlugFromUserText(text) {
+  const raw = String(text || "");
+  const patterns = [
+    /especifica[cç][aã]o\s+funcional[^.:\n]*[:\s]+([^\n.]{8,120})/i,
+    /BUILD\.md[^.:\n]*[:\s]+([^\n.]{8,120})/i,
+    /painel\s+(?:da\s+|de\s+)?([A-Za-z0-9][^\n,.]{6,100})/i,
+  ];
+  let sample = raw;
+  for (const re of patterns) {
+    const match = raw.match(re);
+    if (match) {
+      sample = match[1];
+      break;
+    }
+  }
+  const words = sample.toLowerCase().match(/[a-z0-9]{3,}/g) || [];
+  const slug = words.slice(0, 8).join("-").slice(0, 72);
+  return slug || "panel";
+}
+
+function buildExportName(body, userText) {
+  if (/^#\s*BUILD\.md\b/im.test(body) || /\bBUILD\b/i.test(body.slice(0, 500))) {
+    return `${planSlugFromUserText(userText)}-BUILD.md`;
+  }
+  return "export.md";
+}
+
 function pickMarkdownExportBody(raw) {
   let body = String(raw || "").trim();
   if (!body) return "";
@@ -305,7 +332,7 @@ function extractClientExportBody(item, userItem) {
   if (kind === "md") {
     body = pickMarkdownExportBody(body);
     if (body.length < 40) return null;
-    const name = /^#\s*BUILD\.md\b/im.test(body) || /\bBUILD\b/i.test(body.slice(0, 500)) ? "BUILD.md" : "export.md";
+    const name = buildExportName(body, userItem?.text || "");
     return { kind: "md", name, clientBody: body };
   }
   if (kind === "json") {
@@ -315,7 +342,7 @@ function extractClientExportBody(item, userItem) {
     }
   }
   if (/^#\s*BUILD\.md\b/im.test(body) || (/\bBUILD\b/i.test(body.slice(0, 400)) && body.length > 200)) {
-    return { kind: "md", name: "BUILD.md", clientBody: body };
+    return { kind: "md", name: buildExportName(body, userItem?.text || ""), clientBody: body };
   }
   if (body.startsWith("#") && body.length > 400) {
     return { kind: "md", name: "export.md", clientBody: body };
@@ -430,6 +457,29 @@ function ensureTranscriptTurn(
   if (runId) turn.run_id = runId;
   if (exportMeta) turn.export = exportMeta;
   return next.concat([turn]);
+}
+
+function pollTranscriptForStudyExport(messageId, turnPatch, attempt) {
+  if (attempt > 72) return;
+  const delay = attempt < 4 ? 4000 : 10000;
+  window.setTimeout(async () => {
+    await loadTranscript({ preserveLocal: true });
+    const row = history().find(
+      (item) =>
+        item.role === "assistant" &&
+        (messageId
+          ? String(item.id) === String(messageId)
+          : assistantStampKey(item.text) === assistantStampKey(turnPatch.reply)),
+    );
+    if (row?.export?.url) {
+      state.transcript = ensureTranscriptTurn(history(), { ...turnPatch, export: row.export });
+      drawTranscript();
+      setStatus("BUILD file is ready — use Download on the reply.");
+      window.setTimeout(() => setStatus(""), 8000);
+      return;
+    }
+    pollTranscriptForStudyExport(messageId, turnPatch, attempt + 1);
+  }, delay);
 }
 
 async function loadTranscript({ preserveLocal } = {}) {
@@ -1702,6 +1752,14 @@ async function sendComposerMessage(text, files) {
     await refreshTranscriptFromServer();
     window.setTimeout(refreshTranscriptFromServer, 800);
     window.setTimeout(refreshTranscriptFromServer, 2500);
+    if (
+      state.current === "ui-reverse" &&
+      !data.export &&
+      userMessageWantsFileExport(shown) &&
+      (staged || attachments.length)
+    ) {
+      pollTranscriptForStudyExport(data.message_id || "", turnPatch, 0);
+    }
     bumpAgent(state.current);
     lastRetry = null;
     lastFix = null;

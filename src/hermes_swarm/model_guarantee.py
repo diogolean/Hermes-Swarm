@@ -21,11 +21,21 @@ def _norm(model: str) -> str:
     return re.sub(r"[^a-z0-9._+-]+", "", text)
 
 
+def _norm_ids(requested: str, served: str) -> tuple[str, str]:
+    a = _norm(requested)
+    b = _norm(served)
+    # OpenRouter often returns anthropic/claude-opus-5.5 while the catalog uses 5-5.
+    a_dots = a.replace(".", "-")
+    b_dots = b.replace(".", "-")
+    if a_dots == b_dots:
+        return a_dots, b_dots
+    return a, b
+
+
 def models_equivalent(requested: str, served: str) -> bool:
     if not served:
         return False
-    a = _norm(requested)
-    b = _norm(served)
+    a, b = _norm_ids(requested, served)
     if not a or not b:
         return False
     if a == b or a in b or b in a:

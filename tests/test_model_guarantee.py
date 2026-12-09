@@ -11,6 +11,7 @@ def test_models_equivalent_aliases():
     assert models_equivalent("deepseek-flash", "deepseek-chat")
     assert models_equivalent("gemini-4-hydrogen", "models/gemini-4-hydrogen")
     assert not models_equivalent("gemini-4-hydrogen", "deepseek-flash")
+    assert models_equivalent("anthropic/claude-opus-5-5", "anthropic/claude-opus-5.5")
 
 
 def test_mismatch_banner_only_when_different():
