@@ -1,0 +1,210 @@
+"""Read and edit the Hermes profile files the panel already installs.
+
+Skills, MCP servers, toolsets, memory, and cron live in the profile directory.
+This module does not keep a second copy of that state.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import yaml
+
+from hermes_swarm.agent_models import public_agent_models
+from hermes_swarm.paths import repo_root
+from hermes_swarm.skills import enable_cached_skill, register_profile_skills
+
+_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,48}$")
+
+
+class NativeSettingsError(ValueError):
+    """A profile file cannot be changed."""
+
+
+def profile_root(home: Path, agent_id: str) -> Path:
+    if not _NAME.match(agent_id or ""):
+        raise NativeSettingsError("agent id is invalid")
+    root = (home / "profiles" / agent_id).resolve()
+    base = (home / "profiles").resolve()
+    if base != root.parent:
+        raise NativeSettingsError("agent id is invalid")
+    return root
+
+
+def view(home: Path, agent_id: str) -> dict:
+    root = profile_root(home, agent_id)
+    config = _config(root)
+    agent = config.get("agent") if isinstance(config.get("agent"), dict) else {}
+    disabled = [str(item) for item in (agent.get("disabled_toolsets") or [])]
+    enabled = _enabled_toolsets(config)
+    memory = config.get("memory") if isinstance(config.get("memory"), dict) else {}
+    return {
+        "agent": agent_id,
+        "skills": register_profile_skills(home, agent_id, repo_root() / "skills" / "manifest.yaml", repo_root()),
+        "mcp": _mcp(root),
+        "toolsets": {"enabled": enabled, "disabled": disabled},
+        "memory_enabled": bool(memory.get("memory_enabled")),
+        "cron": "desligado" if "cronjob" in disabled else "ligado",
+        "models": public_agent_models(home, agent_id),
+    }
+
+
+def set_skill(home: Path, agent_id: str, name: str, enabled: bool) -> dict:
+    folder = _skill_dir(home, agent_id, name)
+    parked_folder = folder.with_name(f".{name}.disabled")
+    live = folder / "SKILL.md"
+    parked = folder / "SKILL.md.disabled"
+    if enabled:
+        if parked_folder.is_dir() and not folder.exists():
+            parked_folder.rename(folder)
+        elif parked.is_file() and not live.is_file():
+            parked.rename(live)
+        elif not live.is_file() and not enable_cached_skill(home, agent_id, name):
+            raise NativeSettingsError(f"skill {name} not found")
+    elif folder.is_symlink():
+        if parked_folder.exists():
+            parked_folder.unlink()
+        folder.rename(parked_folder)
+    elif live.is_file():
+        live.rename(parked)
+    return view(home, agent_id)
+
+
+def add_mcp(home: Path, agent_id: str, name: str, url: str) -> dict:
+    if not _NAME.match(name or ""):
+        raise NativeSettingsError("mcp name is invalid")
+    target = url.strip()
+    if not target.startswith("https://") and not target.startswith("http://127.0.0.1"):
+        raise NativeSettingsError("mcp url must be https")
+    root = profile_root(home, agent_id)
+    path = root / "mcp.json"
+    raw = {}
+    if path.is_file():
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raw = {}
+    servers = raw.get("mcpServers")
+    if not isinstance(servers, dict):
+        servers = {}
+    servers[name] = {"url": target}
+    raw["mcpServers"] = servers
+    path.write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
+    return view(home, agent_id)
+
+
+def remove_mcp(home: Path, agent_id: str, name: str) -> dict:
+    if not _NAME.match(name or ""):
+        raise NativeSettingsError("mcp name is invalid")
+    root = profile_root(home, agent_id)
+    path = root / "mcp.json"
+    if not path.is_file():
+        return view(home, agent_id)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    servers = raw.get("mcpServers") if isinstance(raw, dict) else None
+    if isinstance(servers, dict):
+        servers.pop(name, None)
+        raw["mcpServers"] = servers
+        path.write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
+    return view(home, agent_id)
+
+
+def set_memory(home: Path, agent_id: str, enabled: bool) -> dict:
+    """Flip memory_enabled and leave the rest of config.yaml alone."""
+    root = profile_root(home, agent_id)
+    path = root / "config.yaml"
+    text = path.read_text(encoding="utf-8") if path.is_file() else "memory:\n  memory_enabled: false\n"
+    value = "true" if enabled else "false"
+    if re.search(r"memory_enabled:\s*(true|false)", text):
+        text = re.sub(r"(memory_enabled:\s*)(true|false)", r"\1" + value, text, count=1)
+    else:
+        text = f"memory:\n  memory_enabled: {value}\n" + text
+    path.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
+    return view(home, agent_id)
+
+
+def set_toolset(home: Path, agent_id: str, name: str, enabled: bool) -> dict:
+    """Toggle one name inside disabled_toolsets and leave the rest of the file alone."""
+    if not _NAME.match(name or ""):
+        raise NativeSettingsError("toolset name is invalid")
+    root = profile_root(home, agent_id)
+    path = root / "config.yaml"
+    text = path.read_text(encoding="utf-8") if path.is_file() else "agent:\n  disabled_toolsets: []\n"
+    path.write_text(_toggle_disabled(text, name, enabled), encoding="utf-8")
+    return view(home, agent_id)
+
+
+def _config(root: Path) -> dict:
+    path = root / "config.yaml"
+    if not path.is_file():
+        return {}
+    loaded = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def _enabled_toolsets(config: dict) -> list[str]:
+    platform = config.get("platform_toolsets")
+    if not isinstance(platform, dict):
+        return []
+    cli = platform.get("cli")
+    if not isinstance(cli, list):
+        return []
+    return [str(item) for item in cli]
+
+
+def _mcp(root: Path) -> list[dict]:
+    path = root / "mcp.json"
+    if not path.is_file():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return []
+    servers = raw.get("mcpServers") if isinstance(raw, dict) else None
+    if not isinstance(servers, dict):
+        return []
+    rows = []
+    for name, spec in servers.items():
+        url = ""
+        if isinstance(spec, dict):
+            url = str(spec.get("url") or spec.get("command") or "")
+        rows.append({"name": str(name), "url": url, "status": "no perfil"})
+    return rows
+
+
+def _toggle_disabled(text: str, name: str, enabled: bool) -> str:
+    lines = text.splitlines()
+    start = next((index for index, line in enumerate(lines) if line.strip() == "disabled_toolsets:" or line.strip().startswith("disabled_toolsets:")), None)
+    if start is None:
+        lines.extend(["", "agent:", "  disabled_toolsets:", f"    - {name}"])
+        return "\n".join(lines).rstrip() + "\n"
+    inline = lines[start].split(":", 1)[1].strip()
+    end = start + 1
+    items: list[str] = []
+    if inline and inline != "[]":
+        items = [part.strip().strip("'\"") for part in inline.strip("[]").split(",") if part.strip()]
+    else:
+        while end < len(lines) and lines[end].startswith("    - "):
+            items.append(lines[end].split("-", 1)[1].strip())
+            end += 1
+    if enabled:
+        items = [item for item in items if item != name]
+    elif name not in items:
+        items.append(name)
+    indent = lines[start][: len(lines[start]) - len(lines[start].lstrip())]
+    block = [f"{indent}disabled_toolsets:"] + [f"{indent}  - {item}" for item in items]
+    if not items:
+        block = [f"{indent}disabled_toolsets: []"]
+    lines = lines[:start] + block + lines[end:]
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _skill_dir(home: Path, agent_id: str, name: str) -> Path:
+    if not _NAME.match(name or ""):
+        raise NativeSettingsError("skill name is invalid")
+    root = profile_root(home, agent_id)
+    folder = root / "skills" / name
+    if folder.parent != root / "skills":
+        raise NativeSettingsError("skill name is invalid")
+    return folder

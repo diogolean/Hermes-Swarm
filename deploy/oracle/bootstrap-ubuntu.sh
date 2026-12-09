@@ -61,6 +61,8 @@ apt-get install -y --no-install-recommends \
   docker.io \
   fail2ban \
   git \
+  nodejs \
+  npm \
   ufw \
   unattended-upgrades
 

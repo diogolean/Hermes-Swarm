@@ -34,6 +34,8 @@ from hermes_swarm.secrets import (
     vault_names,
 )
 from hermes_swarm.redact import redact
+from hermes_swarm.skills import SkillsError, default_manifest, doctor_rows, load_skill, run_skillui, sync_skills
+from hermes_swarm.ui_reverse import UiReverseError, estimate_study, list_images, run_study
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -87,6 +89,49 @@ def main(argv: list[str] | None = None) -> int:
     availability = secrets_sub.add_parser("availability", help="report whether a named secret is present")
     availability.add_argument("name")
 
+    skills = sub.add_parser("skills", help="install and inspect pinned skills")
+    skills_sub = skills.add_subparsers(dest="skills_command", required=True)
+    skills_sync = skills_sub.add_parser("sync", help="install exact manifest commits and link enabled profiles")
+    skills_sync.add_argument("--home", default=os.environ.get("HERMES_SWARM_HOME", "/srv/hermes"))
+    skills_sync.add_argument("--manifest", default="")
+    skills_sync.add_argument("--root", default=os.environ.get("HERMES_SWARM_ROOT", str(Path.cwd())))
+    skills_doctor = skills_sub.add_parser("doctor", help="show real SKILL.md paths and git commits")
+    skills_doctor.add_argument("--home", default=os.environ.get("HERMES_SWARM_HOME", "/srv/hermes"))
+    skills_doctor.add_argument("--manifest", default="")
+    skills_doctor.add_argument("--root", default=os.environ.get("HERMES_SWARM_ROOT", str(Path.cwd())))
+    skills_doctor.add_argument("--profile", default="")
+    skills_doctor.add_argument(
+        "--container-home",
+        default=os.environ.get("HERMES_CONTAINER_DATA", ""),
+        help="also verify skill symlinks resolve under this mount (for example /opt/data)",
+    )
+    skills_run = skills_sub.add_parser("run", help="run a constrained installed skill tool")
+    skills_run.add_argument("name", choices=["skillui"])
+    skills_run.add_argument("--input", required=True)
+    skills_run.add_argument("--output-name", default="")
+    skills_run.add_argument("--home", default=os.environ.get("HERMES_SWARM_HOME", "/srv/hermes"))
+    skills_run.add_argument("--root", default=os.environ.get("HERMES_SWARM_ROOT", str(Path.cwd())))
+    skills_run.add_argument("--manifest", default="")
+
+    ui = sub.add_parser("ui-reverse", help="describe screenshots and write BUILD.md")
+    ui_sub = ui.add_subparsers(dest="ui_command", required=True)
+    estimate = ui_sub.add_parser("estimate", help="price a zip or folder without calling a model")
+    estimate.add_argument("path")
+    estimate.add_argument(
+        "--model",
+        default="deepseek-v4-pro",
+        help="deepseek-flash, deepseek-v4-pro, or gemini-4-hydrogen",
+    )
+    study = ui_sub.add_parser("run", help="run vision then the plan for a zip or folder")
+    study.add_argument("path")
+    study.add_argument("--output", default="")
+    study.add_argument("--logged-in-from", default="")
+    study.add_argument(
+        "--model",
+        default="deepseek-v4-pro",
+        help="deepseek-flash, deepseek-v4-pro, or gemini-4-hydrogen",
+    )
+
     args = parser.parse_args(argv)
     try:
         if args.command == "doctor":
@@ -119,11 +164,96 @@ def main(argv: list[str] | None = None) -> int:
             return _profile_health(Path(args.home), Path(args.secret_file))
         if args.command == "providers":
             return _providers()
-    except (ConfigError, ProfileError, ProfileProviderError, ProviderCatalogError, PlanError, SecretError, InferenceError, SessionError, OSError, json.JSONDecodeError) as exc:
+        if args.command == "skills":
+            return _skills(args)
+        if args.command == "ui-reverse":
+            return _ui_reverse(args)
+    except (ConfigError, ProfileError, ProfileProviderError, ProviderCatalogError, PlanError, SecretError, SkillsError, InferenceError, SessionError, UiReverseError, OSError, json.JSONDecodeError) as exc:
         print("error: " + redact(str(exc), extra=configured_secret_values()), file=sys.stderr)
         return 2
     print(f"error: unknown command {args.command}", file=sys.stderr)
     return 2
+
+
+def _file_secret(name: str) -> str:
+    """Read a key from the process, then a mode-600 file. The value is never printed."""
+    current = os.environ.get(name, "").strip()
+    if current:
+        return current
+    home = Path(os.environ.get("HERMES_SWARM_HOME", "/srv/hermes"))
+    named = home / "secrets" / name.lower().replace("_", "-")
+    if named.is_file():
+        return named.read_text(encoding="utf-8").strip()
+    bundled = home / "secrets" / "hermes.env"
+    if bundled.is_file():
+        prefix = name + "="
+        for line in bundled.read_text(encoding="utf-8").splitlines():
+            if line.startswith(prefix):
+                return line.split("=", 1)[1].strip().strip('"').strip("'")
+    env_file = home / ".env"
+    if env_file.is_file():
+        prefix = name + "="
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            if line.startswith(prefix):
+                return line.split("=", 1)[1].strip().strip('"').strip("'")
+    return ""
+
+
+def _ui_reverse(args: argparse.Namespace) -> int:
+    source = Path(args.path)
+    jobs = list_images(source)
+    chosen = args.model
+    print(json.dumps(estimate_study(jobs, reason_model=chosen), indent=2))
+    if args.ui_command == "estimate":
+        return 0
+    destination = Path(args.output) if args.output else source.parent / "ui-reverse-out" / source.stem
+    result = run_study(
+        source,
+        destination,
+        gemini_key=_file_secret("GEMINI_API_KEY"),
+        deepseek_key=_file_secret("DEEPSEEK_API_KEY"),
+        logged_in_from=args.logged_in_from,
+        reason_model=chosen,
+        method_skill=load_skill(Path(os.environ.get("HERMES_SWARM_HOME", "/srv/hermes")), "ui-reverse", "res"),
+    )
+    print(json.dumps({
+        "build": result["build"],
+        "screens": result["screens"],
+        "skipped": result["skipped"],
+        "reason_model": result["reason_model"],
+        "vision_model": result["vision_model"],
+    }, indent=2))
+    return 0
+
+
+def _skills(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    manifest = Path(args.manifest).resolve() if args.manifest else default_manifest(root)
+    home = Path(args.home).resolve()
+    if args.skills_command == "sync":
+        rows = sync_skills(home, manifest, root)
+        for row in rows:
+            print(f"{row['name']}: {row['commit']} {row['path']}")
+        return 0
+    if args.skills_command == "run":
+        generated = run_skillui(home, Path(args.input), args.output_name)
+        print(generated)
+        return 0
+    container_home = Path(args.container_home).resolve() if args.container_home else None
+    rows = doctor_rows(home, manifest, args.profile, container_home=container_home)
+    for row in rows:
+        detail = (
+            f"name={row['name']} profile={row['profile']} status={row['status']} "
+            f"path={row['path'] or '-'} link_target={row.get('link_target') or '-'} "
+            f"first_line={json.dumps(row['first_line'], ensure_ascii=False)} "
+            f"git_rev_parse_HEAD={row['sha'] or '-'}"
+        )
+        if row.get("npm_version"):
+            detail += f" npm_version={row['npm_version']} npm_verified={row.get('npm_verified') or '-'}"
+        if row["error"]:
+            detail += f" error={row['error']}"
+        print(detail)
+    return 2 if any(row["status"] == "error" for row in rows) else 0
 
 
 def _add_task_args(parser: argparse.ArgumentParser) -> None:

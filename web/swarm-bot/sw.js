@@ -1,11 +1,45 @@
-const CACHE = "swarm-bot-1";
-const FILES = ["/", "/index.html", "/app.css", "/app.js", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png"];
+const CACHE = "swarm-bot-18";
+let tookOver = false;
 
-self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(FILES)));
+self.addEventListener("install", () => {
+  self.skipWaiting();
 });
 
+self.addEventListener("activate", (event) => {
+  const ready = takeOver();
+  event.waitUntil(ready);
+  ready.then(() => {
+    if (tookOver) return;
+    tookOver = true;
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((windows) => {
+      windows.forEach((client) => {
+        if (client.navigate) client.navigate(client.url);
+      });
+    });
+  });
+});
+
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "skip-waiting") self.skipWaiting();
+});
+
+async function takeOver() {
+  const keys = await caches.keys();
+  await Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key)));
+  await self.clients.claim();
+}
+
 self.addEventListener("fetch", (event) => {
-  if (event.request.method !== "GET" || new URL(event.request.url).pathname.startsWith("/api/")) return;
-  event.respondWith(caches.match(event.request).then((hit) => hit || fetch(event.request)));
+  const url = new URL(event.request.url);
+  if (event.request.method !== "GET" || url.pathname.startsWith("/api/") || url.pathname === "/version") return;
+  if (url.pathname === "/" || url.pathname === "/index.html" || url.pathname === "/sw.js") return;
+  event.respondWith(
+    fetch(event.request, { cache: "no-store" })
+      .then((response) => {
+        const copy = response.clone();
+        caches.open(CACHE).then((cache) => cache.put(event.request, copy));
+        return response;
+      })
+      .catch(() => caches.match(event.request)),
+  );
 });

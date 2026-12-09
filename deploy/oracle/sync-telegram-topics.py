@@ -13,6 +13,8 @@ import sys
 from pathlib import Path
 
 from hermes_swarm.telegram_topics import (
+    GENERAL_THREAD_ID,
+    TOPIC_TITLES,
     TelegramPlanError,
     create_missing_topics,
     discover_group_chat_id,
@@ -96,8 +98,8 @@ def main() -> int:
     accum = dict(current)
 
     def create(name: str) -> str:
-        # General is Telegram's built-in tab. createForumTopic("General") would add a second one.
-        if name == "General":
+        # Thread 1 is the built-in General tab. createForumTopic would add a second one.
+        if name in {"General", "Cadu", "HERDZ", TOPIC_TITLES["general"]}:
             thread_id = "1"
         else:
             created = telegram_method(token, "createForumTopic", {"chat_id": int(chat_id), "name": name})
@@ -108,6 +110,20 @@ def main() -> int:
         return thread_id
 
     topics = create_missing_topics(current, missing, create)
+    if is_forum:
+        general_title = TOPIC_TITLES["general"]
+        for legacy in ("Cadu", "General"):
+            if legacy in topics and general_title not in topics:
+                topics[general_title] = topics.pop(legacy)
+        topics.setdefault(general_title, GENERAL_THREAD_ID)
+        try:
+            telegram_method(
+                token,
+                "editForumTopic",
+                {"chat_id": int(chat_id), "message_thread_id": int(GENERAL_THREAD_ID), "name": general_title},
+            )
+        except TelegramPlanError:
+            pass
     _save_state(state_path, chat_id, topics)
     if is_forum:
         routes = profile_routes(chat_id, topics, users)
@@ -143,7 +159,11 @@ def main() -> int:
         elif chat_type in {"group", "supergroup"}:
             group_texts += 1
             threads.add(str(message.get("message_thread_id") or "1"))
-    ordered = " ".join(f"{name}={topics[name]}" for name in ("General", "Developer", "Research", "Automation", "Media") if name in topics)
+    ordered = " ".join(
+        f"{name}={topics[name]}"
+        for name in (TOPIC_TITLES["general"], "Developer", "Research", "Automation", "Media", "UI Reverse")
+        if name in topics
+    )
     print(
         f"telegram chat_id {chat_id} forum {str(is_forum).lower()} users {len(users)} "
         f"topics {ordered} pending_group_texts {group_texts} pending_threads {','.join(sorted(threads)) or '-'} "

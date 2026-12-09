@@ -7,6 +7,7 @@ States mean what they say. A row is tested only when this environment ran that c
 | Hermes CLI v0.23.6 | Tested on the development machine | `hermes --version` and `hermes doctor` during this build |
 | Provider catalog | Implemented from that install | `runtime/providers.json`, 48 providers |
 | Profiles general, developer, research, automation, media | Tested install | `hermes profile install` of all five into a temporary `HERMES_HOME`. The existing `~/.hermes` config was unchanged. `hermes profile list` shows each distribution at 0.1.0 and no model. `delegation.worktree_isolation` is read by the runtime and warned about by `hermes config get` |
+| Profile ui-reverse | Implemented | Screenshot study. `hermes-swarm ui-reverse estimate` prices a zip without a model call. `run` sends each image to Gemini 3.5 Flash-Lite and the JSON to DeepSeek. |
 | Native memory and sessions | Verified through Hermes | `hermes-swarm session` resumed session `local-d137213ddc5afd2233a1c581c5c62ef674aac7782a99511d5cc8902dd50b2e4d` and the second turn answered `pong`. The profile `state.db` stored the session, model `deepseek-flash`, and provider `deepseek` |
 | Delegation | Configured, not spawned | `delegation` is in each profile. No subagent was started |
 | MCP | Prepared, empty | `mcp_servers: {}`. Example file is not referenced |

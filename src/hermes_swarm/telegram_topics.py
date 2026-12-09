@@ -12,7 +12,15 @@ import re
 import urllib.request
 from typing import Any, Mapping
 
-AGENTS = ("general", "developer", "research", "automation", "media")
+AGENTS = ("general", "developer", "research", "automation", "media", "ui-reverse")
+TOPIC_TITLES = {
+    "general": "HERDZ",
+    "developer": "Developer",
+    "research": "Research",
+    "automation": "Automation",
+    "media": "Media",
+    "ui-reverse": "UI Reverse",
+}
 GENERAL_THREAD_ID = "1"
 
 
@@ -113,18 +121,20 @@ def harvest_created_topics(updates: Mapping[str, Any]) -> dict[str, str]:
 
 def _topic_title(name: str) -> str:
     lowered = name.strip().lower()
-    for agent in AGENTS:
-        if lowered == agent:
-            return agent.title()
+    if lowered in TOPIC_TITLES:
+        return TOPIC_TITLES[lowered]
+    for title in TOPIC_TITLES.values():
+        if lowered == title.lower():
+            return title
     return name.strip()
 
 
 def sync_topic_ids(existing: Mapping[str, str], *, is_forum: bool) -> tuple[dict[str, str], tuple[str, ...]]:
     """Seed General as the built-in topic and list the agent topics still missing.
 
-    Telegram creates the General tab itself (message_thread_id 1). Calling
-    createForumTopic for that name would add a second General tab, so the
-    missing list is only Developer, Research, Automation, and Media.
+    Telegram creates thread 1 itself. That tab is shown as HERDZ. Calling
+    createForumTopic for it would add a second tab, so the missing list is
+    only Developer, Research, Automation, and Media.
     """
     current: dict[str, str] = {}
     for name, thread_id in existing.items():
@@ -133,7 +143,7 @@ def sync_topic_ids(existing: Mapping[str, str], *, is_forum: bool) -> tuple[dict
         current[_topic_title(str(name))] = str(thread_id)
     if not is_forum:
         return current, ()
-    current.setdefault("General", GENERAL_THREAD_ID)
+    current.setdefault(TOPIC_TITLES["general"], GENERAL_THREAD_ID)
     return current, topics_to_create(set(current))
 
 
@@ -158,15 +168,16 @@ def discover_forum_chat_id(updates: Mapping[str, Any]) -> str | None:
 
 
 def topics_to_create(existing_names: set[str]) -> tuple[str, ...]:
-    """General is the built-in forum topic. Create the other agent topics once."""
-    return tuple(name.title() for name in AGENTS if name != "general" and name.title() not in existing_names)
+    """Thread 1 is HERDZ. Create the other agent topics once."""
+    return tuple(TOPIC_TITLES[name] for name in AGENTS if name != "general" and TOPIC_TITLES[name] not in existing_names)
 
 
 def profile_routes(chat_id: str, topic_ids: Mapping[str, str], user_ids: tuple[str, ...]) -> list[dict[str, str]]:
     """Pin each agent topic, and private chats from allowed users, to a profile."""
     routes: list[dict[str, str]] = []
     for name in AGENTS:
-        thread_id = topic_ids.get(name) or topic_ids.get(name.title()) or ""
+        title = TOPIC_TITLES[name]
+        thread_id = topic_ids.get(name) or topic_ids.get(title) or ""
         if name == "general" and not thread_id:
             thread_id = GENERAL_THREAD_ID
         if not thread_id:

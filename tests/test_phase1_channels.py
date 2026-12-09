@@ -72,29 +72,32 @@ def test_telegram_allowlist_and_routes():
     assert "TELEGRAM_BOT_TOKEN=token-value" in merged
     assert "OTHER=1" in merged
     assert merged.count("TELEGRAM_BOT_TOKEN=") == 1
-    routes = profile_routes("-100200", {"developer": "10", "research": "11", "automation": "12", "media": "13"}, users)
+    routes = profile_routes("-100200", {"developer": "10", "research": "11", "automation": "12", "media": "13", "UI Reverse": "14"}, users)
     general = next(route for route in routes if route["name"] == "general")
     assert general["thread_id"] == "1"
     assert general["profile"] == "general"
     assert any(route["name"] == "dm-42" and route["profile"] == "general" for route in routes)
-    assert topics_to_create({"Developer"}) == ("Research", "Automation", "Media")
+    assert topics_to_create({"Developer"}) == ("Research", "Automation", "Media", "UI Reverse")
 
 
 def test_topic_sync_is_idempotent_and_hides_transport_errors():
     current, missing = sync_topic_ids({}, is_forum=True)
-    assert current["General"] == "1"
+    assert current["HERDZ"] == "1"
+    assert "General" not in current
+    assert "Cadu" not in missing
+    assert "HERDZ" not in missing
     assert "General" not in missing
     created: list[str] = []
 
     def create(name: str) -> str:
         created.append(name)
-        return {"Developer": "10", "Research": "11", "Automation": "12", "Media": "13"}[name]
+        return {"Developer": "10", "Research": "11", "Automation": "12", "Media": "13", "UI Reverse": "14"}[name]
 
     once = create_missing_topics(current, missing, create)
     again, missing_again = sync_topic_ids(once, is_forum=True)
     assert missing_again == ()
     assert create_missing_topics(again, missing_again, create) == again
-    assert created == ["Developer", "Research", "Automation", "Media"]
+    assert created == ["Developer", "Research", "Automation", "Media", "UI Reverse"]
     payload = {
         "result": [
             {"my_chat_member": {"chat": {"id": -100777, "type": "supergroup", "is_forum": True}}},

@@ -12,10 +12,17 @@ from hermes_swarm.bot_agents import Agent
 from hermes_swarm.bot_ui import AgentDirectory, make_server
 from hermes_swarm.google_connect import load_google_client, write_hermes_token
 from hermes_swarm.hermes_transcript import (
+    append_turn,
     bind_thread,
+    clear_panel_session_context,
+    deactivate_message,
+    delete_panel_message,
     find_thread_session,
     read_transcript,
+    read_transcript_page,
     resolve_chat_target,
+    save_panel_export_link,
+    save_panel_run_link,
     telegram_session_key,
 )
 
@@ -60,6 +67,25 @@ def test_topic_map_fills_general_and_named_agents():
     assert not apply_topic_map(agents, {"General": "1"})
 
 
+def test_sidebar_preview_is_the_last_message(tmp_path: Path):
+    from hermes_swarm.hermes_transcript import latest_preview
+
+    _db(tmp_path / "state.db")
+    connection = sqlite3.connect(tmp_path / "state.db")
+    connection.execute(
+        "insert into messages (session_id, role, content, timestamp, active) values ('tg-general', 'assistant', 'linha um\ncontinua aqui no histórico', 2, 1)"
+    )
+    connection.commit()
+    connection.close()
+    agent = Agent(id="general", name="Cadu", description="não usar esta descrição", instructions="", topic_id="1")
+    preview = latest_preview(tmp_path, agent)
+    assert preview == "linha um continua aqui no histórico"
+    assert "descrição" not in preview
+    directory = AgentDirectory(tmp_path / "agents.json", tmp_path / "sessions.json", hermes_home=tmp_path)
+    directory.agents["general"].topic_id = "1"
+    assert directory.present(directory.agents["general"])["preview"] == preview
+
+
 def test_panel_uses_the_telegram_topic_session(tmp_path: Path):
     _db(tmp_path / "state.db")
     agent = Agent(id="general", name="General", description="", instructions="", topic_id="1")
@@ -69,9 +95,103 @@ def test_panel_uses_the_telegram_topic_session(tmp_path: Path):
     assert read_transcript(tmp_path / "state.db", session_id) == [{"role": "user", "text": "from telegram"}]
 
 
-def test_a_repeated_reply_is_kept_when_the_user_text_is_new(tmp_path: Path):
-    from hermes_swarm.hermes_transcript import append_turn
+def test_read_transcript_page_returns_newest_window_and_older_pages(tmp_path: Path):
+    db = tmp_path / "state.db"
+    _db(db)
+    connection = sqlite3.connect(db)
+    for index in range(2, 52):
+        role = "assistant" if index % 2 == 0 else "user"
+        connection.execute(
+            "insert into messages (session_id, role, content, timestamp, active) values ('tg-general', ?, ?, ?, 1)",
+            (role, f"msg-{index}", float(index)),
+        )
+    connection.commit()
+    connection.close()
+    first = read_transcript_page(db, "tg-general", limit=10)
+    messages = first["messages"]
+    assert first["has_more"] is True
+    assert len(messages) == 10
+    assert messages[0]["text"] == "msg-42"
+    assert messages[-1]["text"] == "msg-51"
+    older = read_transcript_page(db, "tg-general", limit=10, before_id=int(messages[0]["id"]))
+    assert older["has_more"] is True
+    assert older["messages"][0]["text"] == "msg-32"
 
+
+def test_clear_panel_session_context_soft_deletes_all_rows(tmp_path: Path):
+    home = tmp_path / "home"
+    home.mkdir()
+    db = home / "state.db"
+    _db(db)
+    agent = Agent(id="general", name="G", description="", instructions="", topic_id="1")
+    append_turn(db, "tg-general", "one", "reply-one")
+    append_turn(db, "tg-general", "two", "reply-two")
+    result = clear_panel_session_context(home, agent)
+    assert result["messages_cleared"] >= 2
+    assert read_transcript(db, "tg-general") == []
+
+
+def test_deactivate_message_hides_row_from_context(tmp_path: Path):
+    db = tmp_path / "state.db"
+    _db(db)
+    append_turn(db, "tg-general", "keep-me", "reply-a")
+    append_turn(db, "tg-general", "drop-me", "reply-b")
+    page = read_transcript_page(db, "tg-general", limit=20)
+    drop_id = next(item["id"] for item in page["messages"] if item["text"] == "drop-me")
+    assert deactivate_message(db, "tg-general", drop_id)
+    after = read_transcript(db, "tg-general")
+    assert all(item["text"] != "drop-me" for item in after)
+    assert any(item["text"] == "keep-me" for item in after)
+
+
+def test_delete_panel_message_removes_linked_export_file(tmp_path: Path):
+    home = tmp_path / "home"
+    home.mkdir()
+    db = home / "state.db"
+    _db(db)
+    agent = Agent(id="general", name="G", description="", instructions="", topic_id="1")
+    message_id = append_turn(db, "tg-general", "build md", "# BUILD.md\nlong body " * 10)
+    assert message_id
+    out_dir = home / "attachments" / "panel-general" / "outputs"
+    out_dir.mkdir(parents=True)
+    out_file = out_dir / "BUILD.md"
+    out_file.write_text("export", encoding="utf-8")
+    save_panel_export_link(
+        home,
+        agent.id,
+        message_id,
+        {
+            "name": "BUILD.md",
+            "path": "panel-general/outputs/BUILD.md",
+            "url": "/api/agent-panel/file?agent=general&path=panel-general/outputs/BUILD.md",
+            "kind": "md",
+        },
+    )
+    result = delete_panel_message(home, agent, message_id)
+    assert result["ok"] is True
+    assert result["removed_export_file"] is True
+    assert not out_file.is_file()
+    remaining = read_transcript(db, "tg-general")
+    assert any(item["text"] == "build md" for item in remaining)
+    assert not any("long body" in item["text"] for item in remaining)
+
+
+def test_append_turn_updates_same_run_instead_of_duplicating(tmp_path: Path):
+    home = tmp_path / "home"
+    home.mkdir()
+    db = home / "state.db"
+    _db(db)
+    first = append_turn(db, "tg-general", "user-a", "reply-v1")
+    save_panel_run_link(home, "general", first, "run-abc")
+    second = append_turn(db, "tg-general", "user-b", "reply-v2", home=home, agent_id="general", run_id="run-abc")
+    assert first == second
+    page = read_transcript_page(db, "tg-general", limit=10)
+    assistants = [row for row in page["messages"] if row["role"] == "assistant"]
+    assert len(assistants) == 1
+    assert assistants[0]["text"] == "reply-v2"
+
+
+def test_a_repeated_reply_is_kept_when_the_user_text_is_new(tmp_path: Path):
     db = tmp_path / "state.db"
     _db(db)
     append_turn(db, "tg-general", "first", "pong")
@@ -126,13 +246,22 @@ def test_transcript_endpoint_reads_state_db(tmp_path: Path):
     with urllib.request.urlopen(request, timeout=5) as response:
         body = json.loads(response.read().decode())
     assert body["session"] == "tg-general"
-    assert body["messages"] == [{"role": "user", "text": "from telegram"}]
-    assert "sessionStorage" not in (Path(__file__).parents[1] / "web/swarm-bot/app.js").read_text(encoding="utf-8")
+    assert body["has_more"] is False
+    assert body["messages"] == [{"id": "1", "role": "user", "text": "from telegram"}]
+    script = (Path(__file__).parents[1] / "web/swarm-bot/app.js").read_text(encoding="utf-8")
+    stored = [line.strip() for line in script.splitlines() if "sessionStorage" in line]
+    assert stored == [
+        'if (sessionStorage.getItem("swarm-build") === build) return;',
+        'sessionStorage.setItem("swarm-build", build);',
+    ]
     server.shutdown()
 
 
-def test_panel_reply_is_written_onto_the_telegram_session(tmp_path: Path):
+def test_panel_reply_is_written_onto_the_telegram_session(tmp_path: Path, monkeypatch):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setattr("hermes_swarm.model_catalog.read_provider_key", lambda _home, _provider: "")
 
     class Gateway(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args) -> None:
@@ -183,8 +312,9 @@ def test_panel_reply_is_written_onto_the_telegram_session(tmp_path: Path):
     with urllib.request.urlopen(chat, timeout=5) as response:
         body = json.loads(response.read().decode())
     assert body["session"] == "tg-general"
-    assert body["reply"] == "pong"
-    assert read_transcript(home / "state.db", "tg-general")[-1] == {"role": "assistant", "text": "pong"}
+    assert body["reply"].startswith("pong")
+    assert "did not return model metadata" in body["reply"]
+    assert read_transcript(home / "state.db", "tg-general")[-1]["text"].startswith("pong")
     server.shutdown()
     gateway.shutdown()
 

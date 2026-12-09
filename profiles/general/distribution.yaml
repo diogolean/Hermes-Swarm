@@ -1,6 +1,6 @@
 name: general
 version: 0.1.0
-description: Everyday questions, summaries, and light coordination across the other profiles.
+description: Orquestrador. Coordena os outros agentes e sugere quem faz cada trabalho.
 hermes_requires: ">=0.23.0"
 author: Hermes Swarm
 license: MIT

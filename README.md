@@ -47,6 +47,23 @@ Fill provider and model values in `.env` from your provider's own catalog. The r
 
 Windows notes are in [docs/local-windows.md](docs/local-windows.md). Installation, routing, operations, and Oracle steps are under [docs/](docs/).
 
+## Pinned skills
+
+`skills/manifest.yaml` is the source of truth. To add or enable a skill:
+
+1. Add its HTTPS Git repository, full 40-character commit, `SKILL.md`
+   subdirectory, and enabled profiles to the manifest.
+2. Run `scripts/skills-sync.sh`. The command verifies the exact commit and
+   links the real skill into each profile.
+3. Run `hermes-swarm skills doctor --profile PROFILE` and confirm the path,
+   first line, and `git rev-parse HEAD`.
+
+The persistent cache is `/srv/hermes/skills-cache`; profile links are under
+`/srv/hermes/profiles/PROFILE/skills` as relative symlinks into that cache so
+they resolve both on the host (`/srv/hermes`) and in containers (`/opt/data`).
+SkillUI is installed locally in that cache with its exact npm version and
+SHA-512 integrity; it is never installed globally.
+
 ## Layout
 
 ```text

@@ -1,0 +1,13 @@
+name: ui-reverse
+version: 0.1.0
+description: Screenshot study of a public SaaS UX. Writes a BUILD.md and does not copy the product.
+hermes_requires: ">=0.23.0"
+author: Hermes Swarm
+license: MIT
+env_requires:
+  - name: GEMINI_API_KEY
+    description: Google AI Studio key for Gemini Flash-Lite. Free tier only. Never commit the value.
+    required: false
+  - name: DEEPSEEK_API_KEY
+    description: DeepSeek key already used by Hermes. The plan step reads JSON, not images.
+    required: false

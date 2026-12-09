@@ -1,6 +1,6 @@
 # general
 
-Everyday questions, summaries, and light coordination across the other profiles.
+Orquestrador. Coordena os outros agentes e sugere quem faz cada trabalho.
 
 | | |
 | --- | --- |

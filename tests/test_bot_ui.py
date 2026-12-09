@@ -15,6 +15,7 @@ from hermes_swarm.bot_agents import (
     PRO_MODEL,
     Agent,
     AgentError,
+    discover_agents,
     gateway_override,
     parse_model_command,
     parse_novoagente,
@@ -28,6 +29,8 @@ from hermes_swarm.bot_ui import (
     BotUIError,
     chat_request,
     check_login,
+    completion_text,
+    consume_telegram_commands,
     make_server,
     public_error,
 )
@@ -95,18 +98,125 @@ def test_create_archive_and_routes(tmp_path: Path):
         directory.archive("general")
 
 
+def test_rename_renames_the_topic_and_delete_needs_the_name(tmp_path: Path):
+    renamed: list[tuple[str, str, str]] = []
+    closed: list[str] = []
+    written: list[dict[str, str]] = []
+
+    def install(agent: Agent, files: dict[str, str]) -> None:
+        written.append(files)
+
+    directory = AgentDirectory(
+        tmp_path / "agents.json",
+        tmp_path / "sessions.json",
+        chat_id="-100200",
+        install_profile=install,
+        ensure_topic=lambda agent: "15",
+        close_topic=lambda agent: closed.append(agent.topic_id),
+        rename_topic=lambda agent, previous: renamed.append((previous, agent.name, agent.topic_id)),
+        hermes_home=tmp_path / "home",
+    )
+    (tmp_path / "home" / "profiles").mkdir(parents=True)
+    created = directory.create({"name": "Field Notes", "description": "ledger", "instructions": "Cite sources."})
+    directory.update(created.id, {"avatar_seed": "field-notes-2"})
+    assert "config.yaml" not in written[-1]
+    assert "field-notes-2" in written[-1]["distribution.yaml"]
+    directory.update(created.id, {"name": "Field Ledger", "description": "ledger", "instructions": "Cite sources."})
+    assert renamed == [("Field Notes", "Field Ledger", "15")]
+    with pytest.raises(AgentError, match="digite o nome"):
+        directory.delete(created.id, "errado")
+    directory.delete(created.id, "Field Ledger")
+    assert created.id not in directory.agents
+    assert closed == ["15"]
+    with pytest.raises(AgentError):
+        directory.delete("general", "General")
+
+
 def test_avatars_are_unique_and_palette_bound():
-    first = polygon_svg("general")
+    first = polygon_svg("developer")
     second = polygon_svg("media")
     assert first != second
-    assert first.startswith("<svg")
-    assert "#E0B44C" in first or "#1ECAD3" in first
+    assert "avatar-star.webp" in first
+    assert "--hue:" in first
+    assert polygon_svg("developer") == first
+    mark = Agent(id="general", name="Cadu", description="", instructions="").public()["avatar"]
+    assert "herdz-logo.webp" in mark
+    assert "avatar-star.webp" not in mark
     css = (repo_root() / "web" / "swarm-bot" / "app.css").read_text(encoding="utf-8")
     assert "#e0b44c" in css
     assert "#b8873a" in css
     assert "drop-shadow" in css
     assert "[hidden] { display: none !important; }" in css
     assert ".model-v4.is-active" in css
+
+
+def test_large_zip_upload_stages_on_panel(tmp_path: Path):
+    import io
+    import zipfile
+
+    home = tmp_path / "hermes"
+    directory = AgentDirectory(tmp_path / "agents.json", tmp_path / "sessions.json", hermes_home=home)
+    server = make_server(
+        "127.0.0.1",
+        0,
+        directory,
+        "ui-pass",
+        b"session-secret",
+        "http://127.0.0.1:9",
+        "panel-gateway-key",
+        hermes_home=home,
+    )
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    login = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/login",
+        data=json.dumps({"username": "diogo", "password": "ui-pass"}).encode(),
+        method="POST",
+    )
+    with urllib.request.urlopen(login, timeout=5) as response:
+        cookie = (response.headers.get("Set-Cookie") or "").split(";", 1)[0]
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as zipped:
+        zipped.writestr("readme.txt", "panel upload check\n")
+        zipped.writestr("bulk.bin", b"z" * (12 * 1024 * 1024))
+    boundary = "----large"
+    body = (
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"session\"\r\n\r\npanel:ui-reverse\r\n".encode()
+        + f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"large.zip\"\r\nContent-Type: application/zip\r\n\r\n".encode()
+        + archive.getvalue()
+        + f"\r\n--{boundary}--\r\n".encode()
+    )
+    upload = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/attachments",
+        data=body,
+        method="POST",
+        headers={"Cookie": cookie, "Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+    with urllib.request.urlopen(upload, timeout=120) as response:
+        payload = json.loads(response.read().decode())
+    assert payload["id"]
+    assert any("readme.txt" in item["name"] for item in payload["files"])
+    server.shutdown()
+
+
+def test_upload_limit_error_names_100_mb():
+    from hermes_swarm.attachments import PANEL_UPLOAD_LIMIT
+    from hermes_swarm.bot_ui import BotHandler, BotUIError
+
+    handler = BotHandler.__new__(BotHandler)
+    with pytest.raises(BotUIError, match="100 MB"):
+        handler._upload_too_large(PANEL_UPLOAD_LIMIT + 1)
+
+
+def test_uploaded_png_replaces_the_generated_star(tmp_path: Path):
+    directory = AgentDirectory(tmp_path / "agents.json", tmp_path / "sessions.json", hermes_home=tmp_path / "home")
+    png = b"\x89PNG\r\n\x1a\n" + b"x" * 40
+    directory.save_avatar("developer", "icon.png", png)
+    shown = directory.present(directory.agents["developer"])
+    assert "/avatars/developer.png?v=" in shown["avatar"]
+    assert "agent-icon" in shown["avatar"]
+    directory.clear_avatar("developer")
+    assert "avatar-star.webp" in directory.present(directory.agents["developer"])["avatar"]
 
 
 def test_profile_files_do_not_pin_the_pricey_model():
@@ -128,7 +238,8 @@ def test_chat_request_keeps_the_key_out_of_the_body():
     body = json.loads(priced.data.decode())
     assert body["model"] == PRO_MODEL
     assert phrase not in priced.data.decode()
-    assert public_error(f"failed {phrase}", phrase) == "gateway request failed"
+    assert "[redacted]" in public_error(f"failed {phrase}", phrase)
+    assert phrase not in public_error(f"failed {phrase}", phrase)
 
 
 def test_ui_login_model_toggle_and_loopback(tmp_path: Path):
@@ -166,8 +277,36 @@ def test_ui_login_model_toggle_and_loopback(tmp_path: Path):
     assert PRO_MODEL in body
     status, page, _cookie = call("/")
     assert status == 200
-    assert "Hermes Swarm Bot" in page
-    assert "Conexões" in page
+    assert "HERDZ" in page
+    assert "Hermes Swarm Bot" not in page
+    assert "Connections" in page
+    assert "DeepSeek V4 Flash" in page
+    assert "Gerar BUILD.md" not in page
+    assert "Attach file" in page
+    assert "Only providers with a saved key" in page
+    assert "Toolsets" in page
+    assert "Memory" in page
+    assert "Cron Jobs" in page
+    assert 'data-info="context"' in page
+    assert 'data-info="models"' in page
+    assert 'data-info="mcp"' in page
+    assert 'data-info="skills"' in page
+    assert "solte fotos ou zip aqui" not in page
+    assert "send-status" in page
+    assert "swarm-build" in page
+    assert "app.js?v=" in page
+    assert "use-flash" not in page
+    status, worker, _cookie = call("/sw.js")
+    assert status == 200
+    assert "skipWaiting" in worker
+    assert "clients.claim" in worker
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as response:
+        assert "no-cache" in (response.headers.get("Cache-Control") or "")
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/sw.js", timeout=5) as response:
+        assert "no-cache" in (response.headers.get("Cache-Control") or "")
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/version", timeout=5) as response:
+        assert "build" in response.read().decode()
+        assert "no-cache" in (response.headers.get("Cache-Control") or "")
     with pytest.raises(BotUIError):
         make_server("0.0.0.0", 0, directory, "ui-pass", b"session-secret", "http://127.0.0.1:9", "")
     assert check_login("diogo", "ui-pass", "ui-pass")
@@ -218,7 +357,9 @@ def test_connections_api_refuses_a_secret_value(tmp_path: Path):
     server.shutdown()
 
 
-def test_panel_chat_returns_the_model_reply(tmp_path: Path):
+def test_panel_chat_returns_the_model_reply(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setattr("hermes_swarm.model_catalog.read_provider_key", lambda _home, _provider: "")
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     class Gateway(BaseHTTPRequestHandler):
@@ -272,7 +413,8 @@ def test_panel_chat_returns_the_model_reply(tmp_path: Path):
     )
     with urllib.request.urlopen(chat, timeout=5) as response:
         body = json.loads(response.read().decode())
-    assert body["reply"] == "pong from the model"
+    assert body["reply"].startswith("pong from the model")
+    assert "did not return model metadata" in body["reply"]
     assert phrase not in json.dumps(body)
     server.shutdown()
     gateway.shutdown()
@@ -329,7 +471,238 @@ def test_telegram_panel_login_hides_the_session(tmp_path: Path):
     server.shutdown()
 
 
+def test_completion_text_reads_reasoning_when_content_is_empty():
+    raw = json.dumps({"choices": [{"message": {"role": "assistant", "content": None, "reasoning_content": "pong"}}]})
+    assert completion_text(raw) == "pong"
+    assert completion_text("{") == ""
+
+
+def test_panel_list_comes_from_installed_profiles(tmp_path: Path):
+    home = tmp_path / "hermes"
+    visible = home / "profiles" / "ui-reverse"
+    visible.mkdir(parents=True)
+    (visible / "SOUL.md").write_text("# ui-reverse\n\nReads screenshots.\n", encoding="utf-8")
+    (visible / "distribution.yaml").write_text('description: "Screenshot study"\n', encoding="utf-8")
+    hidden = home / "profiles" / "old-bot"
+    hidden.mkdir()
+    (hidden / "SOUL.md").write_text("# Old Bot\n", encoding="utf-8")
+    (hidden / "ARCHIVED").write_text("archived\n", encoding="utf-8")
+    notes = home / "profiles" / "field-notes"
+    notes.mkdir()
+    (notes / "SOUL.md").write_text("# Field Notes\n", encoding="utf-8")
+    (home / "telegram-topics.json").write_text(
+        json.dumps({"chat_id": "hidden", "topics": {"UI Reverse": "24", "General": "1", "Field Notes": "99"}}),
+        encoding="utf-8",
+    )
+    closed: list[str] = []
+    retired: list[str] = []
+    directory = AgentDirectory(
+        tmp_path / "agents.json",
+        tmp_path / "sessions.json",
+        hermes_home=home,
+        chat_id="-100200",
+        ensure_topic=lambda _agent: "99",
+        close_topic=lambda agent: closed.append(agent.id),
+        retire_profile=lambda agent: retired.append(agent.id),
+        rewrite_routes=lambda _routes: None,
+    )
+    public = directory.list_public()
+    ids = [item["id"] for item in public]
+    assert ids == ["general", "field-notes", "ui-reverse"]
+    assert "developer" not in ids
+    ui = next(item for item in public if item["id"] == "ui-reverse")
+    assert ui["name"] == "UI Reverse"
+    assert ui["topic_id"] == "24"
+    assert "chat_id" not in (home / "telegram-topics.json").read_text(encoding="utf-8") or "hidden" in (home / "telegram-topics.json").read_text(encoding="utf-8")
+    directory.archive("field-notes")
+    assert "Field Notes" not in (home / "telegram-topics.json").read_text(encoding="utf-8")
+    assert "hidden" in (home / "telegram-topics.json").read_text(encoding="utf-8")
+    assert (notes / "ARCHIVED").is_file()
+    assert closed == ["field-notes"]
+    assert retired == ["field-notes"]
+    assert "field-notes" not in [item["id"] for item in directory.list_public()]
+    assert discover_agents(home)["ui-reverse"].name == "UI Reverse"
+    assert discover_agents(home)["general"].name == "🧠⚡HERDZ"
+    (home / "profiles" / "general").mkdir(parents=True)
+    (home / "profiles" / "general" / "SOUL.md").write_text("# Mesa\n\nOrquestra.\n", encoding="utf-8")
+    assert discover_agents(home)["general"].name == "Mesa"
+    (home / "profiles" / "general" / "SOUL.md").write_text("# Cadu\n\nOrquestra.\n", encoding="utf-8")
+    assert discover_agents(home)["general"].name == "🧠⚡HERDZ"
+
+
+def test_telegram_command_is_not_replayed_then_creates(tmp_path: Path):
+    import sqlite3
+
+    home = tmp_path / "hermes"
+    (home / "profiles" / "general").mkdir(parents=True)
+    (home / "profiles" / "general" / "SOUL.md").write_text("# general\n", encoding="utf-8")
+    database = home / "state.db"
+    connection = sqlite3.connect(database)
+    connection.execute("create table sessions (id text, thread_id text)")
+    connection.execute("create table messages (id integer, session_id text, role text, content text)")
+    connection.execute("insert into sessions values ('s1', '1')")
+    connection.execute("insert into messages values (1, 's1', 'user', '/novoagente Old Name — already there')")
+    connection.commit()
+    connection.close()
+
+    def install(agent: Agent, files: dict[str, str]) -> None:
+        folder = home / "profiles" / agent.id
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, text in files.items():
+            (folder / name).write_text(text, encoding="utf-8")
+
+    directory = AgentDirectory(
+        tmp_path / "agents.json",
+        tmp_path / "sessions.json",
+        hermes_home=home,
+        install_profile=install,
+        ensure_topic=lambda _agent: "15",
+        rewrite_routes=lambda _routes: None,
+    )
+    assert consume_telegram_commands(directory, home) == 0
+    assert "old-name" not in directory.agents
+    connection = sqlite3.connect(database)
+    connection.execute("insert into messages values (2, 's1', 'user', '/novoagente Field Notes — ledger')")
+    connection.execute("insert into messages values (3, 's1', 'user', '/v4')")
+    connection.commit()
+    connection.close()
+    assert consume_telegram_commands(directory, home) == 2
+    assert (home / "profiles" / "field-notes" / "SOUL.md").is_file()
+    assert directory.active_model("panel:general") == PRO_MODEL or directory.active_model("telegram") == PRO_MODEL
+
+
+def test_installed_profile_is_owned_like_the_hermes_user(tmp_path: Path):
+    from hermes_swarm.bot_host import install_on_host
+
+    home = tmp_path / "hermes"
+    (home / "profiles" / "developer").mkdir(parents=True)
+    agent = Agent("field-notes", "Field Notes", "ledger", "Cite sources.")
+
+    def runner(_argv, check=False, capture_output=True, text=True):
+        del check, capture_output, text
+
+        class Done:
+            returncode = 0
+            stderr = ""
+            stdout = ""
+
+        return Done()
+
+    install_on_host(
+        agent,
+        {"SOUL.md": "# hi\n", "config.yaml": "model: {}\n", "distribution.yaml": "name: field-notes\n"},
+        home=home,
+        runner=runner,
+    )
+    folder = home / "profiles" / "field-notes"
+    assert folder.stat().st_mode & 0o777 == 0o755
+    assert (folder / "SOUL.md").stat().st_mode & 0o777 == 0o644
+    assert (folder / "distribution.yaml").stat().st_mode & 0o777 == 0o644
+    assert (folder / "config.yaml").stat().st_mode & 0o777 == 0o600
+
+
 def test_topic_route_shape():
     routes = topic_routes("-100200", {"general": Agent("general", "General", "d", "i", avatar_seed="general", topic_id="1")}, ("7",))
     assert routes[0]["thread_id"] == "1"
     assert routes[1]["chat_id"] == "7"
+
+
+def test_staged_zip_is_unpacked_before_the_model_replies(tmp_path: Path, monkeypatch):
+    import io
+    import zipfile
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    monkeypatch.setattr("hermes_swarm.cli._file_secret", lambda _name: "")
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setattr("hermes_swarm.model_catalog.read_provider_key", lambda _home, _provider: "")
+    seen: dict[str, bytes] = {}
+
+    class Gateway(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args) -> None:
+            return
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or "0")
+            raw = self.rfile.read(length)
+            if self.path.endswith("/v1/chat/completions"):
+                seen["body"] = raw
+                payload = b'{"choices":[{"message":{"role":"assistant","content":"li os arquivos"}}]}'
+                self.send_response(200)
+            else:
+                payload = b'{"object":"hermes.session"}'
+                self.send_response(201)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    gateway = ThreadingHTTPServer(("127.0.0.1", 0), Gateway)
+    threading.Thread(target=gateway.serve_forever, daemon=True).start()
+    home = tmp_path / "hermes"
+    directory = AgentDirectory(tmp_path / "agents.json", tmp_path / "sessions.json", hermes_home=home)
+    server = make_server(
+        "127.0.0.1",
+        0,
+        directory,
+        "ui-pass",
+        b"session-secret",
+        f"http://127.0.0.1:{gateway.server_address[1]}",
+        "panel-gateway-key",
+        hermes_home=home,
+    )
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    login = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/login",
+        data=json.dumps({"username": "diogo", "password": "ui-pass"}).encode(),
+        method="POST",
+    )
+    with urllib.request.urlopen(login, timeout=5) as response:
+        cookie = (response.headers.get("Set-Cookie") or "").split(";", 1)[0]
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr("spec.md", "# spec\n\nDataForSEO\n")
+        for index in range(40):
+            zipped.writestr(f"tela-{index:02d}.png", b"\x89PNG-screen")
+    boundary = "----staged"
+    body = (
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"session\"\r\n\r\npanel:general\r\n".encode()
+        + f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"telas.zip\"\r\nContent-Type: application/zip\r\n\r\n".encode()
+        + archive.getvalue()
+        + f"\r\n--{boundary}--\r\n".encode()
+    )
+    upload = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/attachments",
+        data=body,
+        method="POST",
+        headers={"Cookie": cookie, "Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+    with urllib.request.urlopen(upload, timeout=10) as response:
+        staged = json.loads(response.read().decode())
+    assert staged["images"] == 40
+    assert any(item["name"].endswith("spec.md") for item in staged["files"])
+    stored = list((home / "attachments").rglob("spec.md"))
+    assert stored and stored[0].is_file()
+    assert len(list((home / "attachments").rglob("*.png"))) == 40
+    chat = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/chat",
+        data=json.dumps({
+            "agent": "general",
+            "message": "leia o zip",
+            "session": "panel:general",
+            "staged": staged["id"],
+            "progress": "a" * 32,
+        }).encode(),
+        method="POST",
+        headers={"Cookie": cookie, "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(chat, timeout=20) as response:
+        reply = json.loads(response.read().decode())
+    assert "Files saved on the Hermes host" in reply["reply"]
+    assert "spec.md" in reply["reply"]
+    assert b"spec.md" in seen["body"]
+    assert b"/opt/data/attachments/" in seen["body"]
+    progress = json.loads((home / "swarm-bot" / "progress" / f"{'a' * 32}.json").read_text(encoding="utf-8"))
+    assert progress["phase"]
+    server.shutdown()
+    gateway.shutdown()
