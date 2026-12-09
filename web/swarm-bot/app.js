@@ -789,7 +789,17 @@ function userBubbleHtml(item, index) {
 function bubbleHtml(item, index, userItem = null) {
   const text = item.text || "";
   if (item.role === "error") {
-    return `<p class="chat-error">${escapeHtml(text)}</p><div class="chat-error-actions"><button type="button" class="chat-retry" data-retry="1">Retry</button><button type="button" class="chat-fix" data-fix-now="1">Fix Now</button></div>`;
+    const picks = Array.isArray(item.modelSuggestions) ? item.modelSuggestions : [];
+    const suggest =
+      picks.length > 0
+        ? `<div class="model-suggest-row"><span class="model-suggest-label">Connected alternatives (switch selector, then Retry):</span>${picks
+            .map(
+              (row) =>
+                `<button type="button" class="model-suggest-pick" data-use-model="${escapeHtml(row.id)}" data-use-provider="${escapeHtml(row.provider || "")}" title="${escapeHtml(row.label || row.id)}">${escapeHtml(shortLabelOf(row.id) || row.label || row.id)}</button>`,
+            )
+            .join("")}</div>`
+        : "";
+    return `<p class="chat-error">${escapeHtml(text)}</p>${suggest}<div class="chat-error-actions"><button type="button" class="chat-retry" data-retry="1">Retry</button><button type="button" class="chat-fix" data-fix-now="1">Fix Now</button></div>`;
   }
   if (item.role === "assistant") {
     const split = splitAssistantMessage(text);
@@ -1374,6 +1384,11 @@ async function setModel(model, provider) {
     body: JSON.stringify({ session: sessionKey(), model, provider: provider || providerOf(model) }),
   });
   showModel(data.model);
+  try {
+    await saveAgentQaModels({ principal: data.model });
+  } catch (error) {
+    /* session model is saved; dash principal sync is best-effort */
+  }
 }
 
 function selectedTools() {
@@ -1715,9 +1730,13 @@ async function sendComposerMessage(text, files) {
     growMessage();
     drawPending();
     const reason = error.message || "Message was not sent";
+    const suggestions =
+      error.data && error.data.code === "model_unavailable" && Array.isArray(error.data.suggestions)
+        ? error.data.suggestions
+        : [];
     lastFix = { error: reason, hint: errorFixHint(reason), task: savedMessage, files: savedFiles };
     setStatus(reason, true);
-    state.transcript = prior.concat([{ role: "error", text: reason }]);
+    state.transcript = prior.concat([{ role: "error", text: reason, modelSuggestions: suggestions }]);
     refreshRunLogIfOpen();
   } finally {
     stop.done = true;
@@ -1975,6 +1994,13 @@ $("transcript").addEventListener("click", async (event) => {
   }
   if (event.target.closest("[data-fix-now]")) {
     await runFixNow();
+    return;
+  }
+  const pickModel = event.target.closest("[data-use-model]");
+  if (pickModel) {
+    event.preventDefault();
+    await setModel(pickModel.dataset.useModel, pickModel.dataset.useProvider || "");
+    setStatus(`Active model set to ${shortLabelOf(pickModel.dataset.useModel)}. Press Retry to send again.`);
     return;
   }
   const button = event.target.closest("[data-retry]");

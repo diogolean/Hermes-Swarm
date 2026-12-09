@@ -922,6 +922,22 @@ class BotHandler(BaseHTTPRequestHandler):
                 provider = str(body.get("provider") or "")
                 set_session_model(self.directory.sessions, key, model)
                 self._remember_model_provider(model, provider)
+                home = self._study_home()
+                if home is not None and key.startswith("panel:"):
+                    agent_id = key.split(":", 1)[1]
+                    from hermes_swarm.agent_models import load_agent_models, save_agent_models
+                    from hermes_swarm.model_catalog import valid_model_id
+
+                    if agent_id in self.directory.agents and valid_model_id(model):
+                        saved = load_agent_models(home, agent_id)
+                        save_agent_models(
+                            home,
+                            agent_id,
+                            principal=model,
+                            qa=str(saved.get("qa") or ""),
+                            qa_enabled=bool(saved.get("qa_enabled")),
+                            qa_rounds=int(saved.get("qa_rounds") or 1),
+                        )
                 self.directory.save()
                 self._json(200, {"model": model, "note": model_reply(model)})
                 return
@@ -1528,15 +1544,21 @@ class BotHandler(BaseHTTPRequestHandler):
             return pick
         return self.directory.active_model(key)
 
-    def _reject_model_unavailable(self, *, requested: str, reason: str) -> None:
-        self._json(
-            422,
-            {
-                "error": reason,
-                "code": "model_unavailable",
-                "requested": requested,
-            },
-        )
+    def _reject_model_unavailable(
+        self,
+        *,
+        requested: str,
+        reason: str,
+        suggestions: list | None = None,
+    ) -> None:
+        payload: dict = {
+            "error": reason,
+            "code": "model_unavailable",
+            "requested": requested,
+        }
+        if suggestions:
+            payload["suggestions"] = suggestions
+        self._json(422, payload)
 
     def _stage_upload(self) -> None:
         import time as time_mod
@@ -1923,9 +1945,13 @@ class BotHandler(BaseHTTPRequestHandler):
                     )
                     finish_run(home, profile, progress, ok=False, model=model, error=str(gate.get("reason") or ""), secrets=secrets)
                     self._active_run = None
+                from hermes_swarm.model_guarantee import suggest_similar_models
+
+                alt = suggest_similar_models(model, catalog_rows, limit=4) if catalog_rows else []
                 self._reject_model_unavailable(
                     requested=model,
                     reason=str(gate.get("reason") or "Model is not available."),
+                    suggestions=alt,
                 )
                 return
             if progress and home is not None and profile in self.directory.agents:

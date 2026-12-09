@@ -1174,6 +1174,13 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 .usage-telemetry { max-height: 240px; overflow: auto; }
 .bubble.error { background: #1a1414; border: 1px solid #3f2a2a; color: #f2c7c7; }
 .chat-error { margin: 0 0 8px; }
+.model-suggest-row { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; margin: 0 0 10px; }
+.model-suggest-label { font-size: 12px; color: #a8a8a8; flex: 1 1 100%; }
+.model-suggest-pick {
+  border: 1px solid #3a3a3a; background: #1a1a1a; color: #e8e8e8; border-radius: 999px;
+  padding: 4px 10px; font-size: 12px; cursor: pointer;
+}
+.model-suggest-pick:hover { border-color: #5a5a5a; background: #242424; }
 .lib-row, .activity-row { display: flex; gap: 8px; align-items: center; padding: 7px 6px; font-size: 13px; }
 .lib-thumb { width: 28px; height: 28px; border-radius: 6px; background: #2a2a2a; flex: none; }
 .lib-thumb.media { background: #3a3428; }
