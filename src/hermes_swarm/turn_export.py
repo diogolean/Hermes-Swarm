@@ -9,14 +9,21 @@ from urllib.parse import quote
 
 _EXPORT_EXT = re.compile(r"^(md|json|csv|txt)$")
 _FENCE = re.compile(r"```(?:[\w-]+)?\s*\n([\s\S]*?)```", re.MULTILINE)
+_MD_WANTS = re.compile(
+    r"\b("
+    r"build\.md|\.md\b|markdown|arquivo\s+md|md\s+file|"
+    r"download\s+\S*\.md|gera(?:r)?\s+\S*\.md|"
+    r"(?:write|produce|output|create|save|export)\s+\S*\.md|"
+    r"engenharia\s+reversa|skill\s+res|use\s+skill\s+res"
+    r")\b",
+    re.I,
+)
+_HEADING_START = re.compile(r"(?m)^#{1,6}\s+\S")
 
 
 def wants_export(operator_message: str) -> str | None:
     low = (operator_message or "").lower()
-    if re.search(
-        r"\b(build\.md|\.md\b|markdown|arquivo\s+md|gera(r|)\s+.*\.md|engenharia\s+reversa|skill\s+res|use\s+skill\s+res)\b",
-        low,
-    ):
+    if _MD_WANTS.search(low):
         return "md"
     if re.search(r"(\.json\b|arquivo\s+json|json\s+file|export.*json)", low):
         return "json"
@@ -50,7 +57,24 @@ def _strip_reply_meta(reply: str) -> str:
     return text
 
 
-def extract_export_body(reply: str, ext: str) -> str:
+def _markdown_from_reply(text: str, *, requested: bool) -> str:
+    blocks = [match.group(1).strip() for match in _FENCE.finditer(text)]
+    md_blocks = [block for block in blocks if block.startswith("#") or len(block) > 120]
+    if md_blocks:
+        return max(md_blocks, key=len)
+    heading = _HEADING_START.search(text)
+    if heading:
+        chunk = text[heading.start() :].strip()
+        if len(chunk) >= 40:
+            return chunk
+    if text.startswith("#") and len(text) >= 40:
+        return text
+    if requested and len(text) >= 40:
+        return text
+    return ""
+
+
+def extract_export_body(reply: str, ext: str, *, operator_message: str = "") -> str:
     if ext not in {"md", "json", "csv", "txt"}:
         return ""
     text = _strip_reply_meta(reply)
@@ -64,12 +88,7 @@ def extract_export_body(reply: str, ext: str) -> str:
             return trimmed
         return ""
     if ext == "md":
-        for block in blocks:
-            if block.startswith("#") or len(block) > 120:
-                return block
-        if text.startswith("#") and len(text) > 80:
-            return text
-        return ""
+        return _markdown_from_reply(text, requested=wants_export(operator_message) == "md")
     if blocks:
         return blocks[0]
     return text if len(text) > 40 else ""
@@ -90,7 +109,7 @@ def save_turn_export(home: Path | None, agent_id: str, operator_message: str, re
     ext = infer_export_ext(operator_message, reply)
     if not ext or not _EXPORT_EXT.fullmatch(ext):
         return None
-    body = extract_export_body(reply, ext)
+    body = extract_export_body(reply, ext, operator_message=operator_message)
     if len(body) < 40:
         return None
     name = export_filename(operator_message, ext, reply)

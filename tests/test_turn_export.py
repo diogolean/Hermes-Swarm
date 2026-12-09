@@ -18,3 +18,15 @@ def test_json_ignored_without_prompt():
 def test_infer_md_from_build_reply():
     reply = "# BUILD.md — Example\n\n| id | note |\n|---|---|\n| 1 | x |\n" + ("detail " * 120)
     assert infer_export_ext("use skill res", reply) == "md"
+
+
+def test_extract_md_after_preamble_when_md_was_requested():
+    reply = (
+        "Here is the full deliverable you asked for.\n\n"
+        "## Search Atlas reverse\n\n"
+        "| screen | source |\n|---|---|\n| home | 01 |\n"
+        + ("row " * 80)
+    )
+    body = extract_export_body(reply, "md", operator_message="write BUILD.md from screenshots")
+    assert body.startswith("## Search Atlas")
+    assert len(body) > 80

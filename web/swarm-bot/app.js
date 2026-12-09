@@ -228,23 +228,58 @@ function modelFooterLabel(meta) {
   return cost;
 }
 
-function userMessageWantsFileExport(text) {
-  const low = String(text || "").toLowerCase();
-  return /\b(build\.md|\.md\b|markdown|arquivo\s+md|gera(r|)\s+.*\.md|engenharia\s+reversa|skill\s+res|use\s+skill\s+res|\.json\b|arquivo\s+json|json\s+file|\.csv\b|\.pdf\b)\b/.test(
-    low,
-  );
+function wantedExportKind(userText) {
+  const low = String(userText || "").toLowerCase();
+  if (
+    /\b(build\.md|\.md\b|markdown|arquivo\s+md|md\s+file|download\s+.*\.md|engenharia\s+reversa|skill\s+res|use\s+skill\s+res)\b/.test(
+      low,
+    ) ||
+    /\b(write|produce|output|create|save|export|gera(r|)).{0,32}\.md\b/.test(low)
+  ) {
+    return "md";
+  }
+  if (/\b(\.json\b|arquivo\s+json|json\s+file|export.*json)\b/.test(low)) return "json";
+  if (/\b(\.csv\b|arquivo\s+csv)\b/.test(low)) return "csv";
+  if (/\b\.pdf\b/.test(low)) return "pdf";
+  return null;
 }
 
-function extractClientExportBody(item) {
+function userMessageWantsFileExport(text) {
+  return Boolean(wantedExportKind(text));
+}
+
+function pickMarkdownExportBody(raw) {
+  let body = String(raw || "").trim();
+  if (!body) return "";
+  const fences = [...body.matchAll(/```(?:markdown|md)?\s*\n([\s\S]*?)```/gi)].map((match) => match[1].trim());
+  if (fences.length) {
+    body = fences.reduce((best, block) => (block.length > best.length ? block : best), "");
+  } else {
+    const heading = body.search(/^#{1,6}\s+\S/m);
+    if (heading > 0) body = body.slice(heading);
+  }
+  return body.trim();
+}
+
+function extractClientExportBody(item, userItem) {
+  const kind = wantedExportKind(userItem?.text);
   const split = splitAssistantMessage(item.text || "");
-  const body = (split.body || "").trim();
-  if (body.length < 80) return null;
+  let body = (split.body || "").trim();
+  if (body.length < 40) return null;
+  if (kind === "md") {
+    body = pickMarkdownExportBody(body);
+    if (body.length < 40) return null;
+    const name = /^#\s*BUILD\.md\b/im.test(body) || /\bBUILD\b/i.test(body.slice(0, 500)) ? "BUILD.md" : "export.md";
+    return { kind: "md", name, clientBody: body };
+  }
+  if (kind === "json") {
+    const trimmed = body.replace(/^```[\w-]*\n?([\s\S]*?)```$/m, "$1").trim();
+    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+      return { kind: "json", name: "export.json", clientBody: trimmed };
+    }
+  }
   if (/^#\s*BUILD\.md\b/im.test(body) || (/\bBUILD\b/i.test(body.slice(0, 400)) && body.length > 200)) {
     return { kind: "md", name: "BUILD.md", clientBody: body };
-  }
-  const trimmed = body.replace(/^```[\w-]*\n?([\s\S]*?)```$/m, "$1").trim();
-  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-    return { kind: "json", name: "export.json", clientBody: trimmed };
   }
   if (body.startsWith("#") && body.length > 400) {
     return { kind: "md", name: "export.md", clientBody: body };
@@ -483,7 +518,7 @@ function inferClientExport(item, userItem) {
   const exp = item?.export;
   if (exp?.url) return exp;
   if (!userMessageWantsFileExport(userItem?.text)) return null;
-  return extractClientExportBody(item);
+  return extractClientExportBody(item, userItem);
 }
 
 async function tryRecoverCompletedReply(shown, prior) {
