@@ -770,10 +770,19 @@ class BotHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        merged = dict(self._cors())
         for key, value in (extra or {}).items():
+            merged[key] = value
+        for key, value in merged.items():
             self.send_header(key, value)
         self.end_headers()
         self.wfile.write(body)
+
+    def _cors(self) -> dict[str, str]:
+        from hermes_swarm.public_origin import cors_headers
+
+        return cors_headers(self.headers.get("Origin") or "")
 
     def _serve_avatar(self, filename: str) -> None:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,48}\.(png|webp|jpg)", filename):
@@ -819,6 +828,11 @@ class BotHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = urlparse(self.path).path
+        if path == "/mcp" or path.startswith("/captains"):
+            from hermes_swarm.hub_http import dispatch_hub
+
+            dispatch_hub(self, "GET")
+            return
         if path == "/oauth/google/callback":
             self._google_callback()
             return
@@ -835,6 +849,16 @@ class BotHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/settings":
             self._guard(self._settings_view)
+            return
+        if path == "/api/mcp-tokens":
+            from hermes_swarm.hub_http import panel_tokens_view
+
+            self._guard(lambda: panel_tokens_view(self))
+            return
+        if path == "/api/captains":
+            from hermes_swarm.hub_http import panel_captains_view
+
+            self._guard(lambda: panel_captains_view(self))
             return
         if path == "/api/agent-panel":
             self._guard(self._agent_panel)
@@ -903,12 +927,19 @@ class BotHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
+        if path == "/mcp" or path.startswith("/captains/"):
+            from hermes_swarm.hub_http import dispatch_hub
+
+            dispatch_hub(self, "POST")
+            return
         try:
             if path == "/api/login":
                 self._login()
                 return
             if path == "/api/logout":
-                self._json(200, {"ok": True}, {"Set-Cookie": "hsb=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"})
+                from hermes_swarm.public_origin import request_is_https, session_cookie
+
+                self._json(200, {"ok": True}, {"Set-Cookie": session_cookie("", https=request_is_https(self.headers), clear=True)})
                 return
             self._user()
             if path == "/api/agents":
@@ -922,7 +953,7 @@ class BotHandler(BaseHTTPRequestHandler):
                 provider = str(body.get("provider") or "")
                 set_session_model(self.directory.sessions, key, model)
                 self._remember_model_provider(model, provider)
-                home = self._study_home()
+                home = getattr(self, "hermes_home", None) or self.directory.hermes_home
                 if home is not None and key.startswith("panel:"):
                     agent_id = key.split(":", 1)[1]
                     from hermes_swarm.agent_models import load_agent_models, save_agent_models
@@ -980,6 +1011,16 @@ class BotHandler(BaseHTTPRequestHandler):
             if path == "/api/settings":
                 self._save_settings()
                 return
+            if path == "/api/mcp-tokens":
+                from hermes_swarm.hub_http import panel_tokens_create
+
+                panel_tokens_create(self)
+                return
+            if path == "/api/captains/dispatch":
+                from hermes_swarm.hub_http import panel_captains_dispatch
+
+                panel_captains_dispatch(self)
+                return
             if path == "/api/agent-panel":
                 self._agent_panel_action()
                 return
@@ -1000,6 +1041,11 @@ class BotHandler(BaseHTTPRequestHandler):
             if self._connection_action(path):
                 return
             parts = path.strip("/").split("/")
+            if len(parts) == 4 and parts[:2] == ["api", "mcp-tokens"] and parts[3] == "revoke":
+                from hermes_swarm.hub_http import panel_tokens_revoke
+
+                panel_tokens_revoke(self, parts[2])
+                return
             if len(parts) == 4 and parts[:2] == ["api", "agents"] and parts[3] == "archive":
                 agent = self.directory.archive(parts[2])
                 self._json(200, {"agent": agent.public()})
@@ -1021,6 +1067,18 @@ class BotHandler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not found"})
         except (AgentError, BotUIError, AttachmentError, ConnectionError, RuntimeError, UiReverseError, CatalogError, json.JSONDecodeError) as exc:
             self._json(400, self._error_payload(str(exc)))
+
+    def do_DELETE(self) -> None:
+        path = urlparse(self.path).path
+        if path == "/mcp":
+            from hermes_swarm.hub_http import dispatch_hub
+
+            dispatch_hub(self, "DELETE")
+            return
+        self._send(404, b"not found", "text/plain")
+
+    def do_OPTIONS(self) -> None:
+        self._send(204, b"", "text/plain")
 
     def do_PATCH(self) -> None:
         try:
@@ -2669,10 +2727,9 @@ class BotHandler(BaseHTTPRequestHandler):
             state = os.urandom(12).hex()
             from hermes_swarm.oauth_dcr import authorization_url, register_client
 
-            redirect = os.environ.get(
-                "HERMES_SWARM_OAUTH_REDIRECT",
-                "https://hermes-swarm.tail4bd83a.ts.net:8443/oauth/callback",
-            )
+            from hermes_swarm.public_origin import oauth_redirect
+
+            redirect = oauth_redirect(self.headers, os.environ.get("HERMES_SWARM_OAUTH_REDIRECT", ""))
             client_id = register_client(server, redirect, opener)
             url = authorization_url(server, client_id, redirect, state, challenge)
             self._tokens().put("dcr:" + state, {"verifier": verifier, "connection": conn.id, "client_id": client_id})
@@ -2768,8 +2825,14 @@ class BotHandler(BaseHTTPRequestHandler):
         if not check_login(str(body.get("username") or ""), str(body.get("password") or ""), self.password):
             self._json(401, {"error": "sign in failed"})
             return
+        from hermes_swarm.public_origin import request_is_https, session_cookie
+
         token = sign_session(self.secret, USERNAME)
-        self._json(200, {"ok": True, "username": USERNAME}, {"Set-Cookie": f"hsb={token}; HttpOnly; SameSite=Lax; Path=/"})
+        self._json(
+            200,
+            {"ok": True, "username": USERNAME},
+            {"Set-Cookie": session_cookie(token, https=request_is_https(self.headers))},
+        )
 
     def _guard(self, action: Callable[[], None]) -> None:
         try:
@@ -2792,9 +2855,12 @@ class BotHandler(BaseHTTPRequestHandler):
     def _index_body(self) -> bytes:
         build = self._asset_build()
         text = (self.web_root / "index.html").read_text(encoding="utf-8")
-        text = text.replace('href="/app.css"', f'href="/app.css?v={build}"', 1)
-        text = text.replace('src="/app.js"', f'src="/app.js?v={build}"', 1)
-        text = text.replace("<title>", f'<meta name="swarm-build" content="{build}">\n  <title>', 1)
+        text = re.sub(r'href="/app\.css(?:\?[^"]*)?"', f'href="/app.css?v={build}"', text, count=1)
+        text = re.sub(r'src="/app\.js(?:\?[^"]*)?"', f'src="/app.js?v={build}"', text, count=1)
+        if 'name="swarm-build"' in text:
+            text = re.sub(r'name="swarm-build" content="[^"]*"', f'name="swarm-build" content="{build}"', text, count=1)
+        else:
+            text = text.replace("<title>", f'<meta name="swarm-build" content="{build}">\n  <title>', 1)
         return text.encode("utf-8")
 
     def _file(self, name: str, content_type: str, cache: str = "no-store") -> None:
@@ -2845,7 +2911,18 @@ def make_server(
     Bound.secret_values = staticmethod(secret_values) if secret_values is not None else None
     if urlopen is not None:
         Bound.urlopen = staticmethod(urlopen)
-    return ThreadingHTTPServer((host, port), Bound)
+    from hermes_swarm.captains import CaptainHub
+    from hermes_swarm.mcp_tokens import TokenStore
+
+    state_dir = Path(hermes_home) / "swarm-bot" if hermes_home is not None else directory.session_path.parent
+    state_dir.mkdir(parents=True, exist_ok=True)
+    Bound.mcp_tokens = TokenStore(state_dir / "mcp-tokens.json")
+    Bound.captain_hub = CaptainHub(state_dir / "captains.json")
+    Bound.mcp_sessions = {}
+    Bound.hub_answer = None
+    server = ThreadingHTTPServer((host, port), Bound)
+    server.daemon_threads = True
+    return server
 
 
 def gateway_reply(request: urllib.request.Request, opener, api_key: str) -> tuple[str, str, dict[str, str]]:
@@ -3142,6 +3219,8 @@ def answer_agent(
         reply = reply_prefix.strip() + "\n\n" + reply
     if reply_footer and reply_footer not in reply:
         reply = reply.rstrip() + "\n\n" + reply_footer
+    message_id = ""
+    export_row = None
     if home is not None:
         db = db_for_profile(home, api_profile)
         bind_thread(db, session_id, agent.id, directory.chat_id, agent.topic_id)

@@ -12,7 +12,7 @@
   <link rel="icon" href="/icon-192.png" sizes="192x192">
   <link rel="icon" href="/icon-512.png" sizes="512x512">
   <link rel="apple-touch-icon" href="/icon-192.png">
-  <link rel="stylesheet" href="/app.css?v=20251209-qa-judged">
+  <link rel="stylesheet" href="/app.css?v=20251210-mcp-hub">
 </head>
 <body>
   <div id="boot-loading" class="boot-loading" hidden aria-busy="true">
@@ -59,6 +59,9 @@
         <button id="theme-toggle" class="foot-btn" type="button" title="Modo claro" aria-label="Ativar modo claro">
           <svg class="icon-to-light" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 2.5v2.2M12 19.3v2.2M4.2 12H2M22 12h-2.2M5.8 5.8 4.3 4.3M19.7 19.7l-1.5-1.5M18.2 5.8l1.5-1.5M5.8 18.2l-1.5 1.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
           <svg class="icon-to-dark" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 14.5A8.5 8.5 0 0 1 9.5 3 7 7 0 1 0 21 14.5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+        </button>
+        <button id="open-captains" class="foot-btn" type="button" aria-label="Captains" title="Captains">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
         </button>
         <button id="open-settings" class="foot-btn" type="button" aria-label="Settings" title="Settings">
           <svg class="icon-gear" viewBox="0 0 24 24" aria-hidden="true">
@@ -214,6 +217,25 @@
       </section>
       <section id="settings" class="connections" hidden>
         <h2>Settings</h2>
+        <section class="connection" id="mcp-hub">
+          <h3>HERDZ MCP hub</h3>
+          <p class="hint">Machine clients use a bearer token. The token is shown once. Cloudflare Access must bypass /mcp and /captains; the token is still required.</p>
+          <p>Public <code id="mcp-public-url"></code></p>
+          <p>Tailscale <code id="mcp-tailscale-url"></code></p>
+          <form id="mcp-token-form" class="connection-form">
+            <label>Name <input id="mcp-token-name" required maxlength="41" autocomplete="off"></label>
+            <label>Scope
+              <select id="mcp-token-scope">
+                <option value="readonly">Read-only</option>
+                <option value="full">Full</option>
+              </select>
+            </label>
+            <button class="is-primary" type="submit">Create token</button>
+          </form>
+          <p id="mcp-token-once" class="token-once" hidden></p>
+          <ul id="mcp-token-list"></ul>
+          <p id="mcp-token-error" class="error"></p>
+        </section>
         <div id="usage-host"></div>
         <section class="connection">
           <h3>Telemetry</h3>
@@ -267,6 +289,17 @@
           <ul id="tasks"><li>No pending approvals</li></ul>
         </section>
         <p id="cfg-error" class="error"></p>
+      </section>
+      <section id="captains" class="connections" hidden>
+        <h2>Captains</h2>
+        <p class="hint">A captain connects outbound from its own machine. HERDZ does not open a port on that network.</p>
+        <form id="captain-dispatch" class="connection-form">
+          <label>Captain <select id="captain-target"></select></label>
+          <label>Task <textarea id="captain-prompt" rows="3" required></textarea></label>
+          <button class="is-primary" type="submit">Dispatch</button>
+        </form>
+        <p id="captain-error" class="error"></p>
+        <div id="captain-list"></div>
       </section>
     </main>
     <aside id="info-panel" class="info-panel" hidden>
@@ -358,6 +391,6 @@
       </div>
     </aside>
   </div>
-  <script src="/app.js?v=20251209-qa-judged"></script>
+  <script src="/app.js?v=20251210-mcp-hub"></script>
 </body>
 </html>

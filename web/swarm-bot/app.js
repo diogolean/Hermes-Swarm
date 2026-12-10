@@ -18,6 +18,7 @@ let lastRetry = null;
 let lastFix = null;
 let activeChat = null;
 let runLogPollTimer = 0;
+let captainTimer = 0;
 const KNOWN_MODELS = {
   "deepseek-flash": "DeepSeek V4 Flash",
   "deepseek-v4-pro": "DeepSeek V4 Pro",
@@ -1075,9 +1076,16 @@ function chatBody() {
   return document.querySelector(".chat-body");
 }
 
+function stopCaptains() {
+  if (captainTimer) window.clearInterval(captainTimer);
+  captainTimer = 0;
+}
+
 function showChat() {
   $("connections").hidden = true;
   $("settings").hidden = true;
+  $("captains").hidden = true;
+  stopCaptains();
   const body = chatBody();
   if (body) body.hidden = false;
 }
@@ -2315,10 +2323,12 @@ async function openSettings() {
   const body = chatBody();
   if (body) body.hidden = true;
   $("connections").hidden = true;
+  $("captains").hidden = true;
+  stopCaptains();
   $("settings").hidden = false;
   $("editor-drawer").hidden = true;
   $("agent-name").textContent = "Settings";
-  $("agent-desc").textContent = "Usage, skills, MCP, models, toolsets, memory, cron, and approvals";
+    $("agent-desc").textContent = "Usage, skills, MCP hub, models, toolsets, memory, cron, and approvals";
   $("sidebar").classList.remove("is-open");
   try {
     const [native, models, tasks, usage] = await Promise.all([
@@ -2326,6 +2336,7 @@ async function openSettings() {
       api("/api/models"),
       api("/api/tasks"),
       api("/api/usage"),
+      loadHubTokens(),
     ]);
     renderConfig(native);
     state.catalog = { ...state.catalog, ...models };
@@ -2496,11 +2507,120 @@ $("settings-mcp").addEventListener("submit", async (event) => {
     $("settings-error").textContent = error.message;
   }
 });
+function drawHubTokens(data) {
+  $("mcp-public-url").textContent = data.public_mcp || "";
+  $("mcp-tailscale-url").textContent = data.tailscale_mcp || "";
+  const rows = (data.tokens || []).map((token) => {
+    const dead = token.revoked_at ? "revoked" : token.scope;
+    const button = token.revoked_at ? "" : `<button type="button" data-revoke-token="${escapeHtml(token.id)}">Revoke</button>`;
+    return `<li><strong>${escapeHtml(token.name)}</strong> <span class="captain-meta">${escapeHtml(token.prefix)}… · ${escapeHtml(dead)}</span> ${button}</li>`;
+  }).join("");
+  $("mcp-token-list").innerHTML = rows || "<li>No tokens yet</li>";
+}
+
+async function loadHubTokens() {
+  const data = await api("/api/mcp-tokens");
+  drawHubTokens(data);
+  return data;
+}
+
+function drawCaptains(data) {
+  const captains = data.captains || [];
+  const tasks = data.tasks || [];
+  $("captain-target").innerHTML = captains.map((captain) => `<option value="${escapeHtml(captain.id)}">${escapeHtml(captain.name)}</option>`).join("");
+  $("captain-list").innerHTML = captains.map((captain) => {
+    const own = tasks.filter((task) => task.captain_id === captain.id).slice(0, 6);
+    const lines = own.map((task) => `<li>${escapeHtml(task.status)} · ${escapeHtml(task.title || task.id)}${task.result ? ` — ${escapeHtml(task.result.slice(0, 180))}` : ""}</li>`).join("");
+    const caps = (captain.capabilities || []).join(", ");
+    return `<article class="connection">
+      <header><strong>${escapeHtml(captain.name)}</strong> <span class="captain-status ${captain.status === "online" ? "is-online" : ""}">${escapeHtml(captain.status)}</span></header>
+      <p class="captain-meta">${escapeHtml(captain.machine || "machine unknown")}${caps ? ` · ${escapeHtml(caps)}` : ""}</p>
+      <ul>${lines || "<li>No tasks</li>"}</ul>
+    </article>`;
+  }).join("") || "<p>No captains connected. Start the connector on the captain machine.</p>";
+}
+
+async function refreshCaptains() {
+  const data = await api("/api/captains");
+  drawCaptains(data);
+}
+
+$("mcp-token-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    const created = await api("/api/mcp-tokens", {
+      method: "POST",
+      body: JSON.stringify({ name: $("mcp-token-name").value.trim(), scope: $("mcp-token-scope").value }),
+    });
+    $("mcp-token-once").hidden = false;
+    $("mcp-token-once").textContent = `Copy this token now. It is not shown again: ${created.token}`;
+    $("mcp-token-error").textContent = "";
+    event.target.reset();
+    await loadHubTokens();
+  } catch (error) {
+    $("mcp-token-error").textContent = error.message;
+  }
+});
+
+$("mcp-token-list").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-revoke-token]");
+  if (!button) return;
+  if (!window.confirm("Revoke this token?")) return;
+  try {
+    await api(`/api/mcp-tokens/${button.dataset.revokeToken}/revoke`, { method: "POST", body: "{}" });
+    $("mcp-token-error").textContent = "";
+    await loadHubTokens();
+  } catch (error) {
+    $("mcp-token-error").textContent = error.message;
+  }
+});
+
+$("open-captains").addEventListener("click", async () => {
+  document.body.dataset.agent = "";
+  const body = chatBody();
+  if (body) body.hidden = true;
+  $("settings").hidden = true;
+  $("connections").hidden = true;
+  $("captains").hidden = false;
+  $("agent-name").textContent = "Captains";
+  $("agent-desc").textContent = "Outbound connectors and their tasks";
+  $("sidebar").classList.remove("is-open");
+  stopCaptains();
+  try {
+    await refreshCaptains();
+    $("captain-error").textContent = "";
+    captainTimer = window.setInterval(() => {
+      refreshCaptains().catch((error) => {
+        $("captain-error").textContent = error.message;
+      });
+    }, 4000);
+  } catch (error) {
+    $("captain-error").textContent = error.message;
+  }
+});
+
+$("captain-dispatch").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    await api("/api/captains/dispatch", {
+      method: "POST",
+      body: JSON.stringify({ captain: $("captain-target").value, prompt: $("captain-prompt").value.trim() }),
+    });
+    $("captain-prompt").value = "";
+    $("captain-error").textContent = "";
+    await refreshCaptains();
+  } catch (error) {
+    $("captain-error").textContent = error.message;
+  }
+});
+
 $("open-connections").addEventListener("click", async () => {
   document.body.dataset.agent = "";
   const body = chatBody();
   if (body) body.hidden = true;
   $("settings").hidden = true;
+  $("captains").hidden = true;
+  stopCaptains();
   $("connections").hidden = false;
   $("agent-name").textContent = "Connections";
   $("agent-desc").textContent = "MCP, presets, and REST tokens";
