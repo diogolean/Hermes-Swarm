@@ -1084,6 +1084,7 @@ function stopCaptains() {
 function showChat() {
   $("connections").hidden = true;
   $("settings").hidden = true;
+  $("skills-page").hidden = true;
   $("captains").hidden = true;
   stopCaptains();
   const body = chatBody();
@@ -2324,6 +2325,7 @@ async function openSettings() {
   if (body) body.hidden = true;
   $("connections").hidden = true;
   $("captains").hidden = true;
+  $("skills-page").hidden = true;
   stopCaptains();
   $("settings").hidden = false;
   $("editor-drawer").hidden = true;
@@ -2575,12 +2577,41 @@ $("mcp-token-list").addEventListener("click", async (event) => {
   }
 });
 
+$("open-skills").addEventListener("click", () => {
+  openSkills().catch((error) => {
+    $("skills-error").textContent = error.message;
+  });
+});
+
+$("skills-page").addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-revert]");
+  if (!button) return;
+  try {
+    await api("/api/hermes-skills", { method: "POST", body: JSON.stringify({ revert: button.dataset.revert }) });
+    await openSkills();
+  } catch (error) {
+    $("skills-error").textContent = error.message;
+  }
+});
+
+$("skills-compare").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    const data = await api(`/api/hermes-skills/compare?agent=${encodeURIComponent($("skills-compare-agent").value)}&skill=${encodeURIComponent($("skills-compare-skill").value)}`);
+    $("skills-compare-out").innerHTML = compareHtml(data);
+    $("skills-error").textContent = "";
+  } catch (error) {
+    $("skills-error").textContent = error.message;
+  }
+});
+
 $("open-captains").addEventListener("click", async () => {
   document.body.dataset.agent = "";
   const body = chatBody();
   if (body) body.hidden = true;
   $("settings").hidden = true;
   $("connections").hidden = true;
+  $("skills-page").hidden = true;
   $("captains").hidden = false;
   $("agent-name").textContent = "Captains";
   $("agent-desc").textContent = "Outbound connectors and their tasks";
@@ -2620,6 +2651,7 @@ $("open-connections").addEventListener("click", async () => {
   if (body) body.hidden = true;
   $("settings").hidden = true;
   $("captains").hidden = true;
+  $("skills-page").hidden = true;
   stopCaptains();
   $("connections").hidden = false;
   $("agent-name").textContent = "Connections";
@@ -2947,6 +2979,7 @@ function renderInfo() {
   else if (infoState.tab === "skills") body.innerHTML = skillsHtml(data);
   else if (infoState.tab === "media") body.innerHTML = mediaHtml(data);
   else body.innerHTML = dashHtml(data, agent);
+  if (infoState.tab === "skills") loadHermesSkills(agent.id);
 }
 
 function dashHtml(data, agent) {
@@ -3152,8 +3185,97 @@ function skillsHtml(data) {
   const names = [...enabled, ...disabled].filter((name) => matchesQuery(name));
   const tools = names.map((name) => `
     <label class="lib-row"><input type="checkbox" data-tool="${escapeHtml(name)}" ${enabled.has(name) ? "checked" : ""}> <span>${escapeHtml(name)}</span></label>`).join("");
-  return `<section class="info-card"><h3>Skills</h3>${skills || `<p class="hint">No skills installed.</p>`}</section>
+  return `<section class="info-card" id="hermes-skill-card"><h3>Hermes skills</h3><p class="hint">Native Hermes skills and the ones installed on this host. A switch applies on the next turn.</p><div id="hermes-skill-host"><p class="hint">Loading…</p></div></section>
+    <section class="info-card"><h3>Profile skills</h3>${skills || `<p class="hint">No profile skills installed.</p>`}</section>
     <section class="info-card"><h3>Tool access</h3>${tools || `<p class="hint">No toolsets available.</p>`}</section>`;
+}
+
+function skillMeta(item) {
+  return [item.version, item.source, item.path].filter(Boolean).join(" · ");
+}
+
+function skillGroupsHtml(data, toggles) {
+  const groups = [
+    ["installed", "Installed by us", data.installed || []],
+    ["native", "Native (Hermes)", data.native || []],
+  ];
+  return groups.map(([id, title, rows]) => {
+    const visible = rows.filter((item) => matchesQuery(`${item.title} ${item.name} ${item.description} ${item.path}`));
+    const body = visible.map((item) => {
+      const control = toggles
+        ? `<input type="checkbox" data-hermes-id="${escapeHtml(item.id)}" ${item.enabled ? "checked" : ""} ${item.locked ? "disabled" : ""}>`
+        : "";
+      return `<label class="lib-row skill-row ${item.enabled ? "" : "is-disabled"}">
+        ${control}
+        <span class="skill-copy">
+          <span class="skill-heading"><strong>${escapeHtml(item.title || item.name)}</strong><code class="skill-status">${escapeHtml(item.kind)}</code>${item.version ? `<code>${escapeHtml(item.version)}</code>` : ""}</span>
+          <small>${escapeHtml(item.description || "")}</small>
+          <small>${escapeHtml(skillMeta(item))}</small>
+          ${item.reason ? `<small>${escapeHtml(item.reason)}</small>` : ""}
+        </span>
+      </label>`;
+    }).join("");
+    return `<section class="info-card skill-group" data-skill-group="${id}"><h3>${escapeHtml(title)}</h3>${body || `<p class="hint">Nothing in this group.</p>`}</section>`;
+  }).join("");
+}
+
+function changelogHtml(rows) {
+  const list = (rows || []).map((row) => `<li class="skill-change">
+      <span>${escapeHtml(row.ts || "")} · ${escapeHtml(row.who || "")} · ${escapeHtml(row.agent || "")} · ${escapeHtml(row.skill || "")}</span>
+      <span>${row.before ? "on" : "off"} → ${row.after ? "on" : "off"}</span>
+      <button type="button" data-revert="${escapeHtml(row.id || "")}">Revert</button>
+    </li>`).join("");
+  return list ? `<ul class="skill-log">${list}</ul>` : `<p class="hint">No skill changes yet.</p>`;
+}
+
+function compareHtml(data) {
+  if (!data) return "";
+  const line = (label, block) => `<p><strong>${label}</strong> ${block.turns} turns · tokens ${block.prompt_tokens}+${block.completion_tokens} · ${block.duration_ms} ms avg · retries ${block.retries} · 503s ${block.http_503}</p>`;
+  return `${line("With", data.with_skill)} ${line("Without", data.without_skill)}`;
+}
+
+async function loadHermesSkills(agentId) {
+  const host = $("hermes-skill-host");
+  if (!host) return;
+  try {
+    const data = await api(`/api/hermes-skills?agent=${encodeURIComponent(agentId)}`);
+    if (!$("hermes-skill-host")) return;
+    $("hermes-skill-host").innerHTML = `${skillGroupsHtml(data, true)}
+      <h3>Change log</h3>${changelogHtml(data.changelog)}
+      <form id="agent-skill-compare" class="info-form">
+        <label>Compare <select name="skill">${(data.installed || []).concat(data.native || []).map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.title || item.name)}</option>`).join("")}</select></label>
+        <button type="submit">Compare</button>
+      </form>
+      <div id="agent-skill-compare-out"></div>`;
+  } catch (error) {
+    if ($("hermes-skill-host")) $("hermes-skill-host").innerHTML = `<p class="hint">${escapeHtml(error.message)}</p>`;
+  }
+}
+
+async function openSkills() {
+  document.body.dataset.agent = state.current || "";
+  const body = chatBody();
+  if (body) body.hidden = true;
+  $("connections").hidden = true;
+  $("settings").hidden = true;
+  $("captains").hidden = true;
+  stopCaptains();
+  $("skills-page").hidden = false;
+  $("agent-name").textContent = "Skills";
+  $("agent-desc").textContent = "Hermes skills, plugins, and programs";
+  $("sidebar").classList.remove("is-open");
+  try {
+    const data = await api("/api/hermes-skills");
+    $("skills-catalog").innerHTML = skillGroupsHtml(data, false);
+    $("skills-log").innerHTML = changelogHtml(data.changelog);
+    const agents = state.agents || [];
+    $("skills-compare-agent").innerHTML = agents.map((agent) => `<option value="${escapeHtml(agent.id)}">${escapeHtml(agent.name)}</option>`).join("");
+    const choices = (data.installed || []).concat(data.native || []);
+    $("skills-compare-skill").innerHTML = choices.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.title || item.name)}</option>`).join("");
+    $("skills-error").textContent = "";
+  } catch (error) {
+    $("skills-error").textContent = error.message;
+  }
 }
 
 function runLogHtml(data) {
@@ -3395,6 +3517,12 @@ $("info-body").addEventListener("click", async (event) => {
     await clearAllSessionContext();
     return;
   }
+  const revert = event.target.closest("button[data-revert]");
+  if (revert) {
+    await api("/api/hermes-skills", { method: "POST", body: JSON.stringify({ revert: revert.dataset.revert }) });
+    await loadHermesSkills(state.current);
+    return;
+  }
   const sessionDelete = event.target.closest("[data-session-delete]");
   if (sessionDelete) {
     await deleteSessionContextMessage(sessionDelete.dataset.sessionDelete || "");
@@ -3437,6 +3565,11 @@ $("info-body").addEventListener("change", async (event) => {
     await api("/api/settings", { method: "POST", body: JSON.stringify({ agent: state.current, kind: "skill", name: skill, enabled: event.target.checked }) });
     await loadInfo();
   }
+  const hermesSkill = event.target.dataset.hermesId;
+  if (hermesSkill) {
+    await api("/api/hermes-skills", { method: "POST", body: JSON.stringify({ agent: state.current, id: hermesSkill, enabled: event.target.checked }) });
+    await loadHermesSkills(state.current);
+  }
   } catch (error) {
     $("info-error").textContent = error.message;
   }
@@ -3469,6 +3602,12 @@ $("info-body").addEventListener("submit", async (event) => {
       await loadInfo();
       const status = $("info-body").querySelector(".info-save-status");
       if (status) status.textContent = "Connected";
+      return;
+    }
+    if (form.id === "agent-skill-compare") {
+      const data = await api(`/api/hermes-skills/compare?agent=${encodeURIComponent(state.current)}&skill=${encodeURIComponent(form.skill.value)}`);
+      const out = $("agent-skill-compare-out");
+      if (out) out.innerHTML = compareHtml(data);
       return;
     }
     if (form.id === "skill-form") {
