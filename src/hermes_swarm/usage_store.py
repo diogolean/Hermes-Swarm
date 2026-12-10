@@ -49,7 +49,10 @@ def _ensure_schema(connection: sqlite3.Connection) -> None:
             status TEXT NOT NULL DEFAULT 'ok',
             error TEXT NOT NULL DEFAULT '',
             run_id TEXT NOT NULL DEFAULT '',
-            model_mismatch INTEGER NOT NULL DEFAULT 0
+            model_mismatch INTEGER NOT NULL DEFAULT 0,
+            retries INTEGER NOT NULL DEFAULT 0,
+            http_503 INTEGER NOT NULL DEFAULT 0,
+            skills_snapshot TEXT NOT NULL DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage_events(ts);
         CREATE INDEX IF NOT EXISTS idx_usage_agent ON usage_events(agent);
@@ -59,6 +62,14 @@ def _ensure_schema(connection: sqlite3.Connection) -> None:
         );
         """
     )
+    existing = {str(row[1]) for row in connection.execute("pragma table_info(usage_events)")}
+    for name, declaration in (
+        ("retries", "INTEGER NOT NULL DEFAULT 0"),
+        ("http_503", "INTEGER NOT NULL DEFAULT 0"),
+        ("skills_snapshot", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        if name not in existing:
+            connection.execute(f"alter table usage_events add column {name} {declaration}")
     connection.commit()
 
 
@@ -123,6 +134,9 @@ def record_event(home: Path | None, event: dict[str, Any]) -> None:
         str(event.get("error") or "")[:500],
         str(event.get("run_id") or ""),
         1 if event.get("model_mismatch") else 0,
+        int(event.get("retries") or 0),
+        int(event.get("http_503") or 0),
+        str(event.get("skills_snapshot") or "")[:4000],
     )
     with _connect(home) as connection:
         connection.execute(
@@ -130,8 +144,8 @@ def record_event(home: Path | None, event: dict[str, Any]) -> None:
             INSERT INTO usage_events (
                 ts, agent, kind, requested_provider, served_provider, requested_model, served_model,
                 prompt_tokens, completion_tokens, images, video_seconds, cost_usd, cost_estimated,
-                duration_ms, status, error, run_id, model_mismatch
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                duration_ms, status, error, run_id, model_mismatch, retries, http_503, skills_snapshot
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             row,
         )
@@ -262,6 +276,9 @@ def export_csv(home: Path, **filters: Any) -> str:
         "error",
         "run_id",
         "model_mismatch",
+        "retries",
+        "http_503",
+        "skills_snapshot",
     ]
     writer = csv.DictWriter(buffer, fieldnames=fields)
     writer.writeheader()

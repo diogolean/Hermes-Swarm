@@ -850,6 +850,15 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/settings":
             self._guard(self._settings_view)
             return
+        if path == "/api/hermes-skills/preview":
+            self._guard(self._hermes_skills_preview)
+            return
+        if path == "/api/hermes-skills/compare":
+            self._guard(self._hermes_skills_compare)
+            return
+        if path == "/api/hermes-skills":
+            self._guard(self._hermes_skills_view)
+            return
         if path == "/api/mcp-tokens":
             from hermes_swarm.hub_http import panel_tokens_view
 
@@ -1010,6 +1019,9 @@ class BotHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/settings":
                 self._save_settings()
+                return
+            if path == "/api/hermes-skills":
+                self._save_hermes_skill()
                 return
             if path == "/api/mcp-tokens":
                 from hermes_swarm.hub_http import panel_tokens_create
@@ -1355,6 +1367,63 @@ class BotHandler(BaseHTTPRequestHandler):
             else:
                 raise BotUIError("setting kind is invalid")
         except (NativeSettingsError, AgentModelError) as exc:
+            raise BotUIError(str(exc)) from None
+        self._json(200, saved)
+
+    def _hermes_home(self) -> Path:
+        home = getattr(self, "hermes_home", None)
+        if home is None:
+            raise BotUIError("profile home is not configured")
+        return Path(home)
+
+    def _hermes_skills_view(self) -> None:
+        from hermes_swarm.hermes_skills import HermesSkillError, catalog, ensure_defaults
+
+        query = parse_qs(urlparse(self.path).query)
+        agent = (query.get("agent") or [""])[0]
+        home = self._hermes_home()
+        try:
+            ensure_defaults(home, who=self._user())
+            self._json(200, catalog(home, agent))
+        except HermesSkillError as exc:
+            raise BotUIError(str(exc)) from None
+
+    def _hermes_skills_preview(self) -> None:
+        from hermes_swarm.hermes_skills import HermesSkillError, enabled_ids, turn_preamble
+
+        query = parse_qs(urlparse(self.path).query)
+        agent = (query.get("agent") or ["general"])[0]
+        home = self._hermes_home()
+        try:
+            self._json(200, {"agent": agent, "enabled": enabled_ids(home, agent), "preamble": turn_preamble(home, agent)})
+        except HermesSkillError as exc:
+            raise BotUIError(str(exc)) from None
+
+    def _hermes_skills_compare(self) -> None:
+        from hermes_swarm.hermes_skills import HermesSkillError, compare_skill
+
+        query = parse_qs(urlparse(self.path).query)
+        agent = (query.get("agent") or [""])[0]
+        skill = (query.get("skill") or [""])[0]
+        if not agent or not skill:
+            raise BotUIError("agent and skill are required")
+        try:
+            self._json(200, compare_skill(self._hermes_home(), agent, skill))
+        except HermesSkillError as exc:
+            raise BotUIError(str(exc)) from None
+
+    def _save_hermes_skill(self) -> None:
+        from hermes_swarm.hermes_skills import HermesSkillError, revert_change, set_enabled
+
+        body = self._read_json()
+        home = self._hermes_home()
+        who = self._user()
+        try:
+            if body.get("revert"):
+                saved = revert_change(home, str(body.get("revert") or ""), who)
+            else:
+                saved = set_enabled(home, str(body.get("agent") or ""), str(body.get("id") or ""), bool(body.get("enabled")), who)
+        except HermesSkillError as exc:
             raise BotUIError(str(exc)) from None
         self._json(200, saved)
 
@@ -2928,7 +2997,15 @@ def make_server(
 def gateway_reply(request: urllib.request.Request, opener, api_key: str) -> tuple[str, str, dict[str, str]]:
     """Call the gateway twice when the first attempt does not return text."""
     failure = "error"
+    retries = 0
+    http_503 = 0
     empty = {"provider": "", "model": "", "source": ""}
+
+    def finish(payload: dict[str, str]) -> dict[str, str]:
+        payload["retries"] = str(retries)
+        payload["http_503"] = str(http_503)
+        return payload
+
     for attempt in (1, 2):
         try:
             with opener(request, timeout=180) as response:
@@ -2937,23 +3014,28 @@ def gateway_reply(request: urllib.request.Request, opener, api_key: str) -> tupl
             detail = _http_error_detail(exc, api_key)
             failure = format_gateway_failure(f"http {exc.code}", detail)
             print(f"panel chat gateway {failure}", file=sys.stderr)
+            if exc.code == 503:
+                http_503 += 1
             if attempt == 1 and exc.code in {409, 429, 502, 503, 504}:
+                retries += 1
                 continue
-            return "", failure, empty
+            return "", failure, finish(empty)
         except TimeoutError:
             failure = "Timeout after 180s"
             print(f"panel chat {failure}", file=sys.stderr)
             if attempt == 1:
+                retries += 1
                 continue
-            return "", failure, empty
+            return "", failure, finish(empty)
         except Exception as exc:
             failure = type(exc).__name__
             if "timed out" in str(exc).lower():
                 failure = "Timeout after 180s"
             print(f"panel chat {failure}", file=sys.stderr)
             if attempt == 1:
+                retries += 1
                 continue
-            return "", failure, empty
+            return "", failure, finish(empty)
         if api_key and api_key in raw:
             raw = raw.replace(api_key, "")
         try:
@@ -2967,13 +3049,29 @@ def gateway_reply(request: urllib.request.Request, opener, api_key: str) -> tupl
                 f"panel chat served provider={runtime.get('provider') or '-'} model={runtime.get('model') or '-'} source={runtime.get('source') or '-'}",
                 file=sys.stderr,
             )
-            return reply, "", runtime
+            return reply, "", finish(runtime)
         failure = "empty reply"
         print("panel chat empty reply", file=sys.stderr)
-    return "", failure, empty
+        if attempt == 1:
+            retries += 1
+    return "", failure, finish(empty)
 
 
 def answer_agent(
+    directory: AgentDirectory,
+    home: Path | None,
+    agent: Agent,
+    message: str,
+    **kwargs,
+) -> dict:
+    """One turn. Tracks the in-flight chat so a deploy can see it."""
+    from hermes_swarm.hermes_skills import track_chat_turn
+
+    with track_chat_turn(home, agent.id):
+        return _answer_agent_work(directory, home, agent, message, **kwargs)
+
+
+def _answer_agent_work(
     directory: AgentDirectory,
     home: Path | None,
     agent: Agent,
@@ -3043,6 +3141,17 @@ def answer_agent(
         prior = read_transcript(db_for_profile(home, api_profile), session_id)
     prompt = operator_text
     skill_text = ""
+    skill_snapshot = "[]"
+    if home is not None:
+        try:
+            from hermes_swarm.hermes_skills import enabled_snapshot, turn_preamble
+
+            skill_snapshot = enabled_snapshot(home, agent.id)
+            preamble = turn_preamble(home, agent.id)
+            if preamble:
+                prompt = preamble + "\n\n" + prompt
+        except Exception:
+            skill_snapshot = "[]"
     if home is not None:
         try:
             skill_context = requested_skills_context(home, agent.id, operator_text)
@@ -3085,6 +3194,8 @@ def answer_agent(
         inline = images or None if chosen == model else None
         last_error = "no provider available"
         timer = UsageTimer()
+        failed_retries = 0
+        failed_503 = 0
         chain = provider_chain(home, chosen, owners) if home is not None else []
         if not chain:
             chain = [provider_for(chosen, owners)]
@@ -3112,11 +3223,14 @@ def answer_agent(
                     text, failure, chosen_runtime = gateway_reply(request, opener, api_key)
                     if not text:
                         last_error = failure
+                        failed_retries += 1 + int(chosen_runtime.get("retries") or 0)
+                        failed_503 += int(chosen_runtime.get("http_503") or 0)
                         continue
                 else:
                     continue
             except (BotUIError, CatalogError) as exc:
                 last_error = str(exc)
+                failed_retries += 1
                 continue
             served_model = str(chosen_runtime.get("model") or chosen)
             served_provider = str(chosen_runtime.get("provider") or chosen_provider)
@@ -3136,6 +3250,9 @@ def answer_agent(
                 cost_override=str(chosen_runtime.get("cost") or "") or None,
                 cost_estimated=chosen_runtime.get("cost_estimated") == "1",
                 run_id=run_id,
+                retries=failed_retries + int(chosen_runtime.get("retries") or 0),
+                http_503=failed_503 + int(chosen_runtime.get("http_503") or 0),
+                skills_snapshot=skill_snapshot,
             )
             return {
                 "text": text,
@@ -3168,6 +3285,9 @@ def answer_agent(
                     cost_override=str(chosen_runtime.get("cost") or "") or None,
                     cost_estimated=chosen_runtime.get("cost_estimated") == "1",
                     run_id=run_id,
+                    retries=failed_retries + int(chosen_runtime.get("retries") or 0),
+                    http_503=failed_503 + int(chosen_runtime.get("http_503") or 0),
+                    skills_snapshot=skill_snapshot,
                 )
                 return {
                     "text": text,

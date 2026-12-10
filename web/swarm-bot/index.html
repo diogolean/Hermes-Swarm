@@ -63,6 +63,9 @@
         <button id="open-captains" class="foot-btn" type="button" aria-label="Captains" title="Captains">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
         </button>
+        <button id="open-skills" class="foot-btn" type="button" aria-label="Skills" title="Skills">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5h7.5L19 9v10.5H7V4.5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M14.5 4.5V9H19M9.5 12.5h5M9.5 15.5h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        </button>
         <button id="open-settings" class="foot-btn" type="button" aria-label="Settings" title="Settings">
           <svg class="icon-gear" viewBox="0 0 24 24" aria-hidden="true">
             <path fill="currentColor" d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l1.94-1.52c.17-.14.22-.39.13-.6l-1.85-3.2c-.09-.21-.33-.3-.55-.24l-2.28.92a7.06 7.06 0 0 0-1.63-.94l-.34-2.45A.51.51 0 0 0 13.96 2h-3.92c-.24 0-.45.17-.49.41l-.34 2.45c-.58.22-1.12.53-1.62.94l-2.28-.92a.51.51 0 0 0-.55.24l-1.85 3.2c-.09.21-.04.46.13.6l1.94 1.52c-.04.31-.06.63-.06.94s.02.63.06.94l-1.94 1.52a.51.51 0 0 0-.13.6l1.85 3.2c.09.21.33.3.55.24l2.28-.92c.5.41 1.04.72 1.62.94l.34 2.45c.04.24.25.41.49.41h3.92c.24 0 .45-.17.49-.41l.34-2.45c.58-.22 1.12-.53 1.63-.94l2.28.92c.22.09.46 0 .55-.24l1.85-3.2c.09-.21.04-.46-.13-.6l-1.94-1.52Z"/>
@@ -289,6 +292,25 @@
           <ul id="tasks"><li>No pending approvals</li></ul>
         </section>
         <p id="cfg-error" class="error"></p>
+      </section>
+      <section id="skills-page" class="connections" hidden>
+        <h2>Skills</h2>
+        <p class="hint">Hermes skills, plugins, and programs on this host. Switches for each agent are in the agent panel. A change is picked up on that agent's next turn. This does not restart Hermes.</p>
+        <div id="skills-catalog"></div>
+        <section class="connection">
+          <h3>Change log</h3>
+          <div id="skills-log"></div>
+        </section>
+        <section class="connection">
+          <h3>Compare turns</h3>
+          <form id="skills-compare" class="connection-form">
+            <label>Agent <select id="skills-compare-agent"></select></label>
+            <label>Skill <select id="skills-compare-skill"></select></label>
+            <button class="is-primary" type="submit">Compare</button>
+          </form>
+          <div id="skills-compare-out"></div>
+        </section>
+        <p id="skills-error" class="error"></p>
       </section>
       <section id="captains" class="connections" hidden>
         <h2>Captains</h2>

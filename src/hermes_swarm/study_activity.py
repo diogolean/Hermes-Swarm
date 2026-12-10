@@ -89,4 +89,9 @@ def deploy_should_skip_bot_restart(home: Path | None) -> tuple[bool, str]:
     age = heartbeat_age(home)
     if payload and age is not None and age <= STALE_SECONDS:
         return True, f"ui-reverse study heartbeat active ({int(age)}s ago)"
+    from hermes_swarm.hermes_skills import chat_turn_is_live
+
+    live, why = chat_turn_is_live(home)
+    if live:
+        return True, why
     return False, ""
