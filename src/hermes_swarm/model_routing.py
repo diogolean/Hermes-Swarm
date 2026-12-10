@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from hermes_swarm.model_catalog import PROVIDERS, provider_for, read_provider_key
+from hermes_swarm.model_catalog import PROVIDERS, provider_for
 from hermes_swarm.pricing import quote_listing
 
 _NATIVE_FIRST = ("deepseek", "gemini", "openai", "together", "deepinfra", "openrouter")
@@ -38,6 +38,10 @@ def load_forced_provider(home: Path, model: str) -> str:
 
 
 def provider_chain(home: Path, model: str, owners: dict[str, str] | None = None) -> list[str]:
+    # Look up the live function. A test patch on model_catalog must not leave
+    # this module holding the patched callable after the patch is removed.
+    from hermes_swarm.model_catalog import read_provider_key
+
     owners = owners or {}
     table = load_routing_table(home)
     forced = load_forced_provider(home, model)

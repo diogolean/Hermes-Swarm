@@ -3007,8 +3007,8 @@ def answer_agent(
     from hermes_swarm.qa import QAError, format_qa_footer, run_qa_turn
     from hermes_swarm.skills import SkillNotFound, load_skill, requested_skill_names, requested_skills_context
 
-    session_model = directory.active_model(session_key or f"panel:{agent.id}")
-    saved = load_agent_models(home, agent.id) if home is not None else {"principal": session_model, "qa": FLASH_MODEL, "qa_enabled": False, "qa_rounds": 1}
+    active = directory.active_model(session_key or f"panel:{agent.id}")
+    saved = load_agent_models(home, agent.id) if home is not None else {"principal": active, "qa": FLASH_MODEL, "qa_enabled": False, "qa_rounds": 1}
     overrides, operator_text = parse_per_turn_models(message)
     prompt_notes: list[str] = []
     if catalog_models:
@@ -3022,10 +3022,13 @@ def answer_agent(
             overrides.setdefault(key, value)
     default_principal = str(saved.get("principal") or "") if home is not None else ""
     panel_pick = (principal_model or "").strip()
+    lookup = session_key or f"panel:{agent.id}"
+    sessions = getattr(directory, "sessions", {}) or {}
+    explicit_session = session_model(sessions, lookup) if lookup in sessions else ""
     if panel_pick:
-        model = overrides.get("principal") or panel_pick or session_model or default_principal
+        model = overrides.get("principal") or panel_pick or explicit_session or default_principal or FLASH_MODEL
     else:
-        model = overrides.get("principal") or session_model or default_principal
+        model = overrides.get("principal") or explicit_session or default_principal or session_model(sessions, lookup)
     qa_model = str(overrides.get("qa") or saved["qa"])
     qa_wanted = bool(qa or saved.get("qa_enabled") or overrides.get("qa"))
     if os.environ.get("HERMES_SWARM_BOT_DEMO") == "1":
@@ -3069,7 +3072,16 @@ def answer_agent(
 
     def run_complete(chosen: str, payload: list[dict[str, str]], *, kind: str = "chat") -> dict:
         if complete is not None:
-            return complete(chosen, payload)
+            produced = complete(chosen, payload)
+            if not isinstance(produced, dict):
+                produced = {"text": str(produced or "")}
+            produced.setdefault("model", chosen)
+            reported = produced.get("runtime")
+            if not isinstance(reported, dict):
+                produced["runtime"] = {"provider": provider or "", "model": str(produced.get("model") or chosen), "source": "complete"}
+            elif not reported.get("model"):
+                reported["model"] = str(produced.get("model") or chosen)
+            return produced
         inline = images or None if chosen == model else None
         last_error = "no provider available"
         timer = UsageTimer()
