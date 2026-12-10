@@ -8,7 +8,7 @@ The dashboard container cannot see the gateway process. `GATEWAY_HEALTH_URL=http
 
 ## Tailscale
 
-Cloudflare is not used. Nothing is published on the public internet. The OCI security list stays TCP 22 and ICMP.
+The OCI security list stays TCP 22 and ICMP. Tailscale Serve stays the private path. A Cloudflare Tunnel can publish the same loopback panel at `https://herdz.diogolean.com` without an inbound port. Access, the MCP hub, and the captain connector are in [herdz-online.md](herdz-online.md).
 
 When `/srv/hermes/secrets/ts-authkey` exists:
 

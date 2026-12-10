@@ -11,6 +11,7 @@ States mean what they say. A row is tested only when this environment ran that c
 | Native memory and sessions | Verified through Hermes | `hermes-swarm session` resumed session `local-d137213ddc5afd2233a1c581c5c62ef674aac7782a99511d5cc8902dd50b2e4d` and the second turn answered `pong`. The profile `state.db` stored the session, model `deepseek-flash`, and provider `deepseek` |
 | Delegation | Configured, not spawned | `delegation` is in each profile. No subagent was started |
 | MCP | Prepared, empty | `mcp_servers: {}`. Example file is not referenced |
+| HERDZ MCP hub and captains | Implemented and unit-tested | `/mcp` Streamable HTTP, hashed bearer tokens, Captains view, outbound connector. `deploy/oracle/install-cloudflared.sh` is idempotent. The tunnel token was not in this environment, so cloudflared was not started |
 | Skills | Implemented | One `SKILL.md` per profile |
 | Model router auto/manual | Deferred for chat | The CLI classifier remains and is unit-tested. Phase 1 chat uses the Hermes home model, `deepseek` / `deepseek-flash`, and the dashboard model picker |
 | DeepSeek execution | Tested | `GET /models` returned `deepseek-flash` and `deepseek-v4-pro`. A fake key returned HTTP 401. One economy completion returned `pong` in 474 ms, 14 tokens, estimated cost $0.000003. Unit tests use a fake transport |

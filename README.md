@@ -74,6 +74,19 @@ docker/            Caddyfile for the optional edge profile
 deploy/oracle/     Host scripts that do not run unless you opt in
 ```
 
+## HERDZ online e capitães
+
+O painel segue em `127.0.0.1:9120`. O Tailscale (`https://hermes-swarm.tail4bd83a.ts.net:8443`) continua. O hostname público é `https://herdz.diogolean.com`, via Cloudflare Tunnel de saída, com Access (Google) no painel. O detalhe, inclusive as regras de bypass de `/mcp` e `/captains`, está em [docs/herdz-online.md](docs/herdz-online.md).
+
+| Ferramenta | Como liga |
+| --- | --- |
+| captao (WSL, omp) | `connectors/herdz_captain.py` dentro do WSL, token Full, `HERDZ_EXEC` conforme `docs/how-bots-use-the-captain.md` do clone. O alerta `bin/fm-needs-diogo-alert.sh` continua local. |
+| DevBox e firstmate | O mesmo conector, outro `HERDZ_NAME` e outro `HERDZ_EXEC`. |
+| t3code | Cliente MCP em `https://herdz.diogolean.com/mcp` com header `Authorization: Bearer`. |
+| Borg (Search Atlas) | Só um token Read-only, criado no painel. Sem código no repositório deles. |
+
+O token aparece uma vez em Settings. Não entra no git.
+
 ## Security
 
 Development secrets stay in `.env` or in Cursor Environment Secrets. Staging and production secrets stay in OCI Vault under separate names. None of those values are in git. Read [docs/secrets.md](docs/secrets.md) and [SECURITY.md](SECURITY.md) before copying this repository onto a server.

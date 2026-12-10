@@ -287,7 +287,7 @@ def test_ui_login_model_toggle_and_loopback(tmp_path: Path):
     assert "Toolsets" in page
     assert "Memory" in page
     assert "Cron Jobs" in page
-    assert 'data-info="context"' in page
+    assert 'data-info="session"' in page
     assert 'data-info="models"' in page
     assert 'data-info="mcp"' in page
     assert 'data-info="skills"' in page

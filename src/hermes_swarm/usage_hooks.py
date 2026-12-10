@@ -30,6 +30,9 @@ def log_inference(
     run_id: str = "",
     cost_override: str | None = None,
     cost_estimated: bool | None = None,
+    retries: int = 0,
+    http_503: int = 0,
+    skills_snapshot: str = "",
 ) -> None:
     if home is None:
         return
@@ -68,6 +71,9 @@ def log_inference(
             "error": error,
             "run_id": run_id,
             "model_mismatch": not models_equivalent(requested_model, served_model),
+            "retries": retries,
+            "http_503": http_503,
+            "skills_snapshot": skills_snapshot,
         },
     )
 

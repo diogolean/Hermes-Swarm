@@ -770,10 +770,19 @@ class BotHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        merged = dict(self._cors())
         for key, value in (extra or {}).items():
+            merged[key] = value
+        for key, value in merged.items():
             self.send_header(key, value)
         self.end_headers()
         self.wfile.write(body)
+
+    def _cors(self) -> dict[str, str]:
+        from hermes_swarm.public_origin import cors_headers
+
+        return cors_headers(self.headers.get("Origin") or "")
 
     def _serve_avatar(self, filename: str) -> None:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,48}\.(png|webp|jpg)", filename):
@@ -819,6 +828,11 @@ class BotHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = urlparse(self.path).path
+        if path == "/mcp" or path.startswith("/captains"):
+            from hermes_swarm.hub_http import dispatch_hub
+
+            dispatch_hub(self, "GET")
+            return
         if path == "/oauth/google/callback":
             self._google_callback()
             return
@@ -835,6 +849,25 @@ class BotHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/settings":
             self._guard(self._settings_view)
+            return
+        if path == "/api/hermes-skills/preview":
+            self._guard(self._hermes_skills_preview)
+            return
+        if path == "/api/hermes-skills/compare":
+            self._guard(self._hermes_skills_compare)
+            return
+        if path == "/api/hermes-skills":
+            self._guard(self._hermes_skills_view)
+            return
+        if path == "/api/mcp-tokens":
+            from hermes_swarm.hub_http import panel_tokens_view
+
+            self._guard(lambda: panel_tokens_view(self))
+            return
+        if path == "/api/captains":
+            from hermes_swarm.hub_http import panel_captains_view
+
+            self._guard(lambda: panel_captains_view(self))
             return
         if path == "/api/agent-panel":
             self._guard(self._agent_panel)
@@ -903,12 +936,19 @@ class BotHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
+        if path == "/mcp" or path.startswith("/captains/"):
+            from hermes_swarm.hub_http import dispatch_hub
+
+            dispatch_hub(self, "POST")
+            return
         try:
             if path == "/api/login":
                 self._login()
                 return
             if path == "/api/logout":
-                self._json(200, {"ok": True}, {"Set-Cookie": "hsb=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"})
+                from hermes_swarm.public_origin import request_is_https, session_cookie
+
+                self._json(200, {"ok": True}, {"Set-Cookie": session_cookie("", https=request_is_https(self.headers), clear=True)})
                 return
             self._user()
             if path == "/api/agents":
@@ -922,7 +962,7 @@ class BotHandler(BaseHTTPRequestHandler):
                 provider = str(body.get("provider") or "")
                 set_session_model(self.directory.sessions, key, model)
                 self._remember_model_provider(model, provider)
-                home = self._study_home()
+                home = getattr(self, "hermes_home", None) or self.directory.hermes_home
                 if home is not None and key.startswith("panel:"):
                     agent_id = key.split(":", 1)[1]
                     from hermes_swarm.agent_models import load_agent_models, save_agent_models
@@ -980,6 +1020,19 @@ class BotHandler(BaseHTTPRequestHandler):
             if path == "/api/settings":
                 self._save_settings()
                 return
+            if path == "/api/hermes-skills":
+                self._save_hermes_skill()
+                return
+            if path == "/api/mcp-tokens":
+                from hermes_swarm.hub_http import panel_tokens_create
+
+                panel_tokens_create(self)
+                return
+            if path == "/api/captains/dispatch":
+                from hermes_swarm.hub_http import panel_captains_dispatch
+
+                panel_captains_dispatch(self)
+                return
             if path == "/api/agent-panel":
                 self._agent_panel_action()
                 return
@@ -1000,6 +1053,11 @@ class BotHandler(BaseHTTPRequestHandler):
             if self._connection_action(path):
                 return
             parts = path.strip("/").split("/")
+            if len(parts) == 4 and parts[:2] == ["api", "mcp-tokens"] and parts[3] == "revoke":
+                from hermes_swarm.hub_http import panel_tokens_revoke
+
+                panel_tokens_revoke(self, parts[2])
+                return
             if len(parts) == 4 and parts[:2] == ["api", "agents"] and parts[3] == "archive":
                 agent = self.directory.archive(parts[2])
                 self._json(200, {"agent": agent.public()})
@@ -1021,6 +1079,18 @@ class BotHandler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not found"})
         except (AgentError, BotUIError, AttachmentError, ConnectionError, RuntimeError, UiReverseError, CatalogError, json.JSONDecodeError) as exc:
             self._json(400, self._error_payload(str(exc)))
+
+    def do_DELETE(self) -> None:
+        path = urlparse(self.path).path
+        if path == "/mcp":
+            from hermes_swarm.hub_http import dispatch_hub
+
+            dispatch_hub(self, "DELETE")
+            return
+        self._send(404, b"not found", "text/plain")
+
+    def do_OPTIONS(self) -> None:
+        self._send(204, b"", "text/plain")
 
     def do_PATCH(self) -> None:
         try:
@@ -1297,6 +1367,63 @@ class BotHandler(BaseHTTPRequestHandler):
             else:
                 raise BotUIError("setting kind is invalid")
         except (NativeSettingsError, AgentModelError) as exc:
+            raise BotUIError(str(exc)) from None
+        self._json(200, saved)
+
+    def _hermes_home(self) -> Path:
+        home = getattr(self, "hermes_home", None)
+        if home is None:
+            raise BotUIError("profile home is not configured")
+        return Path(home)
+
+    def _hermes_skills_view(self) -> None:
+        from hermes_swarm.hermes_skills import HermesSkillError, catalog, ensure_defaults
+
+        query = parse_qs(urlparse(self.path).query)
+        agent = (query.get("agent") or [""])[0]
+        home = self._hermes_home()
+        try:
+            ensure_defaults(home, who=self._user())
+            self._json(200, catalog(home, agent))
+        except HermesSkillError as exc:
+            raise BotUIError(str(exc)) from None
+
+    def _hermes_skills_preview(self) -> None:
+        from hermes_swarm.hermes_skills import HermesSkillError, enabled_ids, turn_preamble
+
+        query = parse_qs(urlparse(self.path).query)
+        agent = (query.get("agent") or ["general"])[0]
+        home = self._hermes_home()
+        try:
+            self._json(200, {"agent": agent, "enabled": enabled_ids(home, agent), "preamble": turn_preamble(home, agent)})
+        except HermesSkillError as exc:
+            raise BotUIError(str(exc)) from None
+
+    def _hermes_skills_compare(self) -> None:
+        from hermes_swarm.hermes_skills import HermesSkillError, compare_skill
+
+        query = parse_qs(urlparse(self.path).query)
+        agent = (query.get("agent") or [""])[0]
+        skill = (query.get("skill") or [""])[0]
+        if not agent or not skill:
+            raise BotUIError("agent and skill are required")
+        try:
+            self._json(200, compare_skill(self._hermes_home(), agent, skill))
+        except HermesSkillError as exc:
+            raise BotUIError(str(exc)) from None
+
+    def _save_hermes_skill(self) -> None:
+        from hermes_swarm.hermes_skills import HermesSkillError, revert_change, set_enabled
+
+        body = self._read_json()
+        home = self._hermes_home()
+        who = self._user()
+        try:
+            if body.get("revert"):
+                saved = revert_change(home, str(body.get("revert") or ""), who)
+            else:
+                saved = set_enabled(home, str(body.get("agent") or ""), str(body.get("id") or ""), bool(body.get("enabled")), who)
+        except HermesSkillError as exc:
             raise BotUIError(str(exc)) from None
         self._json(200, saved)
 
@@ -2669,10 +2796,9 @@ class BotHandler(BaseHTTPRequestHandler):
             state = os.urandom(12).hex()
             from hermes_swarm.oauth_dcr import authorization_url, register_client
 
-            redirect = os.environ.get(
-                "HERMES_SWARM_OAUTH_REDIRECT",
-                "https://hermes-swarm.tail4bd83a.ts.net:8443/oauth/callback",
-            )
+            from hermes_swarm.public_origin import oauth_redirect
+
+            redirect = oauth_redirect(self.headers, os.environ.get("HERMES_SWARM_OAUTH_REDIRECT", ""))
             client_id = register_client(server, redirect, opener)
             url = authorization_url(server, client_id, redirect, state, challenge)
             self._tokens().put("dcr:" + state, {"verifier": verifier, "connection": conn.id, "client_id": client_id})
@@ -2768,8 +2894,14 @@ class BotHandler(BaseHTTPRequestHandler):
         if not check_login(str(body.get("username") or ""), str(body.get("password") or ""), self.password):
             self._json(401, {"error": "sign in failed"})
             return
+        from hermes_swarm.public_origin import request_is_https, session_cookie
+
         token = sign_session(self.secret, USERNAME)
-        self._json(200, {"ok": True, "username": USERNAME}, {"Set-Cookie": f"hsb={token}; HttpOnly; SameSite=Lax; Path=/"})
+        self._json(
+            200,
+            {"ok": True, "username": USERNAME},
+            {"Set-Cookie": session_cookie(token, https=request_is_https(self.headers))},
+        )
 
     def _guard(self, action: Callable[[], None]) -> None:
         try:
@@ -2792,9 +2924,12 @@ class BotHandler(BaseHTTPRequestHandler):
     def _index_body(self) -> bytes:
         build = self._asset_build()
         text = (self.web_root / "index.html").read_text(encoding="utf-8")
-        text = text.replace('href="/app.css"', f'href="/app.css?v={build}"', 1)
-        text = text.replace('src="/app.js"', f'src="/app.js?v={build}"', 1)
-        text = text.replace("<title>", f'<meta name="swarm-build" content="{build}">\n  <title>', 1)
+        text = re.sub(r'href="/app\.css(?:\?[^"]*)?"', f'href="/app.css?v={build}"', text, count=1)
+        text = re.sub(r'src="/app\.js(?:\?[^"]*)?"', f'src="/app.js?v={build}"', text, count=1)
+        if 'name="swarm-build"' in text:
+            text = re.sub(r'name="swarm-build" content="[^"]*"', f'name="swarm-build" content="{build}"', text, count=1)
+        else:
+            text = text.replace("<title>", f'<meta name="swarm-build" content="{build}">\n  <title>', 1)
         return text.encode("utf-8")
 
     def _file(self, name: str, content_type: str, cache: str = "no-store") -> None:
@@ -2845,13 +2980,32 @@ def make_server(
     Bound.secret_values = staticmethod(secret_values) if secret_values is not None else None
     if urlopen is not None:
         Bound.urlopen = staticmethod(urlopen)
-    return ThreadingHTTPServer((host, port), Bound)
+    from hermes_swarm.captains import CaptainHub
+    from hermes_swarm.mcp_tokens import TokenStore
+
+    state_dir = Path(hermes_home) / "swarm-bot" if hermes_home is not None else directory.session_path.parent
+    state_dir.mkdir(parents=True, exist_ok=True)
+    Bound.mcp_tokens = TokenStore(state_dir / "mcp-tokens.json")
+    Bound.captain_hub = CaptainHub(state_dir / "captains.json")
+    Bound.mcp_sessions = {}
+    Bound.hub_answer = None
+    server = ThreadingHTTPServer((host, port), Bound)
+    server.daemon_threads = True
+    return server
 
 
 def gateway_reply(request: urllib.request.Request, opener, api_key: str) -> tuple[str, str, dict[str, str]]:
     """Call the gateway twice when the first attempt does not return text."""
     failure = "error"
+    retries = 0
+    http_503 = 0
     empty = {"provider": "", "model": "", "source": ""}
+
+    def finish(payload: dict[str, str]) -> dict[str, str]:
+        payload["retries"] = str(retries)
+        payload["http_503"] = str(http_503)
+        return payload
+
     for attempt in (1, 2):
         try:
             with opener(request, timeout=180) as response:
@@ -2860,23 +3014,28 @@ def gateway_reply(request: urllib.request.Request, opener, api_key: str) -> tupl
             detail = _http_error_detail(exc, api_key)
             failure = format_gateway_failure(f"http {exc.code}", detail)
             print(f"panel chat gateway {failure}", file=sys.stderr)
+            if exc.code == 503:
+                http_503 += 1
             if attempt == 1 and exc.code in {409, 429, 502, 503, 504}:
+                retries += 1
                 continue
-            return "", failure, empty
+            return "", failure, finish(empty)
         except TimeoutError:
             failure = "Timeout after 180s"
             print(f"panel chat {failure}", file=sys.stderr)
             if attempt == 1:
+                retries += 1
                 continue
-            return "", failure, empty
+            return "", failure, finish(empty)
         except Exception as exc:
             failure = type(exc).__name__
             if "timed out" in str(exc).lower():
                 failure = "Timeout after 180s"
             print(f"panel chat {failure}", file=sys.stderr)
             if attempt == 1:
+                retries += 1
                 continue
-            return "", failure, empty
+            return "", failure, finish(empty)
         if api_key and api_key in raw:
             raw = raw.replace(api_key, "")
         try:
@@ -2890,13 +3049,29 @@ def gateway_reply(request: urllib.request.Request, opener, api_key: str) -> tupl
                 f"panel chat served provider={runtime.get('provider') or '-'} model={runtime.get('model') or '-'} source={runtime.get('source') or '-'}",
                 file=sys.stderr,
             )
-            return reply, "", runtime
+            return reply, "", finish(runtime)
         failure = "empty reply"
         print("panel chat empty reply", file=sys.stderr)
-    return "", failure, empty
+        if attempt == 1:
+            retries += 1
+    return "", failure, finish(empty)
 
 
 def answer_agent(
+    directory: AgentDirectory,
+    home: Path | None,
+    agent: Agent,
+    message: str,
+    **kwargs,
+) -> dict:
+    """One turn. Tracks the in-flight chat so a deploy can see it."""
+    from hermes_swarm.hermes_skills import track_chat_turn
+
+    with track_chat_turn(home, agent.id):
+        return _answer_agent_work(directory, home, agent, message, **kwargs)
+
+
+def _answer_agent_work(
     directory: AgentDirectory,
     home: Path | None,
     agent: Agent,
@@ -2930,8 +3105,8 @@ def answer_agent(
     from hermes_swarm.qa import QAError, format_qa_footer, run_qa_turn
     from hermes_swarm.skills import SkillNotFound, load_skill, requested_skill_names, requested_skills_context
 
-    session_model = directory.active_model(session_key or f"panel:{agent.id}")
-    saved = load_agent_models(home, agent.id) if home is not None else {"principal": session_model, "qa": FLASH_MODEL, "qa_enabled": False, "qa_rounds": 1}
+    active = directory.active_model(session_key or f"panel:{agent.id}")
+    saved = load_agent_models(home, agent.id) if home is not None else {"principal": active, "qa": FLASH_MODEL, "qa_enabled": False, "qa_rounds": 1}
     overrides, operator_text = parse_per_turn_models(message)
     prompt_notes: list[str] = []
     if catalog_models:
@@ -2945,10 +3120,13 @@ def answer_agent(
             overrides.setdefault(key, value)
     default_principal = str(saved.get("principal") or "") if home is not None else ""
     panel_pick = (principal_model or "").strip()
+    lookup = session_key or f"panel:{agent.id}"
+    sessions = getattr(directory, "sessions", {}) or {}
+    explicit_session = session_model(sessions, lookup) if lookup in sessions else ""
     if panel_pick:
-        model = overrides.get("principal") or panel_pick or session_model or default_principal
+        model = overrides.get("principal") or panel_pick or explicit_session or default_principal or FLASH_MODEL
     else:
-        model = overrides.get("principal") or session_model or default_principal
+        model = overrides.get("principal") or explicit_session or default_principal or session_model(sessions, lookup)
     qa_model = str(overrides.get("qa") or saved["qa"])
     qa_wanted = bool(qa or saved.get("qa_enabled") or overrides.get("qa"))
     if os.environ.get("HERMES_SWARM_BOT_DEMO") == "1":
@@ -2963,6 +3141,17 @@ def answer_agent(
         prior = read_transcript(db_for_profile(home, api_profile), session_id)
     prompt = operator_text
     skill_text = ""
+    skill_snapshot = "[]"
+    if home is not None:
+        try:
+            from hermes_swarm.hermes_skills import enabled_snapshot, turn_preamble
+
+            skill_snapshot = enabled_snapshot(home, agent.id)
+            preamble = turn_preamble(home, agent.id)
+            if preamble:
+                prompt = preamble + "\n\n" + prompt
+        except Exception:
+            skill_snapshot = "[]"
     if home is not None:
         try:
             skill_context = requested_skills_context(home, agent.id, operator_text)
@@ -2992,10 +3181,21 @@ def answer_agent(
 
     def run_complete(chosen: str, payload: list[dict[str, str]], *, kind: str = "chat") -> dict:
         if complete is not None:
-            return complete(chosen, payload)
+            produced = complete(chosen, payload)
+            if not isinstance(produced, dict):
+                produced = {"text": str(produced or "")}
+            produced.setdefault("model", chosen)
+            reported = produced.get("runtime")
+            if not isinstance(reported, dict):
+                produced["runtime"] = {"provider": provider or "", "model": str(produced.get("model") or chosen), "source": "complete"}
+            elif not reported.get("model"):
+                reported["model"] = str(produced.get("model") or chosen)
+            return produced
         inline = images or None if chosen == model else None
         last_error = "no provider available"
         timer = UsageTimer()
+        failed_retries = 0
+        failed_503 = 0
         chain = provider_chain(home, chosen, owners) if home is not None else []
         if not chain:
             chain = [provider_for(chosen, owners)]
@@ -3023,11 +3223,14 @@ def answer_agent(
                     text, failure, chosen_runtime = gateway_reply(request, opener, api_key)
                     if not text:
                         last_error = failure
+                        failed_retries += 1 + int(chosen_runtime.get("retries") or 0)
+                        failed_503 += int(chosen_runtime.get("http_503") or 0)
                         continue
                 else:
                     continue
             except (BotUIError, CatalogError) as exc:
                 last_error = str(exc)
+                failed_retries += 1
                 continue
             served_model = str(chosen_runtime.get("model") or chosen)
             served_provider = str(chosen_runtime.get("provider") or chosen_provider)
@@ -3047,6 +3250,9 @@ def answer_agent(
                 cost_override=str(chosen_runtime.get("cost") or "") or None,
                 cost_estimated=chosen_runtime.get("cost_estimated") == "1",
                 run_id=run_id,
+                retries=failed_retries + int(chosen_runtime.get("retries") or 0),
+                http_503=failed_503 + int(chosen_runtime.get("http_503") or 0),
+                skills_snapshot=skill_snapshot,
             )
             return {
                 "text": text,
@@ -3079,6 +3285,9 @@ def answer_agent(
                     cost_override=str(chosen_runtime.get("cost") or "") or None,
                     cost_estimated=chosen_runtime.get("cost_estimated") == "1",
                     run_id=run_id,
+                    retries=failed_retries + int(chosen_runtime.get("retries") or 0),
+                    http_503=failed_503 + int(chosen_runtime.get("http_503") or 0),
+                    skills_snapshot=skill_snapshot,
                 )
                 return {
                     "text": text,
@@ -3142,6 +3351,8 @@ def answer_agent(
         reply = reply_prefix.strip() + "\n\n" + reply
     if reply_footer and reply_footer not in reply:
         reply = reply.rstrip() + "\n\n" + reply_footer
+    message_id = ""
+    export_row = None
     if home is not None:
         db = db_for_profile(home, api_profile)
         bind_thread(db, session_id, agent.id, directory.chat_id, agent.topic_id)
