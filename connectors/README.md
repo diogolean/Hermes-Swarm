@@ -28,19 +28,48 @@ O painel mostra o capitão em Captains. Uma tarefa despachada no painel, ou pela
 
 ## captao (WSL, omp)
 
-No Windows, o clone está em WSL: `/home/diogo/firstmate-native-clone`. Rode o conector **dentro do WSL**.
+No Windows, o clone está em WSL: `/home/diogo/firstmate-native-clone`. Rode o conector **dentro do WSL**. O script `connectors/herdz-captain-exec.sh` é o `HERDZ_EXEC`: lê o JSON no stdin, chama `bin/fm-say.sh "telegram" "<prompt>"` e lê a resposta com `herdr agent read`. Não muda skill nem config do capitão.
 
-1. Leia `docs/how-bots-use-the-captain.md` nesse clone e aponte `HERDZ_EXEC` para o comando que o documento usa para entregar um pedido ao captao. O conector não inventa a API do omp.
-2. `bin/fm-needs-diogo-alert.sh` continua sendo o alerta local de quando o capitão precisa de você. O conector não substitui esse script. Se quiser dispará-lo quando uma tarefa chegar, use `HERDZ_ALERT_CMD` com o caminho do script. Ele não recebe o token.
-3. Nome sugerido: `HERDZ_NAME=captao`, `HERDZ_MACHINE=wsl`, `HERDZ_CAPABILITIES=omp,alert`.
-
-Exemplo de sessão que sobrevive ao fechar o terminal, sem systemd:
+Arquivo `~/.config/herdz-captain.env`, modo `600`, fora do git. O valor do token fica só nesse arquivo. Não use o token na linha de comando, no unit, nem no log.
 
 ```bash
-nohup python3 "$HOME/herdz_captain.py" >> "$HOME/herdz-captain.log" 2>&1 &
+HERDZ_URL=https://herdz.diogolean.com
+HERDZ_TOKEN=example
+HERDZ_NAME=captao
+HERDZ_MACHINE=wsl
+HERDZ_CAPABILITIES=omp,alert
+HERDZ_EXEC=/home/diogo/hermes-swarm/connectors/herdz-captain-exec.sh
+FM_HOME=/home/diogo/firstmate-native-clone
+HERDR_BIN=/home/diogo/firstmate-native-clone/.local/bin/herdr
+HERDR_SESSION=firstmate-searchatlas
+HERDZ_CAPTAIN_AGENT=captain
 ```
 
-O conector só grava o id da tarefa e o status. Não grave o token nesse log.
+`FM_HOME` default é `~/firstmate-native-clone`. `HERDR_BIN` default é `$FM_HOME/.local/bin/herdr`. O script exporta `HERDR_SESSION` (default `firstmate-searchatlas`) antes de chamar o herdr e o `fm-say.sh`. A aba lida é `herdr agent read "$HERDZ_CAPTAIN_AGENT"` (default `captain`).
+
+`fm-say.sh` escreve `[from telegram] <texto>`, aperta Enter e registra em `logs/conversations.log`. Saída 3 vira `captain pane not found`; saída 4 vira `herdr error`. As duas continuam com saída diferente de zero. Uma resposta estável por cerca de 5s volta só o texto novo. Depois de 120s o script devolve o que já apareceu e a linha `captain still working`, com saída 0. `HERDZ_CAPTAIN_POLL_SECONDS`, `HERDZ_CAPTAIN_QUIET_SECONDS` e `HERDZ_CAPTAIN_TIMEOUT_SECONDS` mudam esses tempos.
+
+`bin/fm-needs-diogo-alert.sh` continua sendo o alerta local. O conector não substitui esse script. Se quiser dispará-lo quando uma tarefa chegar, use `HERDZ_ALERT_CMD` com o caminho do script. Ele não recebe o token.
+
+Unit de usuário (`~/.config/systemd/user/herdz-captain.service`), também em `connectors/herdz-captain.user.service`:
+
+```ini
+[Service]
+EnvironmentFile=%h/.config/herdz-captain.env
+ExecStart=/usr/bin/python3 %h/hermes-swarm/connectors/herdz_captain.py
+Restart=on-failure
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now herdz-captain.service
+```
+
+O log do conector só tem o id da tarefa e o status. Não grave o token nele.
+
+Enquanto o túnel público não existir, `HERDZ_URL` é `https://hermes-swarm.tail4bd83a.ts.net:8443`.
+
+No Telegram do HERDZ, `/captao <texto>` em qualquer chat ou tópico permitido vai para esse capitão. O plugin `swarm-bot` engole o comando para o gateway não responder. Um bot só do capitão, em que toda mensagem segue sem comando, só liga se existir outro token em `/srv/hermes/secrets/captain-bot.env` (`CAPTAIN_BOT_TOKEN`). Esse token não pode ser o do bot do HERDZ, e não entra no `config.yaml` nem no env do gateway. Os perfis `captain-first-mate` e `search-atlas-priority` não são esse bot.
 
 ## DevBox
 
