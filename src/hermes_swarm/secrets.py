@@ -384,6 +384,12 @@ HERMES_SWARM_REQUIRE_RUNTIME=
 # GitHub is a fine-grained PAT. Remote MCP uses OAuth dynamic registration.
 GOOGLE_OAUTH_CLIENT_ID=
 GOOGLE_OAUTH_CLIENT_SECRET=
+
+# HERDZ panel sign-in (Web client). Empty id or secret hides Sign in with Google.
+# HERDZ_ALLOWED_EMAILS is a comma-separated list. Empty means diogolean@gmail.com.
+HERDZ_GOOGLE_CLIENT_ID=
+HERDZ_GOOGLE_CLIENT_SECRET=
+HERDZ_ALLOWED_EMAILS=
 TELEGRAM_API_ID=
 TELEGRAM_API_HASH=
 TELEGRAM_PHONE=

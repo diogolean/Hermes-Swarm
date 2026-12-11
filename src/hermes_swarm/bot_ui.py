@@ -833,7 +833,14 @@ class BotHandler(BaseHTTPRequestHandler):
 
             dispatch_hub(self, "GET")
             return
+        if path == "/oauth/google/start":
+            self._herdz_google_start()
+            return
         if path == "/oauth/google/callback":
+            state = (parse_qs(urlparse(self.path).query).get("state") or [""])[0]
+            if state.startswith("hl_"):
+                self._herdz_google_finish()
+                return
             self._google_callback()
             return
         if path == "/api/agents":
@@ -925,6 +932,11 @@ class BotHandler(BaseHTTPRequestHandler):
             self._file(name, "image/webp", cache="no-store")
             return
         if name.startswith("avatars/") and name.count("/") == 1:
+            try:
+                self._user()
+            except BotUIError as exc:
+                self._json(401, {"error": str(exc)})
+                return
             self._serve_avatar(name.split("/", 1)[1])
             return
         if name in {"app.css", "app.js", "sw.js", "icon-192.png", "icon-512.png"}:
@@ -2889,11 +2901,131 @@ class BotHandler(BaseHTTPRequestHandler):
             finish_pending_login(str(body.get("code") or ""), str(body.get("password") or ""), self._tokens(), Path(path)),
         )
 
+    def _client_key(self) -> str:
+        from hermes_swarm.herdz_google import client_key
+
+        peer = self.client_address[0] if self.client_address else ""
+        return client_key(self.headers, peer)
+
+    def _login_gate(self):
+        gate = getattr(type(self), "login_gate", None)
+        if gate is None:
+            from hermes_swarm.herdz_google import LoginGate
+
+            gate = LoginGate()
+            type(self).login_gate = gate
+        return gate
+
+    def _redirect(self, location: str, extra: dict[str, str] | None = None) -> None:
+        allowed = location in {"/?login=ok", "/?login=failed"} or location.startswith(
+            "https://accounts.google.com/o/oauth2/v2/auth?"
+        )
+        if not allowed:
+            location = "/?login=failed"
+        headers = {"Location": location}
+        if extra:
+            headers.update(extra)
+        self._send(302, b"", "text/plain", headers)
+
+    def _google_login_pair(self) -> tuple[str, str] | None:
+        from hermes_swarm.herdz_google import client_pair
+
+        return client_pair(self._value("HERDZ_GOOGLE_CLIENT_ID"), self._value("HERDZ_GOOGLE_CLIENT_SECRET"))
+
+    def _herdz_google_start(self) -> None:
+        from hermes_swarm.herdz_google import HerdzLoginError, authorize_url, login_redirect_uri
+
+        pair = self._google_login_pair()
+        if pair is None:
+            self._send(404, b"not found", "text/plain")
+            return
+        gate = self._login_gate()
+        if not gate.allowed(self._client_key()):
+            self._redirect("/?login=failed")
+            return
+        try:
+            redirect_uri = login_redirect_uri(self.headers)
+        except HerdzLoginError:
+            self._redirect("/?login=failed")
+            return
+        started = gate.begin(redirect_uri)
+        if started is None:
+            self._redirect("/?login=failed")
+            return
+        client_id, secret = pair
+        url = authorize_url(client_id, redirect_uri, started["state"], started["nonce"], started["challenge"])
+        if secret in url:
+            gate.pop(started["state"])
+            self._redirect("/?login=failed")
+            return
+        self._redirect(url)
+
+    def _herdz_google_finish(self) -> None:
+        from hermes_swarm.herdz_google import HerdzLoginError, exchange_code, login_redirect_uri, verify_id_token
+        from hermes_swarm.public_origin import request_is_https, session_cookie
+
+        query = parse_qs(urlparse(self.path).query)
+        state = (query.get("state") or [""])[0]
+        code = (query.get("code") or [""])[0]
+        gate = self._login_gate()
+        key = self._client_key()
+        if not gate.allowed(key) or (query.get("error") or [""])[0]:
+            gate.pop(state)
+            gate.fail(key)
+            self._redirect("/?login=failed")
+            return
+        pending = gate.pop(state)
+        pair = self._google_login_pair()
+        if pending is None or not code or pair is None:
+            gate.fail(key)
+            self._redirect("/?login=failed")
+            return
+        client_id, secret = pair
+        try:
+            current = login_redirect_uri(self.headers)
+            if current != pending["redirect_uri"]:
+                raise HerdzLoginError("google sign-in failed")
+            opener = getattr(self, "urlopen", urllib.request.urlopen)
+            id_token = exchange_code(client_id, secret, code, pending["verifier"], pending["redirect_uri"], opener)
+            email = verify_id_token(
+                id_token,
+                client_id=client_id,
+                nonce=pending["nonce"],
+                jwks=gate.certs(opener, id_token),
+                allowed=self._allowed_emails(),
+            )
+        except HerdzLoginError:
+            gate.fail(key)
+            self._redirect("/?login=failed")
+            return
+        if secret in email:
+            gate.fail(key)
+            self._redirect("/?login=failed")
+            return
+        gate.succeed(key)
+        token = sign_session(self.secret, USERNAME)
+        self._redirect(
+            "/?login=ok",
+            {"Set-Cookie": session_cookie(token, https=request_is_https(self.headers))},
+        )
+
+    def _allowed_emails(self):
+        from hermes_swarm.herdz_google import allowed_emails
+
+        return allowed_emails(self._value("HERDZ_ALLOWED_EMAILS"))
+
     def _login(self) -> None:
+        gate = self._login_gate()
+        key = self._client_key()
+        if not gate.allowed(key):
+            self._json(429, {"error": "sign in failed"}, {"Retry-After": str(gate.lockout)})
+            return
         body = self._read_json()
         if not check_login(str(body.get("username") or ""), str(body.get("password") or ""), self.password):
+            gate.fail(key)
             self._json(401, {"error": "sign in failed"})
             return
+        gate.succeed(key)
         from hermes_swarm.public_origin import request_is_https, session_cookie
 
         token = sign_session(self.secret, USERNAME)
@@ -2930,6 +3062,12 @@ class BotHandler(BaseHTTPRequestHandler):
             text = re.sub(r'name="swarm-build" content="[^"]*"', f'name="swarm-build" content="{build}"', text, count=1)
         else:
             text = text.replace("<title>", f'<meta name="swarm-build" content="{build}">\n  <title>', 1)
+        hidden = 'id="login-google" class="login-google" href="/oauth/google/start" hidden'
+        if self._google_login_pair() is not None:
+            text = text.replace(hidden, hidden.replace(" hidden", ""), 1)
+        secret = self._value("HERDZ_GOOGLE_CLIENT_SECRET")
+        if len(secret) >= 8:
+            text = text.replace(secret, "")
         return text.encode("utf-8")
 
     def _file(self, name: str, content_type: str, cache: str = "no-store") -> None:
@@ -2987,6 +3125,9 @@ def make_server(
     state_dir.mkdir(parents=True, exist_ok=True)
     Bound.mcp_tokens = TokenStore(state_dir / "mcp-tokens.json")
     Bound.captain_hub = CaptainHub(state_dir / "captains.json")
+    from hermes_swarm.herdz_google import LoginGate
+
+    Bound.login_gate = LoginGate()
     Bound.mcp_sessions = {}
     Bound.hub_answer = None
     server = ThreadingHTTPServer((host, port), Bound)

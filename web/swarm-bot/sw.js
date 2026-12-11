@@ -1,4 +1,4 @@
-const CACHE = "swarm-bot-20";
+const CACHE = "swarm-bot-21";
 let tookOver = false;
 
 self.addEventListener("install", () => {
@@ -31,7 +31,7 @@ async function takeOver() {
 
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
-  if (event.request.method !== "GET" || url.pathname.startsWith("/api/") || url.pathname === "/version") return;
+  if (event.request.method !== "GET" || url.pathname.startsWith("/api/") || url.pathname.startsWith("/oauth/") || url.pathname === "/version") return;
   if (url.pathname === "/" || url.pathname === "/index.html" || url.pathname === "/sw.js") return;
   event.respondWith(
     fetch(event.request, { cache: "no-store" })

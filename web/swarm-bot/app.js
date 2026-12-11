@@ -1535,6 +1535,22 @@ $("login-form").addEventListener("submit", async (event) => {
   }
 });
 
+(function resumeGoogleLogin() {
+  const params = new URLSearchParams(window.location.search);
+  const flag = params.get("login");
+  if (flag !== "ok" && flag !== "failed") return;
+  history.replaceState(null, "", window.location.pathname);
+  if (flag === "failed") {
+    $("login-error").textContent = "Sign in failed";
+    return;
+  }
+  setLoginBusy(true);
+  boot({ fromLogin: true }).then(() => setLoginBusy(false)).catch(() => {
+    setLoginBusy(false);
+    $("login-error").textContent = "Sign in failed";
+  });
+})();
+
 const pendingFiles = [];
 
 function fileKey(file) {
