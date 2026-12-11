@@ -162,6 +162,27 @@ button { cursor: pointer; }
   font-weight: 600;
 }
 .login-form .error { font-size: 0.82rem; margin: 0; }
+.login-form .login-google {
+  justify-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 28px;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: #6f6f6f;
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  text-decoration: none;
+}
+.login-form .login-google svg { width: 11px; height: 11px; display: block; }
+.login-form .login-google:hover { color: #9a9a9a; }
+.login-form .login-google[hidden] { display: none; }
+:root[data-theme="light"] .login-form .login-google { color: #8a8a8a; }
+:root[data-theme="light"] .login-form .login-google:hover { color: #5c5c5c; }
 .dots--herdz { gap: 10px; }
 .dots--herdz i {
   width: 11px;

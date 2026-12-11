@@ -114,6 +114,21 @@ def session_cookie(token: str, *, https: bool, clear: bool = False) -> str:
     return "; ".join(parts)
 
 
+def login_redirect_uri(headers) -> str:
+    """Panel Google callback. Public and Tailscale hosts use one fixed HTTPS URI each."""
+    host = _forwarded_host(headers)
+    name = _hostname(host)
+    if name not in _ALLOWED:
+        return ""
+    path = "/oauth/google/callback"
+    if name == PUBLIC_HOST:
+        return PUBLIC_ORIGIN + path
+    if name == TAILSCALE_HOST:
+        return TAILSCALE_ORIGIN + path
+    proto = _forwarded_proto(headers) or "http"
+    return f"{proto}://{host}{path}"
+
+
 def oauth_redirect(headers, configured: str = "") -> str:
     """DCR callback on the host the browser actually used. Google Desktop stays loopback."""
     if configured:
