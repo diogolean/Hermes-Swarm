@@ -522,6 +522,60 @@ def command_rows(home: Path) -> list[tuple[str, str, str]]:
     return found
 
 
+def captao_rows(home: Path) -> list[dict[str, str]]:
+    """User ``/captao`` lines the gateway stored, with the session sender when present."""
+    found: list[dict[str, str]] = []
+    databases = [home / "state.db"]
+    profiles = home / "profiles"
+    if profiles.is_dir():
+        databases.extend(path / "state.db" for path in sorted(profiles.iterdir()) if path.is_dir())
+    for db in databases:
+        if not db.is_file():
+            continue
+        try:
+            connection = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+            try:
+                tables = {str(row[0]) for row in connection.execute("select name from sqlite_master where type='table'")}
+                if "messages" not in tables:
+                    continue
+                messages = _columns(connection, "messages")
+                if "id" not in messages or "content" not in messages or "role" not in messages:
+                    continue
+                sessions = _columns(connection, "sessions") if "sessions" in tables else set()
+                thread_sql = "ifnull(s.thread_id, '')" if "thread_id" in sessions else "''"
+                user_sql = "ifnull(s.user_id, '')" if "user_id" in sessions else "''"
+                chat_sql = "ifnull(s.chat_id, '')" if "chat_id" in sessions else "''"
+                message_sql = "ifnull(m.platform_message_id, '')" if "platform_message_id" in messages else "''"
+                join = "left join sessions s on s.id = m.session_id" if sessions else ""
+                rows = connection.execute(
+                    "select m.id, m.content, "
+                    f"{thread_sql}, {user_sql}, {chat_sql}, {message_sql} "
+                    "from messages m "
+                    f"{join} "
+                    "where m.role = 'user' and lower(m.content) like '/captao%' "
+                    "order by m.id"
+                ).fetchall()
+            finally:
+                connection.close()
+        except sqlite3.Error:
+            continue
+        for row_id, content, thread_id, user_id, chat_id, message_id in rows:
+            text = str(content or "").strip()
+            if not text.lower().startswith("/captao"):
+                continue
+            found.append(
+                {
+                    "key": f"db:{db.parent.name}:{row_id}",
+                    "text": text,
+                    "thread_id": str(thread_id or ""),
+                    "user_id": str(user_id or ""),
+                    "chat_id": str(chat_id or ""),
+                    "message_id": str(message_id or ""),
+                }
+            )
+    return found
+
+
 def db_for_profile(home: Path, profile: str) -> Path:
     if profile in {"", "default"}:
         return home / "state.db"

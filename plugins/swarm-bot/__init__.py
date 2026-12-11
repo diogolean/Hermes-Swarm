@@ -147,7 +147,47 @@ def _novoagente(raw_args: str = "", **kwargs):
         return message[:200]
 
 
+def _plugin_home() -> Path:
+    raw = os.environ.get("HERMES_SWARM_HOME") or os.environ.get("HERMES_HOME") or ""
+    return Path(raw) if raw else HOME
+
+
+def _captao(raw_args: str = "", **kwargs):
+    """Swallow /captao. HERDZ queues the text; this handler sends nothing.
+
+    A None return is not delivered to Telegram, and busy_policy=dispatch keeps
+    the line off the model even when a turn is already running. The spool is
+    how HERDZ sees the command: a handled slash command returns before the
+    gateway writes the agent transcript.
+    """
+    source = kwargs.get("source")
+    record = {
+        "user_id": _user_id(raw_args, **kwargs),
+        "chat_id": str(getattr(source, "chat_id", "") or ""),
+        "thread_id": str(getattr(source, "thread_id", "") or ""),
+        "message_id": str(getattr(source, "message_id", "") or ""),
+        "prompt": raw_args.strip(),
+    }
+    try:
+        from hermes_swarm.captao import append_spool
+
+        append_spool(_plugin_home(), record)
+    except Exception:
+        print("captao spool failed", file=sys.stderr)
+    return None
+
+
 def register(ctx) -> None:
     ctx.register_command("v4", handler=_switch(PRO), description="Use deepseek-v4-pro for this topic")
     ctx.register_command("flash", handler=_switch(FLASH), description="Use deepseek-flash for this topic")
     ctx.register_command("novoagente", handler=_novoagente, description="Create an agent: /novoagente Nome — description")
+    try:
+        ctx.register_command(
+            "captao",
+            handler=_captao,
+            description="Send text to the PC captain",
+            args_hint="<text>",
+            busy_policy="dispatch",
+        )
+    except TypeError:
+        ctx.register_command("captao", handler=_captao, description="Send text to the PC captain", args_hint="<text>")

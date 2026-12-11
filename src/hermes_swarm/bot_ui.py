@@ -3605,15 +3605,28 @@ def consume_topic_attachments(directory: AgentDirectory, home: Path, *, describe
     return delivered
 
 
-def _watch_commands(directory: AgentDirectory, home: Path) -> None:
+def _watch_commands(directory: AgentDirectory, home: Path, hub=None) -> None:
     while True:
         try:
             consume_telegram_commands(directory, home)
+            if hub is not None:
+                from hermes_swarm.captao import consume_captao
+
+                consume_captao(home, hub)
             consume_ui_reverse_uploads(directory, home)
             consume_topic_attachments(directory, home, describe=_describe_for_topic(home), deliver=_deliver_topic_file(directory, home))
         except Exception as exc:
             print(f"panel command watch {type(exc).__name__}", file=sys.stderr)
         time.sleep(8)
+
+
+def _watch_captain_bot(home: Path, hub) -> None:
+    from hermes_swarm.captao import captain_bot_loop
+
+    try:
+        captain_bot_loop(home, hub)
+    except Exception as exc:
+        print(f"captain bot watch {type(exc).__name__}", file=sys.stderr)
 
 
 def _describe_for_topic(home: Path):
@@ -3683,8 +3696,6 @@ def main() -> None:
             sync_profile_gateway_keys(home, api_key)
         except Exception:
             pass
-    if os.environ.get("HERMES_SWARM_BOT_LIVE") == "1":
-        threading.Thread(target=_watch_commands, args=(directory, home), daemon=True).start()
     server = make_server(
         host,
         port,
@@ -3698,6 +3709,10 @@ def main() -> None:
         token_store=Path(os.environ.get("HERMES_SWARM_TOKEN_STORE", "/srv/hermes/secrets/connection-tokens.bin")),
         telegram_session_path=Path(os.environ.get("HERMES_SWARM_TELEGRAM_SESSION", "/srv/hermes/secrets/telegram-user.session")),
     )
+    if os.environ.get("HERMES_SWARM_BOT_LIVE") == "1":
+        hub = server.RequestHandlerClass.captain_hub
+        threading.Thread(target=_watch_commands, args=(directory, home, hub), daemon=True).start()
+        threading.Thread(target=_watch_captain_bot, args=(home, hub), daemon=True).start()
     server.serve_forever()
 
 
