@@ -142,7 +142,7 @@ function sessionKey() {
   return `panel:${state.current}`;
 }
 
-function history() {
+function chatHistory() {
   return state.transcript;
 }
 
@@ -256,7 +256,7 @@ function modelFooterLabel(meta, item) {
 
 function syncTranscriptCache() {
   if (!activeChat?.agent) return;
-  state.transcriptCache[activeChat.agent] = history().slice();
+  state.transcriptCache[activeChat.agent] = chatHistory().slice();
 }
 
 function applyTranscriptCache(agentId) {
@@ -482,7 +482,7 @@ function pollTranscriptForStudyExport(messageId, turnPatch, attempt) {
   const delay = attempt < 4 ? 4000 : 10000;
   window.setTimeout(async () => {
     await loadTranscript({ preserveLocal: true });
-    const row = history().find(
+    const row = chatHistory().find(
       (item) =>
         item.role === "assistant" &&
         (messageId
@@ -491,7 +491,7 @@ function pollTranscriptForStudyExport(messageId, turnPatch, attempt) {
     );
     if (row?.export?.url) {
       const rid = messageId || row.id;
-      state.transcript = history().map((item) =>
+      state.transcript = chatHistory().map((item) =>
         item.role === "assistant" && (rid ? String(item.id) === String(rid) : item.run_id === turnPatch.runId)
           ? { ...item, export: row.export }
           : item,
@@ -506,7 +506,7 @@ function pollTranscriptForStudyExport(messageId, turnPatch, attempt) {
 }
 
 async function loadTranscript({ preserveLocal } = {}) {
-  const local = preserveLocal ? history().slice() : [];
+  const local = preserveLocal ? chatHistory().slice() : [];
   const data = await api(`/api/transcript?agent=${encodeURIComponent(state.current)}&limit=120`);
   state.transcript = preserveLocal ? mergeTranscriptRows(data.messages || [], local) : data.messages || [];
   applyTranscriptCache(state.current);
@@ -671,9 +671,9 @@ function inferClientExport(item, userItem) {
 
 async function tryRecoverCompletedReply(shown, prior) {
   try {
-    const snapshot = history().slice();
+    const snapshot = chatHistory().slice();
     await loadTranscript({ preserveLocal: false });
-    const items = history();
+    const items = chatHistory();
     for (let i = items.length - 1; i >= 0; i--) {
       if (items[i].role !== "user" || items[i].text !== shown) continue;
       const next = items[i + 1];
@@ -696,10 +696,10 @@ function findAssistantForCopy(copyKey) {
   if (!key) return null;
   if (key.startsWith("idx:")) {
     const index = Number(key.slice(4));
-    const row = history()[index];
+    const row = chatHistory()[index];
     return row?.role === "assistant" ? row : null;
   }
-  const row = history().find((item) => item.id && String(item.id) === key);
+  const row = chatHistory().find((item) => item.id && String(item.id) === key);
   return row?.role === "assistant" ? row : null;
 }
 
@@ -817,7 +817,7 @@ async function deleteTranscriptMessage(messageId, item) {
     method: "POST",
     body: JSON.stringify({ agent: state.current, message_id: String(messageId) }),
   });
-  state.transcript = history().filter((row) => String(row.id) !== String(messageId));
+  state.transcript = chatHistory().filter((row) => String(row.id) !== String(messageId));
   if (infoState.tab === "session") {
     try {
       await loadSessionContext();
@@ -937,7 +937,7 @@ function bubbleArticle(item, index, userItem = null) {
 }
 
 function drawTranscript({ preserveScroll, prevHeight, prevTop } = {}) {
-  const items = history();
+  const items = chatHistory();
   const head = state.transcriptPaging.loadingOlder
     ? `<p class="transcript-older">Loading earlier messages…</p>`
     : state.transcriptPaging.hasMore
@@ -1025,7 +1025,7 @@ function startRunLogPolling(runId) {
 }
 
 function patchPendingAssistant(hint) {
-  const items = history();
+  const items = chatHistory();
   for (let i = items.length - 1; i >= 0; i -= 1) {
     if (items[i].role === "assistant" && items[i].pending) {
       items[i] = { ...items[i], statusHint: hint };
@@ -1690,7 +1690,7 @@ async function sendComposerMessage(text, files) {
   const attachments = (files || []).slice();
   if ((!trimmed && !attachments.length) || $("send").disabled || activeChat) return;
   const shown = [trimmed, attachments.length ? attachments.map((file) => file.name).join(", ") : ""].filter(Boolean).join("\n");
-  const prior = history();
+  const prior = chatHistory();
   const savedMessage = text;
   const savedFiles = attachments.slice();
   lastRetry = { message: savedMessage, files: savedFiles };
@@ -1785,7 +1785,7 @@ async function sendComposerMessage(text, files) {
       served_provider: data.served_provider,
       cost: data.cost,
     };
-    state.transcript = ensureTranscriptTurn(history(), turnPatch);
+    state.transcript = ensureTranscriptTurn(chatHistory(), turnPatch);
     syncTranscriptCache();
     drawTranscript();
     scrollTranscriptToEnd();
@@ -1798,15 +1798,15 @@ async function sendComposerMessage(text, files) {
     async function refreshTranscriptFromServer() {
       await loadTranscript({ preserveLocal: true });
       if (runId) {
-        const row = history().find((item) => item.role === "assistant" && item.run_id === runId);
+        const row = chatHistory().find((item) => item.role === "assistant" && item.run_id === runId);
         if (row?.id && (row.text || "").trim()) {
-          state.transcript = history();
+          state.transcript = chatHistory();
           drawTranscript();
           scrollTranscriptToEnd();
           return;
         }
       }
-      state.transcript = ensureTranscriptTurn(history(), turnPatch);
+      state.transcript = ensureTranscriptTurn(chatHistory(), turnPatch);
       drawTranscript();
       scrollTranscriptToEnd();
     }
@@ -2078,11 +2078,11 @@ $("transcript").addEventListener("click", async (event) => {
   const clientExport = event.target.closest("[data-client-export]");
   if (clientExport) {
   const id = clientExport.dataset.clientExport || "";
-    const item = history().find((row) => id && String(row.id) === id) || [...history()].reverse().find((row) => row.role === "assistant");
+    const item = chatHistory().find((row) => id && String(row.id) === id) || [...chatHistory()].reverse().find((row) => row.role === "assistant");
     const priorUser = (() => {
-      const idx = history().findIndex((row) => id && String(row.id) === id);
-      if (idx > 0 && history()[idx - 1]?.role === "user") return history()[idx - 1];
-      return [...history()].reverse().find((row) => row.role === "user") || null;
+      const idx = chatHistory().findIndex((row) => id && String(row.id) === id);
+      if (idx > 0 && chatHistory()[idx - 1]?.role === "user") return chatHistory()[idx - 1];
+      return [...chatHistory()].reverse().find((row) => row.role === "user") || null;
     })();
     const exp = item ? inferClientExport(item, priorUser) : null;
     if (exp?.clientBody) downloadClientExport(exp);
@@ -2093,8 +2093,8 @@ $("transcript").addEventListener("click", async (event) => {
     event.preventDefault();
     const messageId = deleteButton.dataset.deleteMessage || "";
     const item =
-      history().find((row) => messageId && String(row.id) === messageId) ||
-      history().find((row) => row.id && String(row.id) === messageId);
+      chatHistory().find((row) => messageId && String(row.id) === messageId) ||
+      chatHistory().find((row) => row.id && String(row.id) === messageId);
     if (item) await deleteTranscriptMessage(messageId, item);
     return;
   }
@@ -3163,7 +3163,7 @@ async function deleteSessionContextMessage(messageId) {
     method: "POST",
     body: JSON.stringify({ agent: state.current, message_id: String(messageId) }),
   });
-  state.transcript = history().filter((row) => String(row.id) !== String(messageId));
+  state.transcript = chatHistory().filter((row) => String(row.id) !== String(messageId));
   await loadSessionContext();
   renderInfo();
   drawTranscript();
