@@ -8,6 +8,8 @@ const state = {
   transcriptPaging: { hasMore: false, loadingOlder: false },
   transcriptCache: {},
   transcriptScrollPending: false,
+  conversation: "",
+  convSource: "",
   expandedUser: new Set(),
   catalog: { models: [], favorites: [], chat_models: [], curated: [], tiers: [] },
   agentModels: { principal: "deepseek-flash", qa: "deepseek-flash", qa_enabled: false, qa_rounds: 1, available: [] },
@@ -77,6 +79,144 @@ $("theme-toggle")?.addEventListener("click", () => {
   applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
 });
 $("chat-stop")?.addEventListener("click", () => stopActiveChat());
+
+$("conv-toggle")?.addEventListener("click", async () => {
+  const panel = $("conv-panel");
+  if (!panel) return;
+  const open = panel.hidden;
+  panel.hidden = !open;
+  $("conv-toggle").setAttribute("aria-expanded", open ? "true" : "false");
+  if (open) {
+    try {
+      await loadConversations();
+    } catch (error) {
+      setStatus(error.message || "Não foi possível listar conversas.", true);
+    }
+  }
+});
+document.querySelectorAll(".conv-filter").forEach((button) => {
+  button.addEventListener("click", async () => {
+    state.convSource = button.dataset.convSource || "";
+    document.querySelectorAll(".conv-filter").forEach((item) => item.classList.toggle("is-active", item === button));
+    try {
+      await loadConversations();
+    } catch (error) {
+      setStatus(error.message || "Não foi possível listar conversas.", true);
+    }
+  });
+});
+
+let micRecorder = null;
+let micChunks = [];
+let micStream = null;
+let micTimer = 0;
+const MIC_LIMIT_MS = 120000;
+
+function resetMic() {
+  window.clearTimeout(micTimer);
+  micTimer = 0;
+  micRecorder = null;
+  micChunks = [];
+  if (micStream) {
+    micStream.getTracks().forEach((track) => track.stop());
+    micStream = null;
+  }
+  const button = $("mic");
+  if (!button) return;
+  button.classList.remove("is-recording");
+  button.setAttribute("aria-pressed", "false");
+  button.disabled = false;
+}
+
+function micError(text) {
+  resetMic();
+  setStatus(text, true);
+}
+
+async function uploadMic(blob) {
+  resetMic();
+  if (!blob || !blob.size) {
+    setStatus("A gravação ficou vazia.", true);
+    return;
+  }
+  if (blob.size > 24 * 1024 * 1024) {
+    setStatus("Áudio demasiado grande.", true);
+    return;
+  }
+  const body = new FormData();
+  const ext = (blob.type || "").includes("mp4") ? "m4a" : "webm";
+  body.append("audio", blob, `speech.${ext}`);
+  setStatus("A transcrever…");
+  try {
+    const response = await fetch("/api/transcribe", { method: "POST", credentials: "same-origin", body });
+    const raw = await response.text();
+    let data = {};
+    try {
+      data = raw ? JSON.parse(raw) : {};
+    } catch (error) {
+      data = {};
+    }
+    if (!response.ok) throw new Error((data && data.error) || "A transcrição falhou.");
+    const text = String(data.text || "").trim();
+    if (!text) throw new Error("Não foi possível transcrever o áudio.");
+    const box = $("message");
+    const current = box.value.trim();
+    box.value = current ? `${box.value.replace(/\s*$/, "")}\n${text}` : text;
+    growMessage();
+    box.focus();
+    setStatus("");
+  } catch (error) {
+    setStatus(error.message || "A transcrição falhou.", true);
+  }
+}
+
+function stopMic() {
+  window.clearTimeout(micTimer);
+  micTimer = 0;
+  if (micRecorder && micRecorder.state === "recording") micRecorder.stop();
+  else resetMic();
+}
+
+$("mic")?.addEventListener("click", async () => {
+  if (micRecorder && micRecorder.state === "recording") {
+    stopMic();
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+    setStatus("Este browser não grava áudio aqui.", true);
+    return;
+  }
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (error) {
+    micError("Não foi possível usar o microfone.");
+    return;
+  }
+  const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+    ? "audio/webm;codecs=opus"
+    : MediaRecorder.isTypeSupported("audio/mp4")
+      ? "audio/mp4"
+      : "";
+  try {
+    micRecorder = mime ? new MediaRecorder(micStream, { mimeType: mime }) : new MediaRecorder(micStream);
+  } catch (error) {
+    micError("Este browser não grava áudio aqui.");
+    return;
+  }
+  micChunks = [];
+  micRecorder.addEventListener("dataavailable", (event) => {
+    if (event.data && event.data.size) micChunks.push(event.data);
+  });
+  micRecorder.addEventListener("stop", () => {
+    const blob = new Blob(micChunks, { type: micRecorder?.mimeType || "audio/webm" });
+    uploadMic(blob);
+  });
+  micRecorder.start();
+  $("mic").classList.add("is-recording");
+  $("mic").setAttribute("aria-pressed", "true");
+  setStatus("A gravar… toca outra vez para transcrever.");
+  micTimer = window.setTimeout(() => stopMic(), MIC_LIMIT_MS);
+});
 
 function escapeHtml(text) {
   return text.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
@@ -505,14 +645,29 @@ function pollTranscriptForStudyExport(messageId, turnPatch, attempt) {
   }, delay);
 }
 
+function transcriptUrl({ limit = 120, before = "" } = {}) {
+  const session = state.conversation ? `&session=${encodeURIComponent(state.conversation)}` : "";
+  const older = before ? `&before=${encodeURIComponent(before)}` : "";
+  return `/api/transcript?agent=${encodeURIComponent(state.current)}&limit=${limit}${session}${older}`;
+}
+
+function updateConvLabel(canonical = !state.conversation) {
+  const label = $("conv-label");
+  if (!label) return;
+  label.textContent = canonical || !state.conversation
+    ? "Conversa principal"
+    : "Histórico — uma mensagem nova vai para a conversa principal";
+}
+
 async function loadTranscript({ preserveLocal } = {}) {
-  const local = preserveLocal ? chatHistory().slice() : [];
-  const data = await api(`/api/transcript?agent=${encodeURIComponent(state.current)}&limit=120`);
-  state.transcript = preserveLocal ? mergeTranscriptRows(data.messages || [], local) : data.messages || [];
-  applyTranscriptCache(state.current);
+  const local = preserveLocal && !state.conversation ? chatHistory().slice() : [];
+  const data = await api(transcriptUrl({ limit: 120 }));
+  state.transcript = preserveLocal && !state.conversation ? mergeTranscriptRows(data.messages || [], local) : data.messages || [];
+  if (!state.conversation) applyTranscriptCache(state.current);
   state.transcriptPaging.hasMore = Boolean(data.has_more);
   state.transcriptPaging.loadingOlder = false;
   state.hermesSession = data.session || "";
+  updateConvLabel(Boolean(data.canonical) || !state.conversation);
 }
 
 async function loadOlderTranscript() {
@@ -524,9 +679,7 @@ async function loadOlderTranscript() {
   const prevHeight = box.scrollHeight;
   const prevTop = box.scrollTop;
   try {
-    const data = await api(
-      `/api/transcript?agent=${encodeURIComponent(state.current)}&limit=40&before=${encodeURIComponent(oldest.id)}`,
-    );
+    const data = await api(transcriptUrl({ limit: 40, before: oldest.id }));
     const older = data.messages || [];
     if (!older.length) {
       state.transcriptPaging.hasMore = false;
@@ -1440,6 +1593,7 @@ async function loadCatalog() {
 
 async function selectAgent(id) {
   state.current = id;
+  state.conversation = "";
   state.creating = false;
   document.body.dataset.agent = id;
   showChat();
@@ -1460,6 +1614,70 @@ async function selectAgent(id) {
   document.body.dataset.agent = id;
   $("sidebar").classList.remove("is-open");
   if (!$("info-panel").hidden) await loadInfo();
+  loadConversations().catch(() => {});
+}
+
+const CONV_BADGES = { telegram: "Telegram", panel: "Painel", cli: "CLI", api: "API", other: "Outro" };
+
+function convQuery() {
+  if (state.convSource === "all") return "/api/conversations";
+  const agent = `agent=${encodeURIComponent(state.current)}`;
+  if (!state.convSource) return `/api/conversations?${agent}`;
+  return `/api/conversations?${agent}&source=${encodeURIComponent(state.convSource)}`;
+}
+
+async function loadConversations() {
+  const list = $("conv-list");
+  if (!list) return;
+  const data = await api(convQuery());
+  const rows = data.conversations || [];
+  list.innerHTML = "";
+  if (!rows.length) {
+    const empty = document.createElement("li");
+    empty.className = "conv-empty";
+    empty.textContent = "Sem conversas";
+    list.appendChild(empty);
+    return;
+  }
+  for (const item of rows) {
+    const entry = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "conv-row";
+    if (state.conversation ? item.id === state.conversation : item.canonical && item.agent === state.current) {
+      button.classList.add("is-active");
+    }
+    const badge = CONV_BADGES[item.badge] || item.badge || "";
+    const who = state.convSource === "all" && item.agent ? `${item.agent} · ` : "";
+    button.innerHTML = `<span class="conv-badge">${escapeHtml(badge)}</span><span class="conv-copy"><strong>${escapeHtml(who + (item.title || item.id || ""))}</strong><span>${escapeHtml(item.preview || "")}</span></span>`;
+    button.addEventListener("click", () => openConversation(item));
+    entry.appendChild(button);
+    list.appendChild(entry);
+  }
+}
+
+async function openConversation(item) {
+  const agentId = item.agent || state.current;
+  const canonical = Boolean(item.canonical) && agentId === state.current;
+  state.conversation = canonical ? "" : item.id || "";
+  if (agentId && agentId !== state.current) {
+    state.current = agentId;
+    state.creating = false;
+    document.body.dataset.agent = agentId;
+    showChat();
+    const agent = currentAgent();
+    $("agent-name").textContent = agent ? agent.name : agentId;
+    bumpAgent(agentId);
+    drawAgents();
+    const model = await api(`/api/model?session=${encodeURIComponent(sessionKey())}`);
+    showModel(model.model);
+    await loadAgentModels();
+  }
+  showTranscriptLoading();
+  await loadTranscript();
+  drawTranscript();
+  scrollTranscriptToEnd();
+  await loadConversations();
 }
 
 async function loadAgentModels() {
@@ -1689,6 +1907,12 @@ async function sendComposerMessage(text, files) {
   const trimmed = (text || "").trim();
   const attachments = (files || []).slice();
   if ((!trimmed && !attachments.length) || $("send").disabled || activeChat) return;
+  if (state.conversation) {
+    state.conversation = "";
+    const cached = state.transcriptCache[state.current];
+    state.transcript = Array.isArray(cached) ? cached.slice() : [];
+    updateConvLabel(true);
+  }
   const shown = [trimmed, attachments.length ? attachments.map((file) => file.name).join(", ") : ""].filter(Boolean).join("\n");
   const prior = chatHistory();
   const savedMessage = text;

@@ -806,6 +806,28 @@ button.turn-meta-download {
 }
 .clip svg { width: 18px; height: 18px; }
 .clip:hover { background: #2a2a2a; color: #fff; }
+.conv-bar { display: flex; gap: 10px; align-items: center; padding: 6px 16px 0; min-width: 0; }
+.conv-bar button, .conv-filter {
+  border: 1px solid #2c2c2c; background: #161616; color: #d4d4d4;
+  border-radius: 999px; padding: 4px 10px; font-size: 12px; line-height: 1.3;
+}
+.conv-bar button:hover, .conv-filter:hover, .conv-filter.is-active { background: #222; color: #f4f4f4; border-color: #3a3a3a; }
+.conv-label { margin: 0; color: #8a8a8a; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conv-panel { margin: 6px 16px 0; border: 1px solid #2a2a2a; border-radius: 14px; background: #101010; max-height: 220px; display: flex; flex-direction: column; min-height: 0; }
+.conv-filters { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px; }
+#conv-list { list-style: none; margin: 0; padding: 0 6px 8px; overflow: auto; }
+.conv-row { width: 100%; display: flex; gap: 8px; align-items: center; text-align: left; border: 0; background: transparent; color: inherit; border-radius: 10px; padding: 6px 8px; }
+.conv-row.is-active, .conv-row:hover { background: #1c1c1c; }
+.conv-badge { flex: 0 0 auto; font-size: 10px; letter-spacing: 0.02em; color: #d7eef0; background: #1a3336; border-radius: 999px; padding: 2px 6px; }
+.conv-copy { min-width: 0; display: grid; }
+.conv-copy strong, .conv-copy span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conv-copy strong { font-size: 13px; font-weight: 600; }
+.conv-copy span, .conv-empty { color: #8a8a8a; font-size: 12px; }
+#composer .mic.is-recording { color: #ff6b6b; border-color: #e84545; background: #2a1414; }
+:root[data-theme="light"] .conv-bar button, :root[data-theme="light"] .conv-filter { background: #fff; border-color: #d5dce3; color: #243038; }
+:root[data-theme="light"] .conv-panel { background: #f7f9fb; border-color: #d5dce3; }
+:root[data-theme="light"] .conv-row.is-active, :root[data-theme="light"] .conv-row:hover { background: #e7eef3; }
+:root[data-theme="light"] .conv-badge { background: #d7eef0; color: #1a3336; }
 #composer .composer-circle-btn {
   width: 36px;
   height: 36px;
