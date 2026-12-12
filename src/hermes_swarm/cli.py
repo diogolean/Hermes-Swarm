@@ -132,6 +132,27 @@ def main(argv: list[str] | None = None) -> int:
         help="deepseek-flash, deepseek-v4-pro, or gemini-4-hydrogen",
     )
 
+    ask = sub.add_parser("ask", help="ask one agent on the canonical HERDZ thread and record the turn")
+    ask.add_argument("--profile", required=True, help="agent id, for example research or general")
+    ask.add_argument("--model", default="")
+    ask.add_argument("--home", default=os.environ.get("HERMES_SWARM_HOME", "/srv/hermes"))
+    ask.add_argument("--message", default="")
+    ask.add_argument("--stdin", action="store_true", help="read the message from stdin")
+    ask.add_argument("--idempotency-key", default="")
+    ask.add_argument("--no-record", action="store_true")
+    ask.add_argument("--no-history", action="store_true")
+    ask.add_argument("--peer-chars", type=int, default=8000)
+    ask.add_argument("--url", default="", help="POST /api/ask on this panel origin instead of opening state.db")
+    ask.add_argument("--json", action="store_true", dest="as_json")
+
+    history = sub.add_parser("history", help="list conversations or import CLI/API turns")
+    history_sub = history.add_subparsers(dest="history_command", required=True)
+    history_list = history_sub.add_parser("list", help="print conversation ids, badges, and counts")
+    history_list.add_argument("--home", default=os.environ.get("HERMES_SWARM_HOME", "/srv/hermes"))
+    history_list.add_argument("--profile", default="")
+    history_import = history_sub.add_parser("import", help="copy CLI/API turns into canonical threads (idempotent)")
+    history_import.add_argument("--home", default=os.environ.get("HERMES_SWARM_HOME", "/srv/hermes"))
+
     args = parser.parse_args(argv)
     try:
         if args.command == "doctor":
@@ -168,11 +189,141 @@ def main(argv: list[str] | None = None) -> int:
             return _skills(args)
         if args.command == "ui-reverse":
             return _ui_reverse(args)
+        if args.command == "ask":
+            return _ask(args)
+        if args.command == "history":
+            return _history(args)
     except (ConfigError, ProfileError, ProfileProviderError, ProviderCatalogError, PlanError, SecretError, SkillsError, InferenceError, SessionError, UiReverseError, OSError, json.JSONDecodeError) as exc:
         print("error: " + redact(str(exc), extra=configured_secret_values()), file=sys.stderr)
         return 2
     print(f"error: unknown command {args.command}", file=sys.stderr)
     return 2
+
+
+def _ask(args: argparse.Namespace) -> int:
+    message = args.message
+    if args.stdin or not str(message).strip():
+        message = sys.stdin.read()
+    message = str(message or "").strip()
+    if not message:
+        print("error: message is required", file=sys.stderr)
+        return 2
+    if args.profile == "captain-first-mate":
+        print("error: agent is not available", file=sys.stderr)
+        return 2
+    try:
+        if args.url:
+            result = _ask_http(args, message)
+        else:
+            result = _ask_local(args, message)
+    except Exception as exc:
+        print("error: " + redact(str(exc), extra=configured_secret_values()), file=sys.stderr)
+        return 2
+    if args.as_json:
+        print(json.dumps(result))
+    else:
+        print(result.get("reply") or "")
+    return 0
+
+
+def _ask_http(args: argparse.Namespace, message: str) -> dict:
+    import urllib.error
+    import urllib.request
+
+    token = _file_secret("HERDZ_ASK_TOKEN")
+    if len(token) < 16:
+        raise OSError("HERDZ_ASK_TOKEN is not set")
+    payload = {
+        "agent": args.profile,
+        "message": message,
+        "model": args.model,
+        "idempotency_key": args.idempotency_key,
+        "record": not args.no_record,
+        "history": not args.no_history,
+        "peer_chars": args.peer_chars,
+    }
+    request = urllib.request.Request(
+        args.url.rstrip("/") + "/api/ask",
+        data=json.dumps(payload).encode(),
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=180) as response:
+            body = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise OSError(f"ask failed ({exc.code})") from None
+    if not isinstance(body, dict):
+        raise OSError("ask failed")
+    return body
+
+
+def _ask_local(args: argparse.Namespace, message: str) -> dict:
+    import urllib.request
+
+    from hermes_swarm.ask import perform_ask
+    from hermes_swarm.bot_ui import AgentDirectory
+    from hermes_swarm.profile_provider import resolve_gateway_api_key
+
+    home = Path(args.home)
+    directory = AgentDirectory(
+        home / "swarm-bot" / "agents.json",
+        home / "swarm-bot" / "session-models.json",
+        hermes_home=home,
+    )
+    directory.refresh()
+    agent_id = "general" if args.profile in {"", "default", "general"} else args.profile
+    agent = directory.agents.get(agent_id)
+    if agent is None:
+        raise OSError("unknown agent")
+    key_file = Path(os.environ.get("HERMES_SWARM_API_KEY_FILE", str(home / "secrets" / "api-server-key")))
+    return perform_ask(
+        directory,
+        home,
+        agent,
+        message,
+        api_base=os.environ.get("HERMES_SWARM_API_BASE", "http://127.0.0.1:8642"),
+        api_key=resolve_gateway_api_key(home, key_file),
+        opener=urllib.request.urlopen,
+        model=args.model,
+        idempotency_key=args.idempotency_key,
+        record=not args.no_record,
+        include_history=not args.no_history,
+        peer_chars=args.peer_chars,
+    )
+
+
+def _history(args: argparse.Namespace) -> int:
+    from hermes_swarm.bot_ui import AgentDirectory
+    from hermes_swarm.hermes_transcript import import_external_turns, list_sessions
+
+    home = Path(args.home)
+    directory = AgentDirectory(
+        home / "swarm-bot" / "agents.json",
+        home / "swarm-bot" / "session-models.json",
+        hermes_home=home,
+    )
+    directory.refresh()
+    agents = list(directory.agents.values())
+    if args.history_command == "import":
+        print(json.dumps(import_external_turns(home, agents)))
+        return 0
+    profile = "" if args.profile in {"", "all", "*"} else args.profile
+    rows = list_sessions(home, agent_id=profile or None, agents=agents)
+    public = [
+        {
+            "id": row.get("id"),
+            "agent": row.get("agent"),
+            "badge": row.get("badge"),
+            "message_count": row.get("message_count"),
+            "last_activity": row.get("last_activity"),
+            "canonical": row.get("canonical"),
+            "preview": row.get("preview"),
+        }
+        for row in rows
+    ]
+    print(json.dumps(public))
+    return 0
 
 
 def _file_secret(name: str) -> str:

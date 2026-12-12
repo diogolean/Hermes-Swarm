@@ -111,6 +111,21 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M13 4v16" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
         </button>
       </header>
+      <div id="conv-bar" class="conv-bar">
+        <button id="conv-toggle" type="button" aria-expanded="false" aria-controls="conv-panel">Conversas</button>
+        <p id="conv-label" class="conv-label">Conversa principal</p>
+      </div>
+      <div id="conv-panel" class="conv-panel" hidden>
+        <div class="conv-filters" role="tablist">
+          <button type="button" class="conv-filter is-active" data-conv-source="">Esta</button>
+          <button type="button" class="conv-filter" data-conv-source="all">Todas</button>
+          <button type="button" class="conv-filter" data-conv-source="telegram">Telegram</button>
+          <button type="button" class="conv-filter" data-conv-source="panel">Painel</button>
+          <button type="button" class="conv-filter" data-conv-source="cli">CLI</button>
+          <button type="button" class="conv-filter" data-conv-source="api">API</button>
+        </div>
+        <ul id="conv-list"></ul>
+      </div>
       <p id="model-line" class="model-line" hidden>Active model: deepseek-flash</p>
       <div class="chat-body">
         <div id="transcript" class="transcript"></div>
@@ -150,6 +165,9 @@
                     <p id="qa-menu-error" class="qa-menu-error" hidden></p>
                   </div>
                 </div>
+                <button id="mic" class="mic composer-circle-btn" type="button" aria-label="Gravar áudio" aria-pressed="false" title="Gravar áudio">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M6 11a6 6 0 0 0 12 0M12 17v3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+                </button>
                 <button id="chat-stop" class="chat-stop composer-circle-btn" type="button" aria-label="Stop run" title="Stop the current run">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><rect class="stop-icon-fill" x="6.5" y="6.5" width="11" height="11" rx="0.6"/></svg>
                 </button>
