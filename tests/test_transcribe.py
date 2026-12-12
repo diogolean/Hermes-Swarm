@@ -34,12 +34,17 @@ def test_transcribe_audio_sends_no_language_and_returns_text():
     def opener(request, timeout=0):
         del timeout
         seen["auth"] = request.get_header("Authorization")
+        seen["user_agent"] = request.get_header("User-agent")
+        seen["accept"] = request.get_header("Accept")
         seen["body"] = request.data
         return _Response(b'{"text":"ola mundo"}')
 
     text = transcribe_audio(b"RIFFfake", "speech.webm", api_key="groq-test", opener=opener)
     assert text == "ola mundo"
     assert seen["auth"] == "Bearer groq-test"
+    assert seen["user_agent"] == "hermes-swarm-bot/1.0 (+https://herdz.diogolean.com)"
+    assert "Python-urllib" not in seen["user_agent"]
+    assert seen["accept"] == "application/json"
     assert b'name="language"' not in seen["body"]
     assert b"whisper-large-v3-turbo" in seen["body"]
     assert b"RIFFfake" in seen["body"]

@@ -108,6 +108,8 @@ def transcribe_audio(
         headers={
             "Authorization": f"Bearer {key}",
             "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "User-Agent": "hermes-swarm-bot/1.0 (+https://herdz.diogolean.com)",
+            "Accept": "application/json",
         },
         method="POST",
     )
