@@ -177,7 +177,7 @@ def test_direct_chat_uses_gemini_and_fal_is_not_chat():
     try:
         complete_direct("fal", "fal-ai/flux/dev", [{"role": "user", "content": "oi"}], "fal-test-key", opener=opener)
     except CatalogError as exc:
-        assert "imagem" in str(exc)
+        assert "image, video, and audio" in str(exc)
     else:
         raise AssertionError("fal should not chat")
 

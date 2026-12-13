@@ -95,7 +95,7 @@ def test_google_callback_stores_tokens_and_hides_them(tmp_path: Path):
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/oauth/google/callback?code={code}&state=state-1") as response:
             page = response.read().decode()
-        assert "Google ligado" in page
+        assert "Google connected" in page
         assert code not in page
         assert client_secret not in page
         assert refresh not in page
@@ -201,7 +201,7 @@ def test_panel_setup_stores_google_and_telegram_without_echoing_them(tmp_path: P
         )
         with urllib.request.urlopen(save) as response:
             body = response.read().decode()
-        assert body == '{"ok": true, "status": "cliente configurado"}'
+        assert body == '{"ok": true, "status": "client configured"}'
         assert google_value not in body
         assert client_id not in body
         stored = home / "secrets" / "google-client.json"
@@ -258,7 +258,7 @@ def test_panel_setup_stores_google_and_telegram_without_echoing_them(tmp_path: P
         listing = urllib.request.Request(f"http://127.0.0.1:{port}/api/connections", headers={"Cookie": cookie})
         with urllib.request.urlopen(listing) as response:
             catalog_body = response.read().decode()
-        assert "cliente configurado" in catalog_body
+        assert "client configured" in catalog_body
         assert '"telegram_secrets": "configured"' in catalog_body
         for hidden in (google_value, client_id, telegram_value, phone_value):
             assert hidden not in catalog_body

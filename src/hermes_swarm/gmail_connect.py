@@ -61,6 +61,15 @@ def account_record(store: TokenStore) -> dict:
     return record if isinstance(record, dict) else {}
 
 
+def consume_grant(store: TokenStore) -> tuple[str, bool]:
+    """Return and clear a one-shot agent grant saved by the OAuth callback."""
+    raw = store.get("gmail:grant") or {}
+    store.delete("gmail:grant")
+    if not isinstance(raw, dict):
+        return "", False
+    return str(raw.get("agent") or "").strip(), bool(raw.get("only"))
+
+
 def account_is_connected(path: Path) -> bool:
     """True when a refresh token is stored and Google has not revoked it."""
     file_path = Path(path)
@@ -73,7 +82,15 @@ def account_is_connected(path: Path) -> bool:
     return bool(record.get("refresh_token")) and not record.get("needs_reconnect")
 
 
-def begin_gmail(store: TokenStore, client_id: str, client_secret: str, redirect_uri: str) -> str:
+def begin_gmail(
+    store: TokenStore,
+    client_id: str,
+    client_secret: str,
+    redirect_uri: str,
+    *,
+    grant_agent: str = "",
+    grant_only: bool = False,
+) -> str:
     """Store PKCE state and return the Google consent URL. The secret stays out of the URL."""
     client_id = (client_id or "").strip()
     client_secret = (client_secret or "").strip()
@@ -97,6 +114,8 @@ def begin_gmail(store: TokenStore, client_id: str, client_secret: str, redirect_
             "redirect_uri": redirect_uri,
             "created_at": int(time.time()),
             "connection": "gmail",
+            "grant_agent": (grant_agent or "").strip(),
+            "grant_only": bool(grant_only and grant_agent),
         },
     )
     return url
@@ -154,6 +173,11 @@ def finish_gmail(
         raise ConnectionError("Gmail connect failed")
     now = int(time.time())
     store.put(ACCOUNT_KEY, _record(access, refresh, payload, email, now))
+    grant = str(pending.get("grant_agent") or "").strip()
+    if grant:
+        store.put("gmail:grant", {"agent": grant, "only": bool(pending.get("grant_only"))})
+    else:
+        store.delete("gmail:grant")
     if home is not None:
         remove_plaintext_google_token(home)
     return email

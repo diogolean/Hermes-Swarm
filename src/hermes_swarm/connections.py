@@ -518,10 +518,14 @@ class Catalog:
         return conn
 
     def set_agents(self, ident: str, agents: list[str]) -> Connection:
+        from hermes_swarm.hermes_skills import is_captain
+
         conn = self._get(ident)
         cleaned = []
         for agent in agents:
             name = str(agent).strip()
+            if is_captain(name):
+                raise ConnectionError("captain profiles do not receive connections")
             if not _SLUG.match(name):
                 raise ConnectionError("agent id is invalid")
             if name not in cleaned:

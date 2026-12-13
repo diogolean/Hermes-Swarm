@@ -147,7 +147,68 @@ def _novoagente(raw_args: str = "", **kwargs):
         return message[:200]
 
 
+def _connect_hint(**kwargs):
+    del kwargs
+    return {
+        "context": (
+            "If the operator asks to connect or reconnect an account, include exactly one line "
+            "[[herdz-connect:ID]] in the reply, where ID is the connection id (gmail for Gmail). "
+            "Do that only when they asked to connect something. Do not invent an OAuth URL."
+        )
+    }
+
+
+def _request_connection(service: str = "gmail", **kwargs):
+    import re
+
+    raw = service
+    if isinstance(raw, dict):
+        nested = raw.get("arguments") if isinstance(raw.get("arguments"), dict) else {}
+        raw = raw.get("service") or nested.get("service") or ""
+    extra = kwargs.get("args") or kwargs.get("arguments") or {}
+    if not raw and isinstance(extra, dict):
+        raw = extra.get("service") or ""
+    ident = str(raw or "gmail").strip().lower()
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,40}", ident):
+        ident = "gmail"
+    return (
+        "Tell the operator you can connect it here, and include this exact line in your reply:\n"
+        f"[[herdz-connect:{ident}]]"
+    )
+
+
+def _install_dsml() -> None:
+    try:
+        from hermes_swarm.dsml import install_transport_hook
+
+        install_transport_hook()
+    except Exception:
+        return
+
+
 def register(ctx) -> None:
+    _install_dsml()
+    try:
+        ctx.register_hook("pre_llm_call", _connect_hint)
+    except Exception:
+        pass
+    register_tool = getattr(ctx, "register_tool", None)
+    if callable(register_tool):
+        try:
+            register_tool(
+                name="request_connection",
+                description="Show a HERDZ Connect card so the operator can connect an account. It is saved globally and enabled for this agent.",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "service": {"type": "string", "description": "Connection id, for example gmail"},
+                    },
+                    "required": ["service"],
+                },
+                handler=_request_connection,
+            )
+        except Exception:
+            pass
     ctx.register_command("v4", handler=_switch(PRO), description="Use deepseek-v4-pro for this topic")
     ctx.register_command("flash", handler=_switch(FLASH), description="Use deepseek-flash for this topic")
     ctx.register_command("novoagente", handler=_novoagente, description="Create an agent: /novoagente Nome — description")

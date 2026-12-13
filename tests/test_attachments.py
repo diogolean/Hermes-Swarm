@@ -143,8 +143,8 @@ def test_a_failed_gemini_read_is_not_described_as_success():
         raise AttachmentError("Gemini HTTP 404 model missing")
 
     text, images, vision = prepare_context("", [("tela.png", b"\x89PNG")], sees=False, describe=describe)
-    assert "A visão Gemini falhou" in text
-    assert "não foi lido" in text
+    assert "Gemini vision failed" in text
+    assert "was not read" in text
     assert "Gemini HTTP 404" in text
     assert vision["read"] == 0
     assert vision["seal"] == ""

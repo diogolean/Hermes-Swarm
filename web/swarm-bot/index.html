@@ -57,7 +57,7 @@
         <button id="open-connections" class="foot-btn" type="button" aria-label="Connections">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12h8M10 8H7a4 4 0 0 0 0 8h3M14 8h3a4 4 0 0 1 0 8h-3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
         </button>
-        <button id="theme-toggle" class="foot-btn" type="button" title="Modo claro" aria-label="Ativar modo claro">
+        <button id="theme-toggle" class="foot-btn" type="button" title="Light mode" aria-label="Switch to light mode">
           <svg class="icon-to-light" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 2.5v2.2M12 19.3v2.2M4.2 12H2M22 12h-2.2M5.8 5.8 4.3 4.3M19.7 19.7l-1.5-1.5M18.2 5.8l1.5-1.5M5.8 18.2l-1.5 1.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
           <svg class="icon-to-dark" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 14.5A8.5 8.5 0 0 1 9.5 3 7 7 0 1 0 21 14.5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
         </button>
@@ -120,15 +120,15 @@
         </button>
       </header>
       <div id="conv-bar" class="conv-bar">
-        <button id="conv-toggle" type="button" aria-expanded="false" aria-controls="conv-panel">Conversas</button>
-        <p id="conv-label" class="conv-label">Conversa principal</p>
+        <button id="conv-toggle" type="button" aria-expanded="false" aria-controls="conv-panel">Conversations</button>
+        <p id="conv-label" class="conv-label">Main conversation</p>
       </div>
       <div id="conv-panel" class="conv-panel" hidden>
         <div class="conv-filters" role="tablist">
-          <button type="button" class="conv-filter is-active" data-conv-source="">Esta</button>
-          <button type="button" class="conv-filter" data-conv-source="all">Todas</button>
+          <button type="button" class="conv-filter is-active" data-conv-source="">This</button>
+          <button type="button" class="conv-filter" data-conv-source="all">All</button>
           <button type="button" class="conv-filter" data-conv-source="telegram">Telegram</button>
-          <button type="button" class="conv-filter" data-conv-source="panel">Painel</button>
+          <button type="button" class="conv-filter" data-conv-source="panel">Panel</button>
           <button type="button" class="conv-filter" data-conv-source="cli">CLI</button>
           <button type="button" class="conv-filter" data-conv-source="api">API</button>
         </div>
@@ -173,7 +173,7 @@
                     <p id="qa-menu-error" class="qa-menu-error" hidden></p>
                   </div>
                 </div>
-                <button id="mic" class="mic composer-circle-btn" type="button" aria-label="Gravar áudio" aria-pressed="false" title="Gravar áudio">
+                <button id="mic" class="mic composer-circle-btn" type="button" aria-label="Record audio" aria-pressed="false" title="Record audio">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M6 11a6 6 0 0 0 12 0M12 17v3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
                 </button>
                 <button id="chat-stop" class="chat-stop composer-circle-btn" type="button" aria-label="Stop run" title="Stop the current run">
@@ -189,8 +189,12 @@
           </form>
         </div>
       </div>
+      <div id="chat-switch" class="chat-switch" hidden>
+        <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="sr-only">Loading conversation</span>
+      </div>
       <section id="connections" class="connections" hidden>
-        <h2 class="gold">Connections</h2>
+        <p id="restart-needed" class="hint restart-needed" hidden>Restart needed. Profile tools changed. Restart the Hermes gateway before agents can use them. This panel does not restart it. <button type="button" id="restart-ack">I restarted the gateway</button></p>
         <form id="google-client" class="connection-form">
           <label>Google OAuth client (Desktop app)
             <input id="google-client-file" type="file" accept="application/json,.json" required>
@@ -370,6 +374,15 @@
         <span id="avatar-status" role="status"></span>
       </div>
       <h2 id="info-name" spellcheck="false" title="Click to edit display name"></h2>
+      <section id="info-connections" class="info-connections">
+        <div class="info-connections-head">
+          <h3>Connections</h3>
+          <button id="info-connect-new" type="button">Connect new</button>
+        </div>
+        <div id="info-connect-menu" class="info-connect-menu" hidden></div>
+        <div id="info-connection-list"></div>
+        <p id="info-restart" class="hint restart-needed" hidden>Restart needed. Profile tools changed. Restart the Hermes gateway before this agent can use them. This panel does not restart it. <button type="button" id="info-restart-ack">I restarted the gateway</button></p>
+      </section>
       <div id="info-tabs" class="info-tabs" role="tablist">
         <button type="button" data-info="dash">Dash</button>
         <button type="button" data-info="session">Context</button>

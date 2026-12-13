@@ -61,7 +61,7 @@ def slugify(name: str) -> str:
 
 def builtin_agents() -> list[Agent]:
     seeds = {
-        "general": "Orquestrador. Coordena os outros agentes e sugere quem faz cada trabalho.",
+        "general": "Orchestrator. Coordinates the other agents and suggests who should do each job.",
         "developer": "Software changes, debugging, and review.",
         "research": "Sourced research with citations.",
         "automation": "Scheduled jobs and webhooks.",
@@ -73,7 +73,7 @@ def builtin_agents() -> list[Agent]:
             name="🧠⚡HERDZ" if name == "general" else name.title(),
             description=blurb,
             instructions=(
-                "Você é o HERDZ, da HERDZ, o orquestrador. Coordena os outros agentes e pode sugerir qual deles faz o trabalho. Ainda não delega sozinho. " + blurb
+                "You are HERDZ, the orchestrator. You coordinate the other agents and can suggest which one should do the work. You do not delegate on your own yet. " + blurb
                 if name == "general"
                 else f"You are the Hermes Swarm {name} agent. {blurb}"
             ),
@@ -343,9 +343,9 @@ def model_reply(model: str) -> str:
     if not valid_model_id(model):
         raise AgentError("unknown model")
     return (
-        f"Modelo deste tópico: {label_for(model)} ({model}). "
-        f"O padrão gravado continua {label_for(FLASH_MODEL)}. "
-        "/flash é DeepSeek V4 Flash, /v4 é DeepSeek V4 Pro e /hydrogen é Gemini 4 Hydrogen."
+        f"Model for this topic: {label_for(model)} ({model}). "
+        f"The saved default stays {label_for(FLASH_MODEL)}. "
+        "/flash is DeepSeek V4 Flash, /v4 is DeepSeek V4 Pro, and /hydrogen is Gemini 4 Hydrogen."
     )
 
 
@@ -397,13 +397,13 @@ def orchestrator_roster(agents: Mapping[str, Agent]) -> str:
     current = agents.get("general")
     title = current.name if current is not None and current.name.strip() else "🧠⚡HERDZ"
     lines = [
-        f"Você é {title}, orquestrador da HERDZ. Agentes deste host, lidos agora da lista única. "
-        "Pode sugerir qual deles faz o trabalho. Ainda não delega sozinho. Não invente agentes."
+        f"You are {title}, the HERDZ orchestrator. Agents on this host, read now from the single list. "
+        "You can suggest which one should do the work. You do not delegate on your own yet. Do not invent agents."
     ]
     for agent in agents.values():
         if agent.archived or agent.id == "general":
             continue
-        lines.append(f"- {agent.name}: {agent.description or 'sem descrição'}")
+        lines.append(f"- {agent.name}: {agent.description or 'no description'}")
     return "\n".join(lines)
 
 

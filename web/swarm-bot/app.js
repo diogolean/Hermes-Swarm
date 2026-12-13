@@ -42,8 +42,8 @@ function applyTheme(mode) {
   const toggle = $("theme-toggle");
   if (toggle) {
     const light = theme === "light";
-    toggle.title = light ? "Modo escuro" : "Modo claro";
-    toggle.setAttribute("aria-label", light ? "Ativar modo escuro" : "Ativar modo claro");
+    toggle.title = light ? "Dark mode" : "Light mode";
+    toggle.setAttribute("aria-label", light ? "Switch to dark mode" : "Switch to light mode");
   }
 }
 
@@ -90,7 +90,7 @@ $("conv-toggle")?.addEventListener("click", async () => {
     try {
       await loadConversations();
     } catch (error) {
-      setStatus(error.message || "Não foi possível listar conversas.", true);
+      setStatus(error.message || "Could not list conversations.", true);
     }
   }
 });
@@ -101,7 +101,7 @@ document.querySelectorAll(".conv-filter").forEach((button) => {
     try {
       await loadConversations();
     } catch (error) {
-      setStatus(error.message || "Não foi possível listar conversas.", true);
+      setStatus(error.message || "Could not list conversations.", true);
     }
   });
 });
@@ -136,17 +136,17 @@ function micError(text) {
 async function uploadMic(blob) {
   resetMic();
   if (!blob || !blob.size) {
-    setStatus("A gravação ficou vazia.", true);
+    setStatus("The recording was empty.", true);
     return;
   }
   if (blob.size > 24 * 1024 * 1024) {
-    setStatus("Áudio demasiado grande.", true);
+    setStatus("Audio is too large.", true);
     return;
   }
   const body = new FormData();
   const ext = (blob.type || "").includes("mp4") ? "m4a" : "webm";
   body.append("audio", blob, `speech.${ext}`);
-  setStatus("A transcrever…");
+  setStatus("Transcribing…");
   try {
     const response = await fetch("/api/transcribe", { method: "POST", credentials: "same-origin", body });
     const raw = await response.text();
@@ -156,9 +156,9 @@ async function uploadMic(blob) {
     } catch (error) {
       data = {};
     }
-    if (!response.ok) throw new Error((data && data.error) || "A transcrição falhou.");
+    if (!response.ok) throw new Error((data && data.error) || "Transcription failed.");
     const text = String(data.text || "").trim();
-    if (!text) throw new Error("Não foi possível transcrever o áudio.");
+    if (!text) throw new Error("Could not transcribe the audio.");
     const box = $("message");
     const current = box.value.trim();
     box.value = current ? `${box.value.replace(/\s*$/, "")}\n${text}` : text;
@@ -166,7 +166,7 @@ async function uploadMic(blob) {
     box.focus();
     setStatus("");
   } catch (error) {
-    setStatus(error.message || "A transcrição falhou.", true);
+    setStatus(error.message || "Transcription failed.", true);
   }
 }
 
@@ -183,13 +183,13 @@ $("mic")?.addEventListener("click", async () => {
     return;
   }
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-    setStatus("Este browser não grava áudio aqui.", true);
+    setStatus("This browser cannot record audio here.", true);
     return;
   }
   try {
     micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch (error) {
-    micError("Não foi possível usar o microfone.");
+    micError("Could not use the microphone.");
     return;
   }
   const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
@@ -200,7 +200,7 @@ $("mic")?.addEventListener("click", async () => {
   try {
     micRecorder = mime ? new MediaRecorder(micStream, { mimeType: mime }) : new MediaRecorder(micStream);
   } catch (error) {
-    micError("Este browser não grava áudio aqui.");
+    micError("This browser cannot record audio here.");
     return;
   }
   micChunks = [];
@@ -655,8 +655,8 @@ function updateConvLabel(canonical = !state.conversation) {
   const label = $("conv-label");
   if (!label) return;
   label.textContent = canonical || !state.conversation
-    ? "Conversa principal"
-    : "Histórico — uma mensagem nova vai para a conversa principal";
+    ? "Main conversation"
+    : "History — a new message goes to the main conversation";
 }
 
 async function loadTranscript({ preserveLocal } = {}) {
@@ -758,19 +758,54 @@ function bumpAgent(id) {
   drawAgents(moved ? id : "");
 }
 
-function drawAgents(liftId) {
+function openedMap() {
+  return readBox("cadu-opened");
+}
+
+function markOpened(id) {
+  if (!id) return;
+  const map = openedMap();
+  map[id] = new Date().toISOString();
+  localStorage.setItem("cadu-opened", JSON.stringify(map));
+}
+
+function laterThan(left, right) {
+  const a = Date.parse(left || "");
+  const b = Date.parse(right || "");
+  return Number.isFinite(a) && (!Number.isFinite(b) || a > b);
+}
+
+function agentDot(agent) {
+  const live = (state.agentLive || {})[agent.id] || {};
+  if (live.approval || live.error) return "red";
   const seen = seenMap();
+  const preview = agent.preview || "";
+  const unread = agent.id !== state.current && Object.prototype.hasOwnProperty.call(seen, agent.id) && seen[agent.id] !== preview;
+  if (unread) return "yellow";
+  if (agent.id !== state.current && laterThan(live.completed_at, (openedMap()[agent.id] || ""))) return "green";
+  return "";
+}
+
+function agentRunning(agent) {
+  const live = (state.agentLive || {})[agent.id] || {};
+  return Boolean(live.running || (activeChat && activeChat.agent === agent.id));
+}
+
+function drawAgents(liftId) {
   $("agents").innerHTML = orderedAgents().map((agent) => {
     const preview = agent.preview || "";
-    const unread = agent.id !== state.current && Object.prototype.hasOwnProperty.call(seen, agent.id) && seen[agent.id] !== preview;
+    const dot = agentDot(agent);
+    const dotLabel = dot === "red" ? "Needs attention" : dot === "yellow" ? "New reply" : dot === "green" ? "Completed" : "";
+    const bars = agentRunning(agent)
+      ? '<span class="think-bars" aria-label="Running"><i></i><i></i><i></i></span>'
+      : "";
     return `
     <li class="agent-row${agent.id === liftId ? " is-lift" : ""}" data-id="${agent.id}">
       <button class="agent agent-card ${agent.id === state.current ? "is-active" : ""} ${agent.archived ? "is-archived" : ""}" data-id="${agent.id}" type="button">
-        <span class="avatar">${agent.avatar}</span>
-        <span class="agent-copy"><strong>${escapeHtml(agent.name)}</strong>${preview ? `<span class="preview">${escapeHtml(preview)}</span>` : ""}</span>
-        ${unread ? '<span class="unread-dot" aria-label="Unread"></span>' : ""}
+        <span class="avatar">${agent.avatar}${dot ? `<span class="status-dot is-${dot}" aria-label="${dotLabel}"></span>` : ""}</span>
+        <span class="agent-copy"><strong>${escapeHtml(agent.name)}${bars}</strong>${preview ? `<span class="preview">${escapeHtml(preview)}</span>` : ""}</span>
       </button>
-      <button class="agent-more" type="button" aria-label="Painel de ${escapeHtml(agent.name)}">⋯</button>
+      <button class="agent-more" type="button" aria-label="Panel for ${escapeHtml(agent.name)}">⋯</button>
     </li>`;
   }).join("");
   for (const button of document.querySelectorAll(".agent")) {
@@ -980,7 +1015,6 @@ async function deleteTranscriptMessage(messageId, item) {
     }
   }
   drawTranscript();
-  bumpAgent(state.current);
 }
 
 function messageQaJudged(item) {
@@ -1025,6 +1059,43 @@ function userBubbleHtml(item, index) {
   return `${escapeHtml(text.slice(0, USER_PREVIEW_CHARS))}… <button type="button" class="see-more" data-expand-user="${escapeHtml(key)}">See more</button>`;
 }
 
+const DSML_BLOCK = /<\s*(?:｜|\|)\s*(?:｜|\|)?\s*DSML\s*(?:｜|\|)\s*(?:｜|\|)?\s*(?:tool_)?calls\s*>[\s\S]*?<\s*\/\s*(?:｜|\|)\s*(?:｜|\|)?\s*DSML\s*(?:｜|\|)\s*(?:｜|\|)?\s*(?:tool_)?calls\s*>/gi;
+const CONNECT_MARK = /\[\[herdz-connect:([a-z][a-z0-9-]{0,40})\]\]/gi;
+
+function stripDsml(text) {
+  const raw = String(text || "");
+  if (!/DSML/i.test(raw)) return raw;
+  const stripped = raw.replace(DSML_BLOCK, "").replace(/<\s*(?:｜|\|)\s*(?:｜|\|)?\s*DSML[\s\S]*$/i, "").trim();
+  if (stripped) return stripped;
+  return "DeepSeek returned a tool call as text, so it was not executed. Restart the Hermes gateway so tool-call recovery can run the tool, then send the request again.";
+}
+
+function splitConnectMarkers(text) {
+  const ids = [];
+  const body = String(text || "").replace(CONNECT_MARK, (_all, id) => {
+    ids.push(id);
+    return "";
+  });
+  return { body: body.trim(), ids: [...new Set(ids)] };
+}
+
+function connectServiceLabel(id) {
+  const presets = (state.connections && state.connections.presets) || [];
+  const saved = ((state.connections && state.connections.connections) || []).find((item) => item.id === id);
+  const preset = presets.find((item) => item.id === id);
+  return (saved && saved.title) || (preset && preset.title) || (id === "gmail" ? "Gmail" : id);
+}
+
+function connectCardHtml(id) {
+  const title = connectServiceLabel(id);
+  return `<aside class="connect-card" data-connect-card="${escapeHtml(id)}">
+    <header><strong>Connect ${escapeHtml(title)}</strong></header>
+    <p>The account is saved once for HERDZ and turned on for this agent.</p>
+    <button type="button" class="is-primary" data-inline-connect="${escapeHtml(id)}">Connect ${escapeHtml(title)}</button>
+    <p class="hint connect-card-status" role="status"></p>
+  </aside>`;
+}
+
 function bubbleHtml(item, index, userItem = null) {
   const text = item.text || "";
   if (item.role === "error") {
@@ -1041,7 +1112,18 @@ function bubbleHtml(item, index, userItem = null) {
     return `<p class="chat-error">${escapeHtml(text)}</p>${suggest}<div class="chat-error-actions"><button type="button" class="chat-retry" data-retry="1">Retry</button><button type="button" class="chat-fix" data-fix-now="1">Fix Now</button></div>`;
   }
   if (item.role === "assistant") {
-    const split = splitAssistantMessage(text);
+    const cleaned = stripDsml(text);
+    const marked = splitConnectMarkers(cleaned);
+    if (!marked.ids.length && userItem && /\bconnect\b/i.test(userItem.text || "")) {
+      const asked = String(userItem.text || "").toLowerCase();
+      if (/\bgmail\b/.test(asked)) marked.ids.push("gmail");
+      else {
+        const presets = (state.connections && state.connections.presets) || [];
+        const hit = presets.find((item) => asked.includes(String(item.id || "").toLowerCase()) || asked.includes(String(item.title || "").toLowerCase()));
+        if (hit) marked.ids.push(hit.id);
+      }
+    }
+    const split = splitAssistantMessage(marked.body);
     const copyKey = assistantCopyKey(item, index);
     if (item.pending && !split.body.trim()) {
       const hint = item.statusHint ? `<p class="pending-hint">${escapeHtml(item.statusHint)}</p>` : "";
@@ -1049,8 +1131,9 @@ function bubbleHtml(item, index, userItem = null) {
       return `<div class="bubble-body-wrap">${bubbleTopActions(item, index)}${body}</div>` + turnMetaHtml(item, split.meta, userItem, copyKey);
     }
     const rendered = `<div class="bubble-body-wrap">${bubbleTopActions(item, index)}<div class="bubble-body">${renderMarkdown(split.body)}</div></div>`;
+    const cards = marked.ids.map((id) => connectCardHtml(id)).join("");
     const qa = split.qaTail ? `<aside class="qa-card"><strong>Judge</strong><pre>${escapeHtml(split.qaTail)}</pre></aside>` : "";
-    return rendered + qa + turnMetaHtml(item, split.meta, userItem, copyKey);
+    return rendered + cards + qa + turnMetaHtml(item, split.meta, userItem, copyKey);
   }
   if (item.role === "user") {
     const inner = userBubbleHtml(item, index);
@@ -1234,14 +1317,26 @@ function stopCaptains() {
   captainTimer = 0;
 }
 
+function showChatChrome(visible) {
+  const body = chatBody();
+  if (body) body.hidden = !visible;
+  const bar = $("conv-bar");
+  if (bar) bar.hidden = !visible;
+  if (!visible) {
+    const panel = $("conv-panel");
+    if (panel) panel.hidden = true;
+    const toggle = $("conv-toggle");
+    if (toggle) toggle.setAttribute("aria-expanded", "false");
+  }
+}
+
 function showChat() {
   $("connections").hidden = true;
   $("settings").hidden = true;
   $("skills-page").hidden = true;
   $("captains").hidden = true;
   stopCaptains();
-  const body = chatBody();
-  if (body) body.hidden = false;
+  showChatChrome(true);
 }
 
 function agentScopes(saved) {
@@ -1292,9 +1387,143 @@ function gmailCard(preset, saved, data) {
   </article>`;
 }
 
+function paintRestart(data) {
+  const needed = Boolean(data && data.restart_needed);
+  for (const id of ["restart-needed", "info-restart"]) {
+    const node = $(id);
+    if (node) node.hidden = !needed;
+  }
+}
+
+function sidebarConnectionRow(id, title, status, connected, on) {
+  const control = connected
+    ? `<button type="button" class="grant-toggle ${on ? "is-on" : ""}" data-grant="${escapeHtml(id)}" data-on="${on ? "1" : "0"}" aria-pressed="${on ? "true" : "false"}">${on ? "On" : "Off"}</button>`
+    : `<button type="button" class="is-primary" data-sidebar-connect="${escapeHtml(id)}">Connect</button>`;
+  return `<div class="info-connection-row"><span><strong>${escapeHtml(title)}</strong><small>${escapeHtml(status)}</small></span>${control}</div>`;
+}
+
+function renderSidebarConnections() {
+  const host = $("info-connection-list");
+  if (!host) return;
+  const data = state.connections;
+  if (!data) {
+    host.innerHTML = `<p class="hint">Connections load with this agent.</p>`;
+    return;
+  }
+  const agent = state.current;
+  const saved = data.connections || [];
+  const gmail = data.gmail || { state: "disconnected" };
+  const gmailSaved = saved.find((item) => item.id === "gmail");
+  const gmailOn = Boolean(gmailSaved && (gmailSaved.agents || []).includes(agent));
+  const rows = [sidebarConnectionRow("gmail", "Gmail", gmail.state === "connected" ? (gmail.email || "Connected") : "Not connected", gmail.state === "connected", gmailOn)];
+  for (const item of saved) {
+    if (!item || item.id === "gmail" || item.blocked) continue;
+    const on = Boolean(item.enabled && (item.agents || []).includes(agent));
+    rows.push(sidebarConnectionRow(item.id, item.title || item.id, on ? "On for this agent" : item.status || "Off", true, on));
+  }
+  host.innerHTML = rows.join("");
+  paintRestart(data);
+}
+
+async function loadConnectionGrants() {
+  const data = await api("/api/connections");
+  state.connections = data;
+  paintRestart(data);
+  renderSidebarConnections();
+}
+
+async function toggleAgentGrant(id, turnOn) {
+  let saved = ((state.connections && state.connections.connections) || []).find((item) => item.id === id);
+  if (!saved) {
+    await api("/api/connections", { method: "POST", body: JSON.stringify({ preset: id }) });
+    await loadConnectionGrants();
+    saved = ((state.connections && state.connections.connections) || []).find((item) => item.id === id);
+  }
+  const agents = new Set((saved && saved.agents) || []);
+  if (turnOn) agents.add(state.current);
+  else agents.delete(state.current);
+  await api(`/api/connections/${id}/agents`, { method: "POST", body: JSON.stringify({ agents: [...agents] }) });
+  if (turnOn && id !== "gmail") {
+    try {
+      await api(`/api/connections/${id}/enable`, { method: "POST", body: "{}" });
+    } catch (error) {
+      /* The account can be granted before its secret exists. */
+    }
+  }
+  await loadConnectionGrants();
+}
+
+async function startAgentConnect(id) {
+  if (id === "gmail") {
+    const started = await api("/api/connections/gmail/connect", {
+      method: "POST",
+      body: JSON.stringify({ agent: state.current, only: true }),
+    });
+    if (started.authorize_url) {
+      window.location.href = started.authorize_url;
+      return;
+    }
+    throw new Error("Could not connect Gmail.");
+  }
+  const known = ((state.connections && state.connections.connections) || []).some((item) => item.id === id);
+  if (!known) {
+    await api("/api/connections", { method: "POST", body: JSON.stringify({ preset: id }) });
+  }
+  await api(`/api/connections/${id}/agents`, { method: "POST", body: JSON.stringify({ agents: [state.current] }) });
+  try {
+    const data = await api(`/api/connections/${id}/connect`, {
+      method: "POST",
+      body: JSON.stringify({ agent: state.current, only: true }),
+    });
+    if (data.authorize_url || data.connect_url) {
+      window.location.href = data.authorize_url || data.connect_url;
+      return;
+    }
+  } catch (error) {
+    await loadConnectionGrants();
+    throw error;
+  }
+  await loadConnectionGrants();
+}
+
+let statusTimer = 0;
+const seenActivity = {};
+
+function applyAgentStatus(rows) {
+  let bump = "";
+  for (const [id, row] of Object.entries(rows || {})) {
+    const stamp = row.completed_at || (row.error ? row.ended : "");
+    if (stamp && seenActivity[id] && seenActivity[id] !== stamp && id !== state.current) bump = id;
+    if (stamp) seenActivity[id] = stamp;
+  }
+  state.agentLive = rows || {};
+  if (bump) bumpAgent(bump);
+  else drawAgents();
+}
+
+function startAgentStatus() {
+  if (statusTimer) return;
+  const tick = async () => {
+    if (document.hidden) return;
+    try {
+      const data = await api("/api/agents/status");
+      applyAgentStatus(data.agents || {});
+    } catch (error) {
+      /* Keep the last dots if the summary is briefly unavailable. */
+    }
+  };
+  tick();
+  statusTimer = window.setInterval(tick, 12000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) tick();
+  });
+}
+
 async function drawConnections() {
   const data = await api("/api/connections");
   state.connections = data;
+  paintRestart(data);
+  renderSidebarConnections();
   const rows = data.presets.map((preset) => {
     const saved = (data.connections || []).find((item) => item.id === preset.id);
     if (preset.id === "gmail") return gmailCard(preset, saved, data);
@@ -1317,6 +1546,7 @@ async function drawConnections() {
     <article class="connection">
       <header><strong>${escapeHtml(item.title)}</strong><span class="status">${escapeHtml(item.status === "saved" ? "saved, not started" : item.status)}</span></header>
       <p>${escapeHtml(item.target)}</p>
+      ${agentScopes(item) ? `<fieldset><legend>Agents</legend><div class="scopes">${agentScopes(item)}</div></fieldset>` : ""}
     </article>`).join("");
   $("connection-list").innerHTML = rows + custom;
   $("google-client-status").textContent = data.google_client || "";
@@ -1435,7 +1665,7 @@ function labelOf(model) {
 function shortLabelOf(model) {
   const row = catalogRows().find((item) => item.id === model);
   let text = (row && row.label) || KNOWN_MODELS[model] || model;
-  text = text.replace(/\s*·\s*vision$/i, "").replace(/\s*·\s*visão$/i, "");
+  text = text.replace(/\s*·\s*vision$/i, "");
   if (text.length > 42) text = `${text.slice(0, 40)}…`;
   return text;
 }
@@ -1672,33 +1902,69 @@ async function loadCatalog() {
   }
 }
 
+let switchEpoch = 0;
+
+function setSwitching(on) {
+  const veil = $("chat-switch");
+  const chat = document.querySelector(".chat");
+  if (chat) chat.classList.toggle("is-switching", Boolean(on));
+  if (veil) veil.hidden = !on;
+}
+
+function paintSwitchIdentity(agent, id) {
+  const name = agent ? agent.name : id;
+  $("agent-name").textContent = name;
+  $("agent-desc").textContent = agent ? agent.description : "";
+  if ($("info-name") && $("info-name").contentEditable !== "true") $("info-name").textContent = name;
+  if ($("info-avatar-art") && agent) $("info-avatar-art").innerHTML = agent.avatar || "";
+  const form = $("context-form");
+  if (!form || !agent) return;
+  const nameInput = form.querySelector('input[name="name"]');
+  const description = form.querySelector('textarea[name="description"]');
+  const instructions = form.querySelector('textarea[name="instructions"]');
+  if (nameInput) nameInput.value = agent.name || "";
+  if (description) description.value = agent.description || "";
+  if (instructions) instructions.value = agent.instructions || "";
+}
+
 async function selectAgent(id) {
+  const epoch = ++switchEpoch;
   state.current = id;
   state.conversation = "";
   state.creating = false;
   document.body.dataset.agent = id;
   showChat();
   const agent = currentAgent();
-  $("agent-name").textContent = agent ? agent.name : id;
-  $("agent-desc").textContent = agent ? agent.description : "";
+  paintSwitchIdentity(agent, id);
   const seen = seenMap();
   seen[id] = agent ? agent.preview || "" : "";
   localStorage.setItem("cadu-seen", JSON.stringify(seen));
-  bumpAgent(id);
+  markOpened(id);
+  drawAgents();
   fillEditor();
-  showTranscriptLoading();
-  await loadTranscript({ preserveLocal: Boolean(state.transcriptCache?.[id]?.length) });
-  drawTranscript();
+  renderSidebarConnections();
+  const infoPromise = !$("info-panel").hidden ? loadInfo().catch(() => {}) : Promise.resolve();
+  setSwitching(true);
+  try {
+    await loadTranscript({ preserveLocal: Boolean(state.transcriptCache?.[id]?.length) });
+    if (epoch !== switchEpoch) return;
+    drawTranscript();
+  } finally {
+    if (epoch === switchEpoch) setSwitching(false);
+  }
+  if (epoch !== switchEpoch) return;
   const data = await api(`/api/model?session=${encodeURIComponent(sessionKey())}`);
+  if (epoch !== switchEpoch) return;
   showModel(data.model);
   await loadAgentModels();
+  if (epoch !== switchEpoch) return;
+  await infoPromise;
   document.body.dataset.agent = id;
   $("sidebar").classList.remove("is-open");
-  if (!$("info-panel").hidden) await loadInfo();
   loadConversations().catch(() => {});
 }
 
-const CONV_BADGES = { telegram: "Telegram", panel: "Painel", cli: "CLI", api: "API", other: "Outro" };
+const CONV_BADGES = { telegram: "Telegram", panel: "Panel", cli: "CLI", api: "API", other: "Other" };
 
 function convQuery() {
   if (state.convSource === "all") return "/api/conversations";
@@ -1716,7 +1982,7 @@ async function loadConversations() {
   if (!rows.length) {
     const empty = document.createElement("li");
     empty.className = "conv-empty";
-    empty.textContent = "Sem conversas";
+    empty.textContent = "No conversations";
     list.appendChild(empty);
     return;
   }
@@ -1740,23 +2006,33 @@ async function loadConversations() {
 async function openConversation(item) {
   const agentId = item.agent || state.current;
   const canonical = Boolean(item.canonical) && agentId === state.current;
+  const switched = Boolean(agentId && agentId !== state.current);
   state.conversation = canonical ? "" : item.id || "";
-  if (agentId && agentId !== state.current) {
+  if (switched) {
     state.current = agentId;
     state.creating = false;
     document.body.dataset.agent = agentId;
     showChat();
     const agent = currentAgent();
     $("agent-name").textContent = agent ? agent.name : agentId;
-    bumpAgent(agentId);
+    markOpened(agentId);
     drawAgents();
-    const model = await api(`/api/model?session=${encodeURIComponent(sessionKey())}`);
-    showModel(model.model);
-    await loadAgentModels();
+    if ($("info-name") && agent && $("info-name").contentEditable !== "true") $("info-name").textContent = agent.name;
+    setSwitching(true);
+  } else {
+    showTranscriptLoading();
   }
-  showTranscriptLoading();
-  await loadTranscript();
-  drawTranscript();
+  try {
+    await loadTranscript();
+    drawTranscript();
+    if (switched) {
+      const model = await api(`/api/model?session=${encodeURIComponent(sessionKey())}`);
+      showModel(model.model);
+      await loadAgentModels();
+    }
+  } finally {
+    setSwitching(false);
+  }
   scrollTranscriptToEnd();
   await loadConversations();
 }
@@ -1811,6 +2087,9 @@ async function boot({ fromLogin = false } = {}) {
     $("boot-loading").hidden = true;
   }
   flushPendingTranscriptScroll();
+  if (!$("info-panel").hidden) loadInfo().catch(() => {});
+  loadConnectionGrants().catch(() => {});
+  startAgentStatus();
 }
 
 function setLoginBusy(busy) {
@@ -1873,7 +2152,7 @@ async function restoreSession() {
   const epoch = ++sessionEpoch;
   const params = new URLSearchParams(window.location.search);
   const flag = params.get("login");
-  const openConnections = params.get("conexoes");
+  const openConnections = params.get("conexoes") || params.get("connections");
   const gmailFailed = params.get("gmail") === "failed";
   const oauthFailed = params.get("oauth") === "failed";
   if (flag === "ok" || flag === "failed" || flag === "required" || openConnections) {
@@ -1937,7 +2216,7 @@ function drawPending(ratio) {
   $("attach-list").innerHTML = pendingFiles
     .map((file, index) => {
       const bar = pct === null ? "" : `<span class="bar" style="width:${pct}%"></span>`;
-      return `<li>${bar}<span>${escapeHtml(file.name)}</span><span class="meta">${formatSize(file.size)}</span><button type="button" data-remove="${index}" aria-label="Remover ${escapeHtml(file.name)}">×</button></li>`;
+      return `<li>${bar}<span>${escapeHtml(file.name)}</span><span class="meta">${formatSize(file.size)}</span><button type="button" data-remove="${index}" aria-label="Remove ${escapeHtml(file.name)}">×</button></li>`;
     })
     .join("");
 }
@@ -2090,6 +2369,7 @@ async function sendComposerMessage(text, files) {
     },
   };
   syncTranscriptCache();
+  drawAgents();
   infoState.runFocus = progress;
   startRunLogPolling(progress);
   let progressErrors = 0;
@@ -2232,6 +2512,7 @@ async function sendComposerMessage(text, files) {
     stopRunLogPolling();
     await watch;
     activeChat = null;
+    drawAgents();
     setComposerBusy(false);
     $("send").disabled = false;
     const statusBox = $("send-status");
@@ -2440,6 +2721,20 @@ $("transcript").addEventListener("scroll", () => {
 }, { passive: true });
 
 $("transcript").addEventListener("click", async (event) => {
+  const connect = event.target.closest("[data-inline-connect]");
+  if (connect) {
+    const card = connect.closest(".connect-card");
+    const status = card ? card.querySelector(".connect-card-status") : null;
+    connect.disabled = true;
+    try {
+      await startAgentConnect(connect.dataset.inlineConnect || "gmail");
+      if (status) status.textContent = "Saved for this agent. Restart the Hermes gateway if the tool list just changed.";
+    } catch (error) {
+      if (status) status.textContent = error.message;
+      connect.disabled = false;
+    }
+    return;
+  }
   const more = event.target.closest("[data-expand-user]");
   if (more) {
     state.expandedUser.add(more.dataset.expandUser || "");
@@ -2708,8 +3003,7 @@ async function loadUsageTelemetry() {
 
 async function openSettings() {
   document.body.dataset.agent = state.current;
-  const body = chatBody();
-  if (body) body.hidden = true;
+  showChatChrome(false);
   $("connections").hidden = true;
   $("captains").hidden = true;
   $("skills-page").hidden = true;
@@ -2992,8 +3286,7 @@ $("skills-compare").addEventListener("submit", async (event) => {
 
 $("open-captains").addEventListener("click", async () => {
   document.body.dataset.agent = "";
-  const body = chatBody();
-  if (body) body.hidden = true;
+  showChatChrome(false);
   $("settings").hidden = true;
   $("connections").hidden = true;
   $("skills-page").hidden = true;
@@ -3032,8 +3325,7 @@ $("captain-dispatch").addEventListener("submit", async (event) => {
 
 async function showConnections() {
   document.body.dataset.agent = "";
-  const body = chatBody();
-  if (body) body.hidden = true;
+  showChatChrome(false);
   $("settings").hidden = true;
   $("captains").hidden = true;
   $("skills-page").hidden = true;
@@ -3052,6 +3344,47 @@ async function showConnections() {
 
 $("open-connections").addEventListener("click", () => {
   showConnections();
+});
+$("restart-ack")?.addEventListener("click", () => {
+  api("/api/gateway-restart/ack", { method: "POST", body: "{}" }).then(() => loadConnectionGrants()).catch((error) => {
+    $("connection-error").textContent = error.message;
+  });
+});
+$("info-restart-ack")?.addEventListener("click", () => {
+  api("/api/gateway-restart/ack", { method: "POST", body: "{}" }).then(() => loadConnectionGrants()).catch((error) => {
+    $("info-error").textContent = error.message;
+  });
+});
+$("info-connect-new")?.addEventListener("click", () => {
+  const menu = $("info-connect-menu");
+  if (!menu) return;
+  if (!menu.hidden) {
+    menu.hidden = true;
+    return;
+  }
+  const presets = ((state.connections && state.connections.presets) || []).filter((item) => !item.blocked);
+  menu.innerHTML = presets.map((item) => `<button type="button" data-sidebar-connect="${escapeHtml(item.id)}">${escapeHtml(item.title)}</button>`).join("") || `<p class="hint">No services to add.</p>`;
+  menu.hidden = false;
+});
+$("info-panel")?.addEventListener("click", async (event) => {
+  const connect = event.target.closest("[data-sidebar-connect]");
+  if (connect) {
+    try {
+      $("info-error").textContent = "";
+      await startAgentConnect(connect.dataset.sidebarConnect || "");
+    } catch (error) {
+      $("info-error").textContent = error.message;
+    }
+    return;
+  }
+  const grant = event.target.closest("[data-grant]");
+  if (!grant) return;
+  try {
+    $("info-error").textContent = "";
+    await toggleAgentGrant(grant.dataset.grant, grant.dataset.on !== "1");
+  } catch (error) {
+    $("info-error").textContent = error.message;
+  }
 });
 $("google-client").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -3334,7 +3667,8 @@ function normalizeInfoTab(tab) {
 
 function saveInfo() {
   const saved = readBox(infoKey);
-  saved.open = !$("info-panel").hidden;
+  saved.collapsed = $("info-panel").hidden;
+  delete saved.open;
   saved.tab = infoState.tab;
   saved.width = Number(String(getComputedStyle(document.documentElement).getPropertyValue("--info-width")).replace("px", "")) || saved.width || 340;
   localStorage.setItem(infoKey, JSON.stringify(saved));
@@ -3346,7 +3680,7 @@ function applyInfo() {
   document.documentElement.style.setProperty("--info-width", `${width}px`);
   const storedTab = normalizeInfoTab(saved.tab || "");
   infoState.tab = INFO_TABS.has(storedTab) ? storedTab : "dash";
-  const open = Boolean(saved.open);
+  const open = saved.collapsed !== true;
   $("app").classList.toggle("has-info", open);
   $("info-panel").hidden = !open;
   $("info-toggle").setAttribute("aria-pressed", open ? "true" : "false");
@@ -3542,7 +3876,6 @@ async function clearAllSessionContext() {
   await loadSessionContext();
   renderInfo();
   drawTranscript();
-  bumpAgent(state.current);
 }
 
 async function deleteSessionContextMessage(messageId) {
@@ -3557,7 +3890,6 @@ async function deleteSessionContextMessage(messageId) {
   await loadSessionContext();
   renderInfo();
   drawTranscript();
-  bumpAgent(state.current);
 }
 
 function mcpHtml(data) {
@@ -3660,8 +3992,7 @@ async function loadHermesSkills(agentId) {
 
 async function openSkills() {
   document.body.dataset.agent = state.current || "";
-  const body = chatBody();
-  if (body) body.hidden = true;
+  showChatChrome(false);
   $("connections").hidden = true;
   $("settings").hidden = true;
   $("captains").hidden = true;
@@ -3738,17 +4069,21 @@ function modelsHtml(agent, data) {
 async function loadInfo() {
   const agent = currentAgent();
   if (!agent) return;
+  const requested = agent.id;
   try {
-    if (infoState.sessionAgent && infoState.sessionAgent !== agent.id) {
+    if (infoState.sessionAgent && infoState.sessionAgent !== requested) {
       infoState.sessionMessages = null;
       infoState.sessionAgent = "";
     }
-    infoState.data = await api(`/api/agent-panel?agent=${encodeURIComponent(agent.id)}`);
+    const data = await api(`/api/agent-panel?agent=${encodeURIComponent(requested)}`);
+    if (state.current !== requested) return;
+    infoState.data = data;
     if (infoState.tab === "session") await loadSessionContext();
+    if (state.current !== requested) return;
     $("info-error").textContent = "";
     renderInfo();
   } catch (error) {
-    $("info-error").textContent = error.message;
+    if (state.current === requested) $("info-error").textContent = error.message;
   }
 }
 

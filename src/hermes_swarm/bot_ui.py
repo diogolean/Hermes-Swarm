@@ -173,6 +173,22 @@ def model_stamp(runtime: dict[str, str], requested_provider: str, requested_mode
     return f"Model for this turn: {served}.{cost_bit}"
 
 
+def _profile_snapshot(home: Path) -> bytes:
+    chunks: list[bytes] = []
+    general = home / "config.yaml"
+    if general.is_file():
+        chunks.append(general.read_bytes())
+    folder = home / "profiles"
+    if folder.is_dir():
+        for path in sorted(folder.glob("*/config.yaml")):
+            chunks.append(path.read_bytes())
+        for path in sorted(folder.glob("*/mcp.json")):
+            chunks.append(path.read_bytes())
+        for path in sorted(folder.glob("*/herdz-grants.json")):
+            chunks.append(path.read_bytes())
+    return b"\n".join(chunks)
+
+
 def completion_text(raw: str) -> str:
     """Read the assistant text. DeepSeek sometimes puts it beside an empty content field."""
     try:
@@ -198,12 +214,14 @@ def completion_text(raw: str) -> str:
                 if isinstance(text, str):
                     parts.append(text)
         content = "".join(parts)
+    from hermes_swarm.dsml import display_assistant_text
+
     if isinstance(content, str) and content.strip():
-        return content.strip()
+        return display_assistant_text(content.strip())
     for key in ("reasoning_content", "reasoning"):
         extra = message.get(key)
         if isinstance(extra, str) and extra.strip():
-            return extra.strip()
+            return display_assistant_text(extra.strip())
     return ""
 
 
@@ -927,6 +945,9 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/me":
             self._guard(lambda: self._json(200, self._account()))
             return
+        if path == "/api/agents/status":
+            self._guard(self._agent_status)
+            return
         if path == "/api/agents":
             self._guard(lambda: self._json(200, {"agents": self.directory.list_public(), "models": list(MODELS), "default_model": FLASH_MODEL}))
             return
@@ -1051,6 +1072,10 @@ class BotHandler(BaseHTTPRequestHandler):
                 self._logout()
                 return
             self._user()
+            if path == "/api/gateway-restart/ack":
+                self._clear_restart()
+                self._json(200, {"ok": True, "restart_needed": False})
+                return
             if path == "/api/agents":
                 agent = self.directory.create(self._read_json())
                 self._json(201, {"agent": agent.public()})
@@ -1405,7 +1430,7 @@ class BotHandler(BaseHTTPRequestHandler):
             elif kind == "memory":
                 result = {"memory": save_memory_note(home, agent_id, str(body.get("text") or ""))}
             else:
-                raise AgentPanelError("ação inválida")
+                raise AgentPanelError("invalid action")
         except AgentPanelError as exc:
             raise BotUIError(str(exc)) from None
         self._json(200, result)
@@ -2868,7 +2893,7 @@ class BotHandler(BaseHTTPRequestHandler):
         google_ready = self._google_client_path().is_file()
         telegram_path = self._telegram_secret_path()
         telegram_ready = all(secret_from_env_file(name, telegram_path) for name in ("TELEGRAM_API_ID", "TELEGRAM_API_HASH", "TELEGRAM_PHONE"))
-        payload["google_client"] = "cliente configurado" if google_ready else ""
+        payload["google_client"] = "client configured" if google_ready else ""
         payload["telegram_secrets"] = "configured" if telegram_ready else ""
         home = getattr(self, "hermes_home", None) or getattr(self.directory, "hermes_home", None)
         if home is not None:
@@ -2890,6 +2915,10 @@ class BotHandler(BaseHTTPRequestHandler):
                 item["missing"] = [name for name in item.get("missing") or [] if not str(name).startswith("TELEGRAM_")]
                 if item.get("status") == "needs_secret" and not item["missing"]:
                     item["status"] = "needs_login"
+        home = getattr(self, "hermes_home", None) or getattr(self.directory, "hermes_home", None)
+        from hermes_swarm.profile_grants import restart_view
+
+        payload.update(restart_view(Path(home) if home is not None else None))
         return payload
 
     def _save_google_client(self) -> None:
@@ -2900,7 +2929,7 @@ class BotHandler(BaseHTTPRequestHandler):
         if not isinstance(raw, str) or not raw.strip():
             raise ConnectionError("google oauth client is not configured")
         save_google_client(self._google_client_path(), raw)
-        self._json(200, {"ok": True, "status": "cliente configurado"})
+        self._json(200, {"ok": True, "status": "client configured"})
 
     def _save_telegram_secrets(self) -> None:
         from hermes_swarm.telegram_login import save_telegram_credentials
@@ -2940,8 +2969,10 @@ class BotHandler(BaseHTTPRequestHandler):
             catalog = self._catalog()
             if action == "enable":
                 conn = catalog.set_enabled(ident, True)
+                self._apply_connection_grant(conn)
             elif action == "disable":
                 conn = catalog.set_enabled(ident, False)
+                self._apply_connection_grant(conn)
             elif action == "agents":
                 agents = [str(agent) for agent in list(body.get("agents") or [])]
                 if ident == "gmail":
@@ -2950,13 +2981,12 @@ class BotHandler(BaseHTTPRequestHandler):
                     if any(is_captain(agent) for agent in agents):
                         raise ConnectionError("captain profiles do not receive Gmail")
                 conn = catalog.set_agents(ident, agents)
-                if ident == "gmail" and self._gmail_account_ready():
-                    from hermes_swarm.gmail_mcp import sync_gmail_profiles
-
-                    sync_gmail_profiles(self._home(), conn.agents)
+                self._apply_connection_grant(conn)
             elif action == "connect":
                 if ident == "gmail":
-                    self._json(200, {"authorize_url": self._gmail_authorize()})
+                    agent = str(body.get("agent") or "")
+                    only = bool(body.get("only"))
+                    self._json(200, {"authorize_url": self._gmail_authorize(grant_agent=agent, grant_only=only)})
                     return True
                 self._connect(ident, body)
                 return True
@@ -3046,7 +3076,9 @@ class BotHandler(BaseHTTPRequestHandler):
             url = authorize_url(client_id, conn.app_slug, state, challenge)
             if client_secret in url:
                 raise ConnectionError("google oauth client is not configured")
-            self._tokens().put("google:" + state, {"verifier": verifier, "connection": conn.id, "client_id": client_id})
+            pending = {"verifier": verifier, "connection": conn.id, "client_id": client_id}
+            pending.update(self._grant_fields(body))
+            self._tokens().put("google:" + state, pending)
             from hermes_swarm.google_connect import GOOGLE_REDIRECT
 
             self._json(200, {"authorize_url": url, "desktop": True, "redirect_uri": GOOGLE_REDIRECT})
@@ -3082,17 +3114,16 @@ class BotHandler(BaseHTTPRequestHandler):
             redirect = oauth_redirect(self.headers, os.environ.get("HERMES_SWARM_OAUTH_REDIRECT", ""))
             client_id = register_client(server, redirect, opener)
             url = authorization_url(server, client_id, redirect, state, challenge)
-            self._tokens().put(
-                "dcr:" + state,
-                {
-                    "verifier": verifier,
-                    "connection": conn.id,
-                    "client_id": client_id,
-                    "token_endpoint": server.token_endpoint,
-                    "resource": server.resource,
-                    "redirect_uri": redirect,
-                },
-            )
+            record = {
+                "verifier": verifier,
+                "connection": conn.id,
+                "client_id": client_id,
+                "token_endpoint": server.token_endpoint,
+                "resource": server.resource,
+                "redirect_uri": redirect,
+            }
+            record.update(self._grant_fields(body))
+            self._tokens().put("dcr:" + state, record)
             self._json(200, {"authorize_url": url})
             return
         raise ConnectionError("this connection has no connect flow")
@@ -3113,6 +3144,7 @@ class BotHandler(BaseHTTPRequestHandler):
         tokens = exchange_code(client_id, secret, code, verifier, getattr(self, "urlopen", urllib.request.urlopen))
         if connection:
             self._tokens().put("account:" + connection, tokens)
+            self._finish_exclusive_grant(connection, pending)
         home = getattr(self, "hermes_home", None)
         if home is not None:
             from hermes_swarm.gmail_connect import remove_plaintext_google_token
@@ -3124,14 +3156,14 @@ class BotHandler(BaseHTTPRequestHandler):
         query = parse_qs(urlparse(self.path).query)
         state = (query.get("state") or [""])[0]
         code = (query.get("code") or [""])[0]
-        page = "Não foi possível concluir o Google. Nada deste endereço foi mostrado."
+        page = "Could not finish Google sign-in. Nothing from this address was shown."
         try:
             self._finish_google(code, state)
-            page = "Google ligado. Pode fechar esta página."
+            page = "Google connected. You can close this page."
         except Exception:
-            page = "Não foi possível concluir o Google. Nada deste endereço foi mostrado."
+            page = "Could not finish Google sign-in. Nothing from this address was shown."
         if code and code in page:
-            page = "Não foi possível concluir o Google."
+            page = "Could not finish Google sign-in."
         if secret_text := self._value("GOOGLE_OAUTH_CLIENT_SECRET"):
             page = page.replace(secret_text, "")
         try:
@@ -3239,7 +3271,76 @@ class BotHandler(BaseHTTPRequestHandler):
         except Exception:
             return {"state": "disconnected", "email": "", "gateway": GATEWAY_NOTE}
 
-    def _gmail_authorize(self) -> str:
+    def _agent_status(self) -> None:
+        from hermes_swarm.agent_status import summarize
+
+        home = getattr(self, "hermes_home", None) or getattr(self.directory, "hermes_home", None)
+        if home is None:
+            self._json(200, {"agents": {}})
+            return
+        ids = [agent.id for agent in self.directory.agents.values() if not agent.archived]
+        self._json(200, {"agents": summarize(Path(home), ids, self._pending_approvals())})
+
+    def _clear_restart(self) -> None:
+        from hermes_swarm.profile_grants import clear_restart
+
+        home = getattr(self, "hermes_home", None) or getattr(self.directory, "hermes_home", None)
+        if home is not None:
+            clear_restart(Path(home))
+
+    def _grant_fields(self, body: dict) -> dict[str, object]:
+        from hermes_swarm.hermes_skills import is_captain
+
+        agent = str((body or {}).get("agent") or "").strip()
+        if not agent or is_captain(agent) or agent not in self.directory.agents:
+            return {}
+        return {"grant_agent": agent, "grant_only": bool((body or {}).get("only"))}
+
+    def _finish_exclusive_grant(self, connection_id: str, pending: dict) -> None:
+        agent = str((pending or {}).get("grant_agent") or "").strip()
+        if not agent:
+            return
+        catalog = self._catalog()
+        if connection_id not in catalog.connections:
+            return
+        current = catalog._get(connection_id)
+        if pending.get("grant_only"):
+            agents = [agent]
+        else:
+            agents = list(current.agents)
+            if agent not in agents:
+                agents.append(agent)
+        conn = catalog.set_agents(connection_id, agents)
+        if not conn.enabled:
+            try:
+                conn = catalog.set_enabled(connection_id, True)
+            except ConnectionError:
+                conn = catalog._get(connection_id)
+        self._apply_connection_grant(conn)
+
+    def _apply_connection_grant(self, conn) -> None:
+        """Push the agent list into profile config. Captains are never included."""
+        from hermes_swarm.hermes_skills import is_captain
+        from hermes_swarm.profile_grants import mark_restart
+
+        home = self._home()
+        agents = [agent for agent in conn.agents if not is_captain(agent)]
+        changed = False
+        if conn.id == "gmail":
+            from hermes_swarm.gmail_mcp import sync_gmail_profiles
+
+            if self._gmail_account_ready() or not conn.enabled:
+                before = _profile_snapshot(home)
+                sync_gmail_profiles(home, agents if conn.enabled else [])
+                changed = _profile_snapshot(home) != before
+        else:
+            from hermes_swarm.profile_grants import sync_connection
+
+            changed = sync_connection(home, conn)
+        if changed:
+            mark_restart(home)
+
+    def _gmail_authorize(self, grant_agent: str = "", grant_only: bool = False) -> str:
         from hermes_swarm.gmail_connect import begin_gmail
         from hermes_swarm.herdz_google import HerdzLoginError, login_redirect_uri
 
@@ -3256,7 +3357,19 @@ class BotHandler(BaseHTTPRequestHandler):
         if not redirect_uri:
             raise ConnectionError("Gmail connect failed")
         client_id, secret = pair
-        url = begin_gmail(self._tokens(), client_id, secret, redirect_uri)
+        from hermes_swarm.hermes_skills import is_captain
+
+        agent = grant_agent.strip()
+        if agent and (is_captain(agent) or agent not in self.directory.agents):
+            agent = ""
+        url = begin_gmail(
+            self._tokens(),
+            client_id,
+            secret,
+            redirect_uri,
+            grant_agent=agent,
+            grant_only=bool(grant_only and agent),
+        )
         if secret in url:
             raise ConnectionError("Gmail connect failed")
         return url
@@ -3312,17 +3425,30 @@ class BotHandler(BaseHTTPRequestHandler):
         from hermes_swarm.gmail_mcp import sync_gmail_profiles
         from hermes_swarm.hermes_skills import is_captain
 
+        from hermes_swarm.gmail_connect import consume_grant
+        from hermes_swarm.profile_grants import mark_restart
+
         catalog = self._catalog()
         if "gmail" not in catalog.connections:
             catalog.add_preset("gmail")
         conn = catalog._get("gmail")
-        agents = [agent for agent in conn.agents if not is_captain(agent)]
-        if not agents:
-            agents = ["general"]
+        grant, only = consume_grant(self._tokens())
+        if grant and not is_captain(grant) and grant in self.directory.agents and only:
+            agents = [grant]
+        else:
+            agents = [agent for agent in conn.agents if not is_captain(agent)]
+            if grant and not is_captain(grant) and grant in self.directory.agents and grant not in agents:
+                agents.append(grant)
+            if not agents:
+                agents = ["general"]
         conn.enabled = True
         conn.agents = agents
         catalog.save()
-        sync_gmail_profiles(self._home(), agents)
+        home = self._home()
+        before = _profile_snapshot(home)
+        sync_gmail_profiles(home, agents)
+        if _profile_snapshot(home) != before:
+            mark_restart(home)
 
     def _disconnect_gmail(self) -> None:
         from hermes_swarm.gmail_connect import disconnect_gmail
@@ -3392,6 +3518,7 @@ class BotHandler(BaseHTTPRequestHandler):
                 getattr(self, "urlopen", urllib.request.urlopen),
             )
             self._tokens().put("account:" + connection, tokens)
+            self._finish_exclusive_grant(connection, pending)
         except Exception:
             self._redirect(failed)
             return
@@ -3798,7 +3925,7 @@ def _answer_agent_work(
     owners = load_owners(home / "swarm-bot" / "model-owners.json") if home is not None else {}
     provider = provider_for(model, owners)
     if provider == "fal":
-        raise BotUIError("fal.ai é para imagem, vídeo e áudio")
+        raise BotUIError("fal.ai is for image, video, and audio")
     api_profile, session_id = resolve_chat_target(home, agent)
     prior: list[dict[str, str]] = []
     peer_digest = ""
@@ -4204,11 +4331,11 @@ def consume_ui_reverse_uploads(directory: AgentDirectory, home: Path) -> int:
         save_last_ledger(home, result["ledger"])
     token, chat_id = _telegram_target(home)
     caption = (
-        f"BUILD.md · {result.get('screens', 0)} imagens · "
-        f"visão {label_for(str(result.get('vision_model') or ''))} · "
-        f"revisão {label_for(str(result.get('review_model') or ''))} · "
-        f"texto {label_for(str(result.get('reason_model') or model))} · "
-        f"raciocínio {result.get('reasoning_effort') or options['reasoning_effort']}"
+        f"BUILD.md · {result.get('screens', 0)} images · "
+        f"vision {label_for(str(result.get('vision_model') or ''))} · "
+        f"review {label_for(str(result.get('review_model') or ''))} · "
+        f"text {label_for(str(result.get('reason_model') or model))} · "
+        f"reasoning {result.get('reasoning_effort') or options['reasoning_effort']}"
     )
     send_build(token, chat_id, thread, Path(str(result["build"])), caption, opener=urllib.request.urlopen)
     return 1
@@ -4280,7 +4407,7 @@ def consume_topic_attachments(directory: AgentDirectory, home: Path, *, describe
             owner=profile_owner(home),
         )
         if vision.get("error"):
-            text = "Visão Gemini: " + str(vision["error"]) + "\n\n" + text
+            text = "Gemini vision: " + str(vision["error"]) + "\n\n" + text
         if vision.get("seal"):
             text = text.rstrip() + "\n\n" + str(vision["seal"])
         deliver(agent, text, images)

@@ -127,7 +127,7 @@ def create_job(home: Path, agent_id: str, name: str, schedule: str, prompt: str)
     text = prompt.strip()
     when = schedule.strip()
     if not label or not text or not _CRON.match(when):
-        raise AgentPanelError("a rotina precisa de nome, prompt e um cron de 5 campos")
+        raise AgentPanelError("a job needs a name, a prompt, and a 5-field cron schedule")
     job = {
         "id": uuid.uuid4().hex[:12],
         "name": label[:80],
@@ -155,14 +155,14 @@ def update_job(home: Path, agent_id: str, job_id: str, action: str, fields: dict
     jobs = payload["jobs"]
     index = next((i for i, job in enumerate(jobs) if str(job.get("id")) == job_id), None)
     if index is None:
-        raise AgentPanelError("rotina não encontrada")
+        raise AgentPanelError("job not found")
     job = jobs[index]
     if not isinstance(job, dict):
-        raise AgentPanelError("rotina não encontrada")
+        raise AgentPanelError("job not found")
     fields = fields or {}
     if action == "delete":
         if str(fields.get("confirm") or "").strip() != str(job.get("name") or ""):
-            raise AgentPanelError("digite o nome da rotina para apagar")
+            raise AgentPanelError("type the job name to delete it")
         jobs.pop(index)
         _save(home, agent_id, payload)
         return {"deleted": job_id}
@@ -170,7 +170,7 @@ def update_job(home: Path, agent_id: str, job_id: str, action: str, fields: dict
         job["enabled"] = False
         job["state"] = "paused"
         job["paused_at"] = _now()
-        job["paused_reason"] = "pausado no painel"
+        job["paused_reason"] = "paused in the panel"
     elif action == "resume":
         job["enabled"] = True
         job["state"] = "scheduled"
@@ -192,7 +192,7 @@ def update_job(home: Path, agent_id: str, job_id: str, action: str, fields: dict
         if fields.get("schedule"):
             _apply_schedule(job, str(fields["schedule"]))
     else:
-        raise AgentPanelError("ação da rotina inválida")
+        raise AgentPanelError("invalid job action")
     jobs[index] = job
     _save(home, agent_id, payload)
     return _public_job(job)
@@ -218,11 +218,11 @@ def _load(home: Path, agent_id: str) -> dict:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
-        raise AgentPanelError("cron/jobs.json está ilegível") from exc
+        raise AgentPanelError("cron/jobs.json is unreadable") from exc
     if isinstance(raw, list):
         return {"jobs": raw}
     if not isinstance(raw, dict):
-        raise AgentPanelError("cron/jobs.json está ilegível")
+        raise AgentPanelError("cron/jobs.json is unreadable")
     jobs = raw.get("jobs")
     raw["jobs"] = jobs if isinstance(jobs, list) else []
     return raw

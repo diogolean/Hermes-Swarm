@@ -77,7 +77,7 @@ def image_content_parts(images: list[tuple[str, str, bytes]], *, limit: int = 12
         parts.append({"type": "image_url", "image_url": {"url": f"data:{used};base64,{encoded}", "detail": "high"}})
         if len(encoded) > 1_800_000:
             parts.pop()
-            parts.append({"type": "text", "text": f"{Path(name).name} ficou só no disco: grande demais para o corpo da chamada."})
+            parts.append({"type": "text", "text": f"{Path(name).name} stayed on disk: too large for the request body."})
     return parts
 
 
@@ -147,7 +147,7 @@ def parse_chat_upload(content_type: str, body: bytes) -> tuple[dict[str, str], l
             continue
         safe = Path(filename).name
         if not safe or safe in {".", ".."} or not payload:
-            raise AttachmentError("arquivo vazio")
+            raise AttachmentError("file is empty")
         files.append((safe, payload))
     if not files and not fields.get("message", "").strip():
         raise AttachmentError("message is empty")
@@ -158,7 +158,7 @@ def stage_files(home: Path, session: str, files: list[tuple[str, bytes]], owner:
     """Save every file before the model is called. The browser only receives container paths."""
     expanded = _expand(files)
     if not expanded:
-        raise AttachmentError("arquivo vazio")
+        raise AttachmentError("file is empty")
     stored = _store(home, session, expanded, owner)
     token = uuid.uuid4().hex
     manifest = {
@@ -179,14 +179,14 @@ def stage_files(home: Path, session: str, files: list[tuple[str, bytes]], owner:
 
 def load_staged(home: Path, token: str) -> list[tuple[str, bytes, str, str]]:
     if not re.fullmatch(r"[a-f0-9]{32}", token or ""):
-        raise AttachmentError("anexo inválido")
+        raise AttachmentError("attachment is invalid")
     path = home / "swarm-bot" / "staged" / f"{token}.json"
     if not path.is_file():
-        raise AttachmentError("os anexos não foram gravados")
+        raise AttachmentError("attachments were not saved")
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
-        raise AttachmentError("os anexos não foram gravados") from exc
+        raise AttachmentError("attachments were not saved") from exc
     root = (home / "attachments").resolve()
     prepared: list[tuple[str, bytes, str, str]] = []
     for item in raw.get("files") or []:
@@ -196,12 +196,12 @@ def load_staged(home: Path, token: str) -> list[tuple[str, bytes, str, str]]:
         try:
             resolved = host.resolve()
         except OSError as exc:
-            raise AttachmentError("os anexos não foram gravados") from exc
+            raise AttachmentError("attachments were not saved") from exc
         if not host.is_file() or root not in resolved.parents:
-            raise AttachmentError("os anexos não foram gravados")
+            raise AttachmentError("attachments were not saved")
         prepared.append((str(item.get("name") or host.name), host.read_bytes(), str(host), str(item.get("path") or "")))
     if not prepared:
-        raise AttachmentError("os anexos não foram gravados")
+        raise AttachmentError("attachments were not saved")
     return prepared
 
 
@@ -279,15 +279,15 @@ def prepare_context(
             notes.append(_pdf_note(name, data, where, describe, vision))
             continue
         if kind == "docx":
-            notes.append(_located(name, where, _clip(_docx_text(data)) or "sem texto extraído"))
+            notes.append(_located(name, where, _clip(_docx_text(data)) or "no text extracted"))
         elif kind == "doc":
-            notes.append(_located(name, where, "formato .doc antigo, sem texto extraído"))
+            notes.append(_located(name, where, "legacy .doc file, no text extracted"))
         elif kind == "text":
             notes.append(_located(name, where, _clip(data.decode("utf-8", "replace"))))
         elif kind == "audio":
-            notes.append(_located(name, where, "áudio gravado. A visão não transcreve áudio."))
+            notes.append(_located(name, where, "Audio was saved. Vision does not transcribe audio."))
         else:
-            notes.append(_located(name, where, "arquivo gravado. Este tipo não é lido pelo Gemini."))
+            notes.append(_located(name, where, "File was saved. Gemini does not read this type."))
     if (image_jobs or (sees and images)) and on_progress:
         vision_label = IMAGE_MODEL if image_jobs else (native_vision_model.strip() if sees and images else "")
         on_progress(
@@ -305,10 +305,10 @@ def prepare_context(
         with ThreadPoolExecutor(max_workers=workers) as pool:
             notes.extend(pool.map(lambda job: _vision_note(job[0], job[1], job[2], IMAGE_MODEL, describe, vision), image_jobs))
     if vision["images"] > MAX_IMAGES:
-        notes.append(f"{vision['images'] - MAX_IMAGES} imagens ficaram no disco e não foram lidas neste turno.")
+        notes.append(f"{vision['images'] - MAX_IMAGES} images stayed on disk and were not read this turn.")
     vision["seal"] = _seal(vision)
     vision["error"] = " ".join(vision["errors"])[:500]
-    text = (message or "").strip() or "Olhe os anexos."
+    text = (message or "").strip() or "Look at the attachments."
     extra = "\n\n".join(note for note in notes if note).strip()
     if extra:
         if sees and images:
@@ -338,7 +338,7 @@ def describe_image(name: str, data: bytes, api_key: str, opener, model: str = IM
     chosen = model if model in {IMAGE_MODEL, RICH_MODEL} else IMAGE_MODEL
     url = vision_url(chosen)
     if not api_key or api_key in url:
-        raise AttachmentError("visão Gemini não conectada")
+        raise AttachmentError("Gemini vision is not connected")
     mime = mime_for(name)
     print(f"vision call model={chosen} mime={mime} bytes={len(data)} file={Path(name).name}", file=sys.stderr)
     payload = {
@@ -348,9 +348,9 @@ def describe_image(name: str, data: bytes, api_key: str, opener, model: str = IM
                 "parts": [
                     {
                         "text": (
-                            f"Descreva {name} em português, em um parágrafo, "
-                            "para um modelo de texto que não enxerga. Diga o que aparece. "
-                            "Não copie senha, token ou chave."
+                            f"Describe {name} in English, in one paragraph, "
+                            "for a text model that cannot see the image. Say what appears. "
+                            "Do not copy a password, token, or key."
                         )
                     },
                     {"inlineData": {"mimeType": mime, "data": base64.b64encode(data).decode("ascii")}},
@@ -378,22 +378,22 @@ def describe_image(name: str, data: bytes, api_key: str, opener, model: str = IM
             detail = ""
         text = f"Gemini HTTP {exc.code} {detail}".replace(api_key, "")
         print(f"vision error model={chosen} mime={mime} bytes={len(data)} file={Path(name).name} {text[:160]}", file=sys.stderr)
-        raise AttachmentError(text[:200] or "visão falhou") from None
+        raise AttachmentError(text[:200] or "vision failed") from None
     except Exception as exc:
         text = str(exc).replace(api_key, "")
         print(f"vision error model={chosen} mime={mime} bytes={len(data)} file={Path(name).name} {text[:160]}", file=sys.stderr)
-        raise AttachmentError(text[:160] or "visão falhou") from None
+        raise AttachmentError(text[:160] or "vision failed") from None
     if api_key.encode() in raw:
         raw = raw.replace(api_key.encode(), b"")
     try:
         parsed = json.loads(raw.decode("utf-8"))
     except json.JSONDecodeError as exc:
-        raise AttachmentError("visão falhou") from exc
+        raise AttachmentError("vision failed") from exc
     candidates = parsed.get("candidates") if isinstance(parsed, dict) else None
     parts = ((candidates[0].get("content") or {}).get("parts") or []) if isinstance(candidates, list) and candidates and isinstance(candidates[0], dict) else []
     text = parts[0].get("text") if parts and isinstance(parts[0], dict) else ""
     if not isinstance(text, str) or not text.strip():
-        raise AttachmentError("visão falhou")
+        raise AttachmentError("vision failed")
     if api_key in text:
         text = text.replace(api_key, "")
     print(f"vision ok model={chosen} mime={mime} bytes={len(data)} file={Path(name).name}", file=sys.stderr)
@@ -464,7 +464,7 @@ def _store(home: Path, session: str, files: list[tuple[str, bytes]], owner: tupl
     for name, data in files:
         relative = Path(*[_safe_part(part) for part in Path(name).parts if part not in {"", ".", ".."}])
         if not relative.name:
-            relative = Path("arquivo")
+            relative = Path("file")
         path = folder / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
@@ -533,22 +533,22 @@ def _vision_note(name: str, data: bytes, where: str, model: str, describe, visio
         detail = str(exc).strip()[:200] or type(exc).__name__
         with _VISION_LOCK:
             vision["errors"].append(f"{Path(name).name}: {detail}")
-        return _located(name, where, f"A visão Gemini falhou ({model}): {detail}. O conteúdo não foi lido.")
+        return _located(name, where, f"Gemini vision failed ({model}): {detail}. The content was not read.")
     if not reading:
         with _VISION_LOCK:
-            vision["errors"].append(f"{Path(name).name}: visão vazia")
-        return _located(name, where, f"A visão Gemini falhou ({model}): resposta vazia. O conteúdo não foi lido.")
+            vision["errors"].append(f"{Path(name).name}: empty vision response")
+        return _located(name, where, f"Gemini vision failed ({model}): empty response. The content was not read.")
     with _VISION_LOCK:
         vision["read"] += 1
         if model not in vision["models"]:
             vision["models"].append(model)
-    return _located(name, where, f"Leitura Gemini {model}: {reading}")
+    return _located(name, where, f"Gemini reading {model}: {reading}")
 
 
 def _video_note(name: str, data: bytes, where: str, describe, vision: dict) -> str:
     if len(data) > MAX_VIDEO_BYTES:
         vision["errors"].append(f"{Path(name).name}: vídeo acima de 8 MB")
-        return _located(name, where, "A visão Gemini não leu este vídeo: passou de 8 MB.")
+        return _located(name, where, "Gemini vision did not read this video: it is over 8 MB.")
     return _vision_note(name, data, where, RICH_MODEL, describe, vision)
 
 
@@ -557,7 +557,7 @@ def _pdf_note(name: str, data: bytes, where: str, describe, vision: dict) -> str
     long = len(data) >= LONG_PDF_BYTES or len(extracted) > 2500 or not extracted
     if long:
         return _vision_note(name, data, where, RICH_MODEL, describe, vision)
-    return _located(name, where, "Texto extraído do PDF, sem chamada de visão:\n" + _clip(extracted))
+    return _located(name, where, "Text extracted from the PDF, without a vision call:\n" + _clip(extracted))
 
 
 def _located(name: str, where: str, body: str) -> str:
@@ -573,7 +573,7 @@ def _seal(vision: dict) -> str:
 
 def _safe_part(value: str) -> str:
     cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", value).strip(".-")
-    return cleaned[:80] or "arquivo"
+    return cleaned[:80] or "file"
 
 
 def _clip(text: str) -> str:
@@ -588,7 +588,7 @@ def _zip_note(name: str, data: bytes) -> str:
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile:
-        return f"Zip {name} anexado (arquivo inválido)."
+        return f"Zip {name} attached (invalid file)."
     with archive:
         for info in archive.infolist()[:40]:
             if info.is_dir():

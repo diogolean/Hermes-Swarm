@@ -801,9 +801,9 @@ def complete_direct(
     """
     spec = PROVIDERS.get(provider)
     if spec is None or spec["kind"] != "chat":
-        raise CatalogError("fal.ai é para imagem, vídeo e áudio")
+        raise CatalogError("fal.ai is for image, video, and audio")
     if not key:
-        raise CatalogError("não conectado")
+        raise CatalogError("not connected")
     attached = images or []
     if provider == "gemini":
         contents = []
