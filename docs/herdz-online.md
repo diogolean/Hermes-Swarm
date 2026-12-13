@@ -75,6 +75,26 @@ Settings → HERDZ MCP hub. O valor aparece uma vez. O disco guarda só o SHA-25
 
 Borg (Search Atlas) recebe só um token Read-only. Não há código no repositório deles.
 
+## Gmail
+
+O cartão Gmail em Conexões usa o mesmo cliente Web do login do painel. Não há senha do Gmail no disco. O browser vai ao consentimento do Google e volta para o painel em `/?conexoes=gmail`, com o estado `Connected` e o e-mail da conta. O estado OAuth começa com `hg_` (o login continua `hl_`).
+
+Os tokens ficam só em `/srv/hermes/secrets/connection-tokens.bin`, cifrados com a chave `/srv/hermes/secrets/connection-tokens.key`, na entrada `account:gmail`. O painel apaga `/srv/hermes/google_token.json` se esse arquivo ainda existir, e não volta a escrevê-lo.
+
+O gateway não lê esse arquivo. Ele sobe `python3 /opt/data/bin/herdz-gmail-mcp`, que só encaminha o stdio para o socket `/srv/hermes/swarm-bot/gmail-mcp.sock` (no contentor, `/opt/data/swarm-bot/gmail-mcp.sock`). O processo do painel é quem refresca o access token e chama a API do Gmail. Enviar e apagar passam pelo mesmo approval das outras conexões: o cartão e Settings → Approvals mostram Approve / Deny.
+
+Por omissão só o perfil `general` recebe o servidor. `captain-first-mate` nunca recebe. Marcar outro agente grava o bloco em `mcp_servers` desse perfil.
+
+Reinícios:
+
+- `hermes-swarm-bot` uma vez, para carregar este código (o socket e o cartão).
+- O contentor `hermes-swarm-gateway-1` depois de ligar o Gmail, e outra vez se um perfil novo for marcado. O Hermes só passa a ver a ferramenta quando o processo do gateway arranca com o `mcp_servers` já escrito.
+- Refresh do token, Disconnect e Reconnect não precisam de reiniciar o gateway se esse perfil já tinha o processo. Se as ferramentas calarem depois de um restart do painel, reinicie o gateway outra vez.
+
+Não há variável nova se `HERDZ_GOOGLE_CLIENT_ID` e `HERDZ_GOOGLE_CLIENT_SECRET` já estão no ambiente do painel. No cliente Web do Google Cloud os redirects já registados chegam: `https://herdz.diogolean.com/oauth/google/callback` e `https://hermes-swarm.tail4bd83a.ts.net:8443/oauth/google/callback`. Falta ativar a Gmail API e acrescentar no ecrã de consentimento `gmail.readonly`, `gmail.compose` e `gmail.modify`. O aviso de aplicação não verificada é esperado.
+
+O botão Send to Telegram manda uma mensagem privada só quando `TELEGRAM_ALLOWED_USER_IDS` tem um único id numérico. O link é `https://herdz.diogolean.com/oauth/google/gmail/start` e continua a exigir a sessão do painel.
+
 ## Como ligar cada ferramenta
 
 O passo a passo de captao, DevBox, firstmate, t3code e Borg está em [connectors/README.md](../connectors/README.md).

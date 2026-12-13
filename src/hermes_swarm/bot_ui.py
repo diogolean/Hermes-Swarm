@@ -905,6 +905,9 @@ class BotHandler(BaseHTTPRequestHandler):
 
             dispatch_hub(self, "GET")
             return
+        if path == "/oauth/google/gmail/start":
+            self._gmail_browser_start()
+            return
         if path == "/oauth/google/start":
             self._herdz_google_start()
             return
@@ -913,7 +916,13 @@ class BotHandler(BaseHTTPRequestHandler):
             if state.startswith("hl_"):
                 self._herdz_google_finish()
                 return
+            if state.startswith("hg_"):
+                self._gmail_browser_finish()
+                return
             self._google_callback()
+            return
+        if path == "/oauth/callback":
+            self._dcr_callback()
             return
         if path == "/api/me":
             self._guard(lambda: self._json(200, self._account()))
@@ -2871,8 +2880,9 @@ class BotHandler(BaseHTTPRequestHandler):
                 for item in listed["providers"]
                 if item.get("kind") != "media" or item.get("connected")
             ]
+        payload["gmail"] = self._gmail_status()
         for item in payload["connections"]:
-            if google_ready and item.get("provider") == "google":
+            if google_ready and item.get("provider") == "google" and item.get("id") != "gmail":
                 item["missing"] = [name for name in item.get("missing") or [] if not str(name).startswith("GOOGLE_")]
                 if item.get("status") == "needs_secret" and not item["missing"]:
                     item["status"] = "saved" if item.get("enabled") else "disabled"
@@ -2933,9 +2943,28 @@ class BotHandler(BaseHTTPRequestHandler):
             elif action == "disable":
                 conn = catalog.set_enabled(ident, False)
             elif action == "agents":
-                conn = catalog.set_agents(ident, list(body.get("agents") or []))
+                agents = [str(agent) for agent in list(body.get("agents") or [])]
+                if ident == "gmail":
+                    from hermes_swarm.hermes_skills import is_captain
+
+                    if any(is_captain(agent) for agent in agents):
+                        raise ConnectionError("captain profiles do not receive Gmail")
+                conn = catalog.set_agents(ident, agents)
+                if ident == "gmail" and self._gmail_account_ready():
+                    from hermes_swarm.gmail_mcp import sync_gmail_profiles
+
+                    sync_gmail_profiles(self._home(), conn.agents)
             elif action == "connect":
+                if ident == "gmail":
+                    self._json(200, {"authorize_url": self._gmail_authorize()})
+                    return True
                 self._connect(ident, body)
+                return True
+            elif action == "disconnect" and ident == "gmail":
+                self._disconnect_gmail()
+                return True
+            elif action == "telegram" and ident == "gmail":
+                self._gmail_telegram_link()
                 return True
             elif action == "login":
                 self._telegram_code(ident, body)
@@ -3053,7 +3082,17 @@ class BotHandler(BaseHTTPRequestHandler):
             redirect = oauth_redirect(self.headers, os.environ.get("HERMES_SWARM_OAUTH_REDIRECT", ""))
             client_id = register_client(server, redirect, opener)
             url = authorization_url(server, client_id, redirect, state, challenge)
-            self._tokens().put("dcr:" + state, {"verifier": verifier, "connection": conn.id, "client_id": client_id})
+            self._tokens().put(
+                "dcr:" + state,
+                {
+                    "verifier": verifier,
+                    "connection": conn.id,
+                    "client_id": client_id,
+                    "token_endpoint": server.token_endpoint,
+                    "resource": server.resource,
+                    "redirect_uri": redirect,
+                },
+            )
             self._json(200, {"authorize_url": url})
             return
         raise ConnectionError("this connection has no connect flow")
@@ -3076,9 +3115,9 @@ class BotHandler(BaseHTTPRequestHandler):
             self._tokens().put("account:" + connection, tokens)
         home = getattr(self, "hermes_home", None)
         if home is not None:
-            from hermes_swarm.google_connect import write_hermes_token
+            from hermes_swarm.gmail_connect import remove_plaintext_google_token
 
-            write_hermes_token(Path(home), client_id, secret, tokens["access_token"], tokens.get("refresh_token", ""))
+            remove_plaintext_google_token(Path(home))
         return True
 
     def _google_callback(self) -> None:
@@ -3157,15 +3196,209 @@ class BotHandler(BaseHTTPRequestHandler):
         return gate
 
     def _redirect(self, location: str, extra: dict[str, str] | None = None) -> None:
-        allowed = location in {"/?login=ok", "/?login=failed"} or location.startswith(
-            "https://accounts.google.com/o/oauth2/v2/auth?"
-        )
+        allowed_pages = {
+            "/?login=ok",
+            "/?login=failed",
+            "/?login=required",
+            "/?conexoes=gmail",
+            "/?conexoes=gmail&gmail=failed",
+            "/?conexoes=1",
+            "/?conexoes=1&oauth=failed",
+        }
+        allowed = location in allowed_pages or location.startswith("https://accounts.google.com/o/oauth2/v2/auth?")
         if not allowed:
             location = "/?login=failed"
         headers = {"Location": location}
         if extra:
             headers.update(extra)
         self._send(302, b"", "text/plain", headers)
+
+    def _gmail_account_ready(self) -> bool:
+        path = getattr(self, "token_store", None)
+        if path is None:
+            return False
+        from hermes_swarm.gmail_connect import account_is_connected
+
+        return account_is_connected(Path(path))
+
+    def _gmail_status(self) -> dict:
+        from hermes_swarm.gmail_connect import GATEWAY_NOTE, public_status
+
+        path = getattr(self, "token_store", None)
+        if path is None:
+            return {"state": "disconnected", "email": "", "gateway": GATEWAY_NOTE}
+        pair = self._google_login_pair() or ("", "")
+        try:
+            return public_status(
+                self._tokens(),
+                pair[0],
+                pair[1],
+                getattr(self, "urlopen", urllib.request.urlopen),
+                refresh=True,
+            )
+        except Exception:
+            return {"state": "disconnected", "email": "", "gateway": GATEWAY_NOTE}
+
+    def _gmail_authorize(self) -> str:
+        from hermes_swarm.gmail_connect import begin_gmail
+        from hermes_swarm.herdz_google import HerdzLoginError, login_redirect_uri
+
+        pair = self._google_login_pair()
+        if pair is None:
+            raise ConnectionError("Gmail uses the panel Google sign-in client")
+        catalog = self._catalog()
+        if "gmail" not in catalog.connections:
+            catalog.add_preset("gmail")
+        try:
+            redirect_uri = login_redirect_uri(self.headers)
+        except HerdzLoginError as exc:
+            raise ConnectionError("Gmail connect failed") from exc
+        if not redirect_uri:
+            raise ConnectionError("Gmail connect failed")
+        client_id, secret = pair
+        url = begin_gmail(self._tokens(), client_id, secret, redirect_uri)
+        if secret in url:
+            raise ConnectionError("Gmail connect failed")
+        return url
+
+    def _gmail_browser_start(self) -> None:
+        try:
+            self._user()
+        except BotUIError:
+            self._redirect("/?login=required")
+            return
+        try:
+            self._redirect(self._gmail_authorize())
+        except ConnectionError:
+            self._redirect("/?conexoes=gmail&gmail=failed")
+
+    def _gmail_browser_finish(self) -> None:
+        from hermes_swarm.gmail_connect import finish_gmail
+        from hermes_swarm.herdz_google import HerdzLoginError, login_redirect_uri
+
+        query = parse_qs(urlparse(self.path).query)
+        state = (query.get("state") or [""])[0]
+        code = (query.get("code") or [""])[0]
+        if (query.get("error") or [""])[0]:
+            self._redirect("/?conexoes=gmail&gmail=failed")
+            return
+        pair = self._google_login_pair()
+        if pair is None:
+            self._redirect("/?conexoes=gmail&gmail=failed")
+            return
+        try:
+            redirect_uri = login_redirect_uri(self.headers)
+        except HerdzLoginError:
+            self._redirect("/?conexoes=gmail&gmail=failed")
+            return
+        try:
+            finish_gmail(
+                self._tokens(),
+                pair[0],
+                pair[1],
+                code,
+                state,
+                redirect_uri,
+                getattr(self, "urlopen", urllib.request.urlopen),
+                self._home(),
+            )
+            self._activate_gmail()
+        except Exception:
+            self._redirect("/?conexoes=gmail&gmail=failed")
+            return
+        self._redirect("/?conexoes=gmail")
+
+    def _activate_gmail(self) -> None:
+        from hermes_swarm.gmail_mcp import sync_gmail_profiles
+        from hermes_swarm.hermes_skills import is_captain
+
+        catalog = self._catalog()
+        if "gmail" not in catalog.connections:
+            catalog.add_preset("gmail")
+        conn = catalog._get("gmail")
+        agents = [agent for agent in conn.agents if not is_captain(agent)]
+        if not agents:
+            agents = ["general"]
+        conn.enabled = True
+        conn.agents = agents
+        catalog.save()
+        sync_gmail_profiles(self._home(), agents)
+
+    def _disconnect_gmail(self) -> None:
+        from hermes_swarm.gmail_connect import disconnect_gmail
+
+        disconnect_gmail(self._tokens(), getattr(self, "urlopen", urllib.request.urlopen), self._home())
+        catalog = self._catalog()
+        if "gmail" in catalog.connections:
+            conn = catalog._get("gmail")
+            conn.enabled = False
+            catalog.save()
+        self._json(200, {"ok": True, "gmail": self._gmail_status()})
+
+    def _gmail_owner_id(self) -> str:
+        from hermes_swarm.bot_host import read_env_file
+
+        env_path = Path(os.environ.get("HERMES_SWARM_TELEGRAM_ENV", str(self._home() / "secrets" / "telegram.env")))
+        raw = read_env_file(env_path).get("TELEGRAM_ALLOWED_USER_IDS", "")
+        ids = [part.strip() for part in raw.split(",") if part.strip()]
+        if len(ids) != 1 or not ids[0].isdigit():
+            raise ConnectionError("telegram owner is not configured")
+        return ids[0]
+
+    def _gmail_telegram_link(self) -> None:
+        from hermes_swarm.gmail_connect import send_telegram_button
+
+        token, _chat = _telegram_target(self._home())
+        send_telegram_button(token, self._gmail_owner_id(), getattr(self, "urlopen", urllib.request.urlopen))
+        self._json(200, {"ok": True})
+
+    def _dcr_callback(self) -> None:
+        from hermes_swarm.oauth_dcr import AuthServer, exchange_code
+        from hermes_swarm.public_origin import oauth_redirect
+
+        query = parse_qs(urlparse(self.path).query)
+        state = (query.get("state") or [""])[0]
+        code = (query.get("code") or [""])[0]
+        failed = "/?conexoes=1&oauth=failed"
+        if (query.get("error") or [""])[0] or not code or not state or len(state) > 80 or any(char in state + code for char in "\r\n"):
+            self._redirect(failed)
+            return
+        try:
+            pending = self._tokens().get("dcr:" + state) or {}
+            self._tokens().delete("dcr:" + state)
+            redirect = str(pending.get("redirect_uri") or "")
+            current = oauth_redirect(self.headers, os.environ.get("HERMES_SWARM_OAUTH_REDIRECT", ""))
+            token_endpoint = str(pending.get("token_endpoint") or "")
+            client_id = str(pending.get("client_id") or "")
+            verifier = str(pending.get("verifier") or "")
+            connection = str(pending.get("connection") or "")
+            if not pending or redirect != current or not token_endpoint.startswith("https://") or not client_id or not verifier:
+                raise ConnectionError("oauth failed")
+            if not re.fullmatch(r"[a-z][a-z0-9-]{1,40}", connection):
+                raise ConnectionError("oauth failed")
+            server = AuthServer(
+                authorization_endpoint="https://oauth.invalid/authorize",
+                token_endpoint=token_endpoint,
+                registration_endpoint="",
+                resource=str(pending.get("resource") or ""),
+                scopes=(),
+            )
+            tokens = exchange_code(
+                server,
+                client_id,
+                redirect,
+                code,
+                verifier,
+                getattr(self, "urlopen", urllib.request.urlopen),
+            )
+            self._tokens().put("account:" + connection, tokens)
+        except Exception:
+            self._redirect(failed)
+            return
+        if code and code in "/?conexoes=1":
+            self._redirect(failed)
+            return
+        self._redirect("/?conexoes=1")
 
     def _google_login_pair(self) -> tuple[str, str] | None:
         from hermes_swarm.herdz_google import client_pair
@@ -3369,6 +3602,42 @@ def make_server(
 
     Bound.login_gate = LoginGate()
     Bound.session_revoke_path = state_dir / "session-revoked"
+    if catalog is not None and token_store is not None:
+        token_path = Path(token_store)
+
+        def account_ready(ident: str, path: Path = token_path) -> bool:
+            if ident != "gmail":
+                return False
+            from hermes_swarm.gmail_connect import account_is_connected
+
+            return account_is_connected(path)
+
+        catalog.account_ready = account_ready
+    if hermes_home is not None and token_store is not None:
+        from hermes_swarm.gmail_mcp import start_gmail_mcp
+        from hermes_swarm.herdz_google import client_pair
+
+        home_path = Path(hermes_home)
+        catalog_path = catalog.path if catalog is not None else home_path / "swarm-bot" / "connections.json"
+
+        def gmail_client_pair(reader=secret_values, home_for_env: Path = home_path):
+            def value(name: str) -> str:
+                if reader is not None:
+                    return str(reader(name) or "").strip()
+                found = os.environ.get(name, "").strip()
+                if found:
+                    return found
+                return secret_from_env_file(name, home_for_env / ".env")
+
+            return client_pair(value("HERDZ_GOOGLE_CLIENT_ID"), value("HERDZ_GOOGLE_CLIENT_SECRET"))
+
+        start_gmail_mcp(
+            home_path,
+            Path(token_store),
+            catalog_path,
+            gmail_client_pair,
+            urlopen or urllib.request.urlopen,
+        )
     Bound.mcp_sessions = {}
     Bound.hub_answer = None
     server = ThreadingHTTPServer((host, port), Bound)

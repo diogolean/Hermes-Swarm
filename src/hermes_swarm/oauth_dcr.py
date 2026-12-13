@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import secrets
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -132,16 +133,37 @@ class TokenStore:
     def __init__(self, path: Path, key_path: Path | None = None) -> None:
         self.path = path
         self.key_path = key_path or path.with_suffix(".key")
+        self._lock = threading.Lock()
         self._fernet = Fernet(self._key())
 
     def put(self, name: str, value: dict) -> None:
-        data = self._read()
-        data[name] = value
-        self._write(data)
+        with self._lock:
+            data = self._read()
+            data[name] = value
+            self._write(data)
 
     def get(self, name: str) -> dict | None:
-        value = self._read().get(name)
+        with self._lock:
+            value = self._read().get(name)
         return value if isinstance(value, dict) else None
+
+    def delete(self, name: str) -> None:
+        with self._lock:
+            data = self._read()
+            if name not in data:
+                return
+            del data[name]
+            self._write(data)
+
+    def delete_prefix(self, prefix: str) -> None:
+        with self._lock:
+            data = self._read()
+            keys = [key for key in data if str(key).startswith(prefix)]
+            if not keys:
+                return
+            for key in keys:
+                del data[key]
+            self._write(data)
 
     def _key(self) -> bytes:
         if self.key_path.is_file():

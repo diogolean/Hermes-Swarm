@@ -59,7 +59,7 @@ PRESETS: tuple[Preset, ...] = (
         "https://gmailmcp.googleapis.com/mcp/v1",
         (),
         GOOGLE_SECRETS,
-        "Native Google Desktop OAuth, shared with Calendar and Drive. Send and delete wait for approval.",
+        "Sign in with the HERDZ Google account. Read and draft stay available. Send and delete wait for approval.",
         provider="google",
         app_slug="gmail",
     ),
@@ -354,6 +354,7 @@ class Catalog:
         allow_browser: bool = False,
         environment: Callable[[], str] | None = None,
         session_ready: Callable[[str], bool] | None = None,
+        account_ready: Callable[[str], bool] | None = None,
     ) -> None:
         self.path = path
         self.approvals_path = approvals_path or path.with_name("approvals.json")
@@ -361,6 +362,7 @@ class Catalog:
         self.allow_browser = allow_browser
         self.environment = environment or _environment
         self.session_ready = session_ready or (lambda _ident: False)
+        self.account_ready = account_ready or (lambda _ident: False)
         self.connections: dict[str, Connection] = {}
         self.approvals: dict[str, Approval] = {}
         self._load()
@@ -422,7 +424,7 @@ class Catalog:
                 for item in PRESETS
             ],
             "connections": [
-                item.public(self.present, self.environment(), self.session_ready(item.id))
+                item.public(self._present_for(item), self.environment(), self.session_ready(item.id))
                 for item in self.connections.values()
             ],
             "approvals": [item.public() for item in self.approvals.values() if item.state == "pending"],
@@ -504,8 +506,8 @@ class Catalog:
         conn = self._get(ident)
         if conn.blocked:
             raise ConnectionError(conn.note or "this preset stays off")
-        if enabled and conn.missing(self.present):
-            missing = ", ".join(conn.missing(self.present))
+        if enabled and conn.missing(self._present_for(conn)):
+            missing = ", ".join(conn.missing(self._present_for(conn)))
             raise ConnectionError(f"missing {missing}")
         if enabled and conn.transport == "policy":
             raise ConnectionError("OCI stays read-only through the instance policy, not an enabled token")
@@ -578,7 +580,7 @@ class Catalog:
     def authorize(self, agent_id: str, connection_id: str, action: str, moment: datetime | None = None) -> str:
         conn = self._get(connection_id)
         ready = self.session_ready(connection_id) if conn.provider == "telegram" else False
-        if conn.status(self.present, self.environment(), ready) != "saved":
+        if conn.status(self._present_for(conn), self.environment(), ready) != "saved":
             raise ConnectionError("connection is not saved for use")
         if agent_id not in conn.agents:
             raise ConnectionError("this agent is not allowed to use that connection")
@@ -595,6 +597,16 @@ class Catalog:
             if not fresh:
                 raise ConnectionError("approval required")
         return "allowed"
+
+    def _present_for(self, conn: Connection):
+        """Gmail's web sign-in replaces the Desktop client secrets once an account is stored."""
+
+        def present(name: str) -> bool:
+            if conn.id == "gmail" and name.startswith("GOOGLE_") and self.account_ready(conn.id):
+                return True
+            return self.present(name)
+
+        return present
 
     def _get(self, ident: str) -> Connection:
         conn = self.connections.get(ident)
