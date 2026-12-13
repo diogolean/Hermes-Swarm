@@ -119,28 +119,6 @@ def load_google_client(client_file: Path, values) -> tuple[str, str]:
     return client_id, client_secret
 
 
-def write_hermes_token(home: Path, client_id: str, client_secret: str, access_token: str, refresh_token: str) -> None:
-    """Store the Hermes authorized-user file. The caller does not print it."""
-    if not client_id or not client_secret or not access_token:
-        raise ConnectionError("google oauth failed")
-    path = home / "google_token.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(
-            {
-                "type": "authorized_user",
-                "client_id": client_id,
-                "client_secret": client_secret,
-                "refresh_token": refresh_token,
-                "token": access_token,
-            }
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    path.chmod(0o600)
-
-
 def exchange_code(client_id: str, client_secret: str, code: str, verifier: str, opener, *, timeout: float = 20) -> dict[str, str]:
     """Swap the redirect code for tokens. The caller stores them encrypted and does not return them."""
     if not client_id or not client_secret or not code or not verifier:

@@ -1244,17 +1244,63 @@ function showChat() {
   if (body) body.hidden = false;
 }
 
+function agentScopes(saved) {
+  if (!saved) return "";
+  return state.agents.map((agent) => {
+    const checked = (saved.agents || []).includes(agent.id) ? "checked" : "";
+    return `<label><input type="checkbox" data-scope="${escapeHtml(saved.id)}" value="${escapeHtml(agent.id)}" ${checked}> ${escapeHtml(agent.name)}</label>`;
+  }).join("");
+}
+
+function approvalList(items) {
+  const pending = items || [];
+  if (!pending.length) return "<li>No pending approvals</li>";
+  return pending.map((item) => {
+    const title = escapeHtml(item.title || item.name || item.action || "task");
+    if (!item.id) return `<li>${title}</li>`;
+    const id = escapeHtml(item.id);
+    return `<li>${title} <button type="button" data-approval="${id}" data-decision="approve">Approve</button> <button type="button" data-approval="${id}" data-decision="deny">Deny</button></li>`;
+  }).join("");
+}
+
+function gmailCard(preset, saved, data) {
+  const gmail = data.gmail || { state: "disconnected", email: "" };
+  const email = gmail.email || "";
+  let status = "Not connected";
+  let detail = preset.note;
+  let buttons = `<button type="button" class="is-primary" data-gmail-connect>Connect Gmail</button>`;
+  if (gmail.state === "connected") {
+    status = "Connected";
+    detail = email ? `Connected as ${email}` : "Connected";
+    buttons = `<button type="button" data-gmail-disconnect>Disconnect</button>`;
+  } else if (gmail.state === "reconnect") {
+    status = "Reconnect";
+    detail = email ? `Reconnect — ${email}` : "Reconnect";
+    buttons = `<button type="button" class="is-primary" data-gmail-connect>Reconnect</button><button type="button" data-gmail-disconnect>Disconnect</button>`;
+  }
+  const telegram = gmail.state === "connected" ? "" : `<button type="button" data-gmail-telegram>Send to Telegram</button>`;
+  const scopes = agentScopes(saved);
+  const approvals = (data.approvals || []).filter((item) => item.connection_id === "gmail");
+  const hint = gmail.gateway || "Restart the Hermes gateway after you choose which agents get Gmail. Token refresh does not need a restart.";
+  return `<article class="connection" data-connection="gmail">
+    <header><strong>${escapeHtml(preset.title)}</strong><span class="status">${escapeHtml(status)}</span></header>
+    <p>${escapeHtml(detail)}</p>
+    <p class="hint">${escapeHtml(hint)}</p>
+    <div class="row">${buttons}${telegram}</div>
+    ${approvals.length ? `<ul>${approvalList(approvals)}</ul>` : ""}
+    ${scopes ? `<fieldset><legend>Agents</legend><div class="scopes">${scopes}</div></fieldset>` : ""}
+  </article>`;
+}
+
 async function drawConnections() {
   const data = await api("/api/connections");
   state.connections = data;
   const rows = data.presets.map((preset) => {
     const saved = (data.connections || []).find((item) => item.id === preset.id);
+    if (preset.id === "gmail") return gmailCard(preset, saved, data);
     const status = preset.blocked ? "blocked" : (saved ? (saved.status === "saved" ? "saved, not started" : saved.status) : "available");
     const missing = saved && saved.missing && saved.missing.length ? `Needs ${saved.missing.join(", ")}` : "";
-    const scopes = saved ? state.agents.map((agent) => {
-      const checked = (saved.agents || []).includes(agent.id) ? "checked" : "";
-      return `<label><input type="checkbox" data-scope="${saved.id}" value="${agent.id}" ${checked}> ${escapeHtml(agent.name)}</label>`;
-    }).join("") : "";
+    const scopes = agentScopes(saved);
     return `<article class="connection">
       <header><strong>${escapeHtml(preset.title)}</strong><span class="status">${escapeHtml(status)}</span></header>
       <p>${escapeHtml(preset.note)}</p>
@@ -1283,6 +1329,41 @@ async function drawConnections() {
         await api("/api/connections", { method: "POST", body: JSON.stringify({ preset: button.dataset.preset }) });
         $("connection-error").textContent = "";
         await drawConnections();
+      } catch (error) {
+        $("connection-error").textContent = error.message;
+      }
+    });
+  }
+  for (const button of $("connection-list").querySelectorAll("[data-gmail-connect]")) {
+    button.addEventListener("click", async () => {
+      try {
+        const started = await api("/api/connections/gmail/connect", { method: "POST", body: "{}" });
+        if (started.authorize_url) {
+          window.location.href = started.authorize_url;
+          return;
+        }
+        $("connection-error").textContent = "Could not connect Gmail.";
+      } catch (error) {
+        $("connection-error").textContent = error.message;
+      }
+    });
+  }
+  for (const button of $("connection-list").querySelectorAll("[data-gmail-disconnect]")) {
+    button.addEventListener("click", async () => {
+      try {
+        await api("/api/connections/gmail/disconnect", { method: "POST", body: "{}" });
+        $("connection-error").textContent = "";
+        await drawConnections();
+      } catch (error) {
+        $("connection-error").textContent = error.message;
+      }
+    });
+  }
+  for (const button of $("connection-list").querySelectorAll("[data-gmail-telegram]")) {
+    button.addEventListener("click", async () => {
+      try {
+        await api("/api/connections/gmail/telegram", { method: "POST", body: "{}" });
+        $("connection-error").textContent = "Sent to Telegram.";
       } catch (error) {
         $("connection-error").textContent = error.message;
       }
@@ -1722,9 +1803,7 @@ async function boot({ fromLogin = false } = {}) {
   await loadCatalog();
   const tasks = await api("/api/tasks");
   const pending = [...(tasks.approvals || []), ...(tasks.tasks || [])];
-  $("tasks").innerHTML = pending.length
-    ? pending.map((item) => `<li>${escapeHtml(item.title || item.name || "task")}</li>`).join("")
-    : "<li>No pending approvals</li>";
+  $("tasks").innerHTML = approvalList(pending);
   await loadAccount();
   $("app").hidden = false;
   $("login").hidden = true;
@@ -1794,8 +1873,18 @@ async function restoreSession() {
   const epoch = ++sessionEpoch;
   const params = new URLSearchParams(window.location.search);
   const flag = params.get("login");
-  if (flag === "ok" || flag === "failed") {
+  const openConnections = params.get("conexoes");
+  const gmailFailed = params.get("gmail") === "failed";
+  const oauthFailed = params.get("oauth") === "failed";
+  if (flag === "ok" || flag === "failed" || flag === "required" || openConnections) {
     history.replaceState(null, "", window.location.pathname);
+  }
+  if (flag === "required") {
+    $("boot-loading").hidden = true;
+    $("login").hidden = false;
+    $("app").hidden = true;
+    $("login-error").textContent = "Sign in to connect Gmail.";
+    return;
   }
   if (flag === "failed") {
     $("boot-loading").hidden = true;
@@ -1808,6 +1897,11 @@ async function restoreSession() {
     await boot({ fromLogin });
     if (epoch !== sessionEpoch) return;
     if (fromLogin) setLoginBusy(false);
+    if (openConnections) {
+      await showConnections();
+      if (gmailFailed) $("connection-error").textContent = "Could not connect Gmail.";
+      else if (oauthFailed) $("connection-error").textContent = "Could not finish that connection.";
+    }
   } catch (error) {
     if (epoch !== sessionEpoch) return;
     if (fromLogin) setLoginBusy(false);
@@ -2639,9 +2733,7 @@ async function openSettings() {
     $("cfg-models").innerHTML = providers.map((item) => `<li>${escapeHtml(item.label || item.id)}: ${escapeHtml(item.status || (item.connected ? "Connected" : "Not connected"))}</li>`).join("") || "<li>No providers</li>";
     fillAgentModelSelects($("cfg-principal"), $("cfg-qa"), native.models);
     const pending = [...(tasks.approvals || []), ...(tasks.tasks || [])];
-    $("tasks").innerHTML = pending.length
-      ? pending.map((item) => `<li>${escapeHtml(item.title || item.name || "task")}</li>`).join("")
-      : "<li>No pending approvals</li>";
+    $("tasks").innerHTML = approvalList(pending);
     $("cfg-error").textContent = "";
     const usageHost = $("usage-host");
     if (usageHost) {
@@ -2938,7 +3030,7 @@ $("captain-dispatch").addEventListener("submit", async (event) => {
   }
 });
 
-$("open-connections").addEventListener("click", async () => {
+async function showConnections() {
   document.body.dataset.agent = "";
   const body = chatBody();
   if (body) body.hidden = true;
@@ -2949,13 +3041,17 @@ $("open-connections").addEventListener("click", async () => {
   $("connections").hidden = false;
   $("agent-name").textContent = "Connections";
   $("agent-desc").textContent = "MCP, presets, and REST tokens";
+  $("connection-error").textContent = "";
   try {
     await drawConnections();
-    $("connection-error").textContent = "";
   } catch (error) {
     $("connection-error").textContent = error.message;
   }
   $("sidebar").classList.remove("is-open");
+}
+
+$("open-connections").addEventListener("click", () => {
+  showConnections();
 });
 $("google-client").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -2992,6 +3088,23 @@ $("telegram-secrets").addEventListener("submit", async (event) => {
     $("telegram-phone").value = "";
   }
 });
+document.body.addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-approval]");
+  if (!button) return;
+  button.disabled = true;
+  try {
+    await api(`/api/approvals/${button.dataset.approval}/decide`, {
+      method: "POST",
+      body: JSON.stringify({ decision: button.dataset.decision }),
+    });
+    if (!$("connections").hidden) await drawConnections();
+    if (!$("settings").hidden) await openSettings();
+  } catch (error) {
+    const slot = !$("connections").hidden ? $("connection-error") : $("cfg-error");
+    if (slot) slot.textContent = error.message;
+  }
+});
+
 $("google-paste").addEventListener("submit", async (event) => {
   event.preventDefault();
   const redirect = $("google-redirect").value.trim();

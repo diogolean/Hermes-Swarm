@@ -234,11 +234,14 @@ def test_panel_setup_stores_google_and_telegram_without_echoing_them(tmp_path: P
             method="POST",
             headers=headers,
         )
-        with urllib.request.urlopen(connect) as response:
-            started = json.loads(response.read().decode())
-        assert started["desktop"] is True
-        assert "127.0.0.1:53682" in unquote(started["authorize_url"])
-        assert google_value not in started["authorize_url"]
+        try:
+            urllib.request.urlopen(connect)
+            raise AssertionError("gmail connect used the desktop client")
+        except urllib.error.HTTPError as error:
+            refused = error.read().decode()
+        assert google_value not in refused
+        assert "127.0.0.1:53682" not in refused
+        assert "panel Google sign-in client" in refused
         telegram = urllib.request.Request(
             f"http://127.0.0.1:{port}/api/connections/telegram-secrets",
             data=json.dumps({"api_id": "123456", "api_hash": telegram_value, "phone": phone_value}).encode(),

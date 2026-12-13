@@ -10,7 +10,7 @@ from pathlib import Path
 
 from hermes_swarm.bot_agents import Agent
 from hermes_swarm.bot_ui import AgentDirectory, make_server
-from hermes_swarm.google_connect import load_google_client, write_hermes_token
+from hermes_swarm.google_connect import load_google_client
 from hermes_swarm.hermes_transcript import (
     append_turn,
     bind_thread,
@@ -319,7 +319,7 @@ def test_panel_reply_is_written_onto_the_telegram_session(tmp_path: Path, monkey
     gateway.shutdown()
 
 
-def test_google_client_file_and_token_file_stay_unprinted(tmp_path: Path):
+def test_google_client_file_stays_unprinted_and_plaintext_token_is_not_written(tmp_path: Path):
     client = tmp_path / "google-client.json"
     client.write_text(
         json.dumps({"installed": {"client_id": "desktop-client", "client_secret": "desktop-secret"}}),
@@ -328,10 +328,5 @@ def test_google_client_file_and_token_file_stay_unprinted(tmp_path: Path):
     found_id, found_secret = load_google_client(client, lambda _name: "")
     assert found_id == "desktop-client"
     assert found_secret == "desktop-secret"
-    home = tmp_path / "hermes"
-    write_hermes_token(home, found_id, found_secret, "access-token", "refresh-token")
-    path = home / "google_token.json"
-    assert oct(path.stat().st_mode & 0o777) == "0o600"
-    stored = json.loads(path.read_text(encoding="utf-8"))
-    assert stored["type"] == "authorized_user"
-    assert stored["refresh_token"] == "refresh-token"
+    assert not (tmp_path / "google_token.json").exists()
+    assert not hasattr(__import__("hermes_swarm.google_connect", fromlist=["write_hermes_token"]), "write_hermes_token")
