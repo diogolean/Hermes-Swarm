@@ -1,4 +1,4 @@
-const CACHE = "swarm-bot-24";
+const CACHE = "swarm-bot-25";
 let tookOver = false;
 
 self.addEventListener("install", () => {

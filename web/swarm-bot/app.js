@@ -786,6 +786,13 @@ function agentDot(agent) {
   return "";
 }
 
+function railTopId() {
+  const known = new Set(state.agents.map((agent) => agent.id));
+  const talked = recentIds().find((id) => known.has(id));
+  if (talked) return talked;
+  return state.agents[0] ? state.agents[0].id : "";
+}
+
 function agentRunning(agent) {
   const live = (state.agentLive || {})[agent.id] || {};
   return Boolean(live.running || (activeChat && activeChat.agent === agent.id));
@@ -795,13 +802,14 @@ function drawAgents(liftId) {
   $("agents").innerHTML = orderedAgents().map((agent) => {
     const preview = agent.preview || "";
     const dot = agentDot(agent);
-    const dotLabel = dot === "red" ? "Needs attention" : dot === "yellow" ? "New reply" : dot === "green" ? "Completed" : "";
+    const dotLabel = dot === "red" ? "Error or approval" : dot === "yellow" ? "Unseen reply" : dot === "green" ? "Completed" : "";
     const bars = agentRunning(agent)
       ? '<span class="think-bars" aria-label="Running"><i></i><i></i><i></i></span>'
       : "";
+    const openedBelow = agent.id === state.current && agent.id !== railTopId();
     return `
     <li class="agent-row${agent.id === liftId ? " is-lift" : ""}" data-id="${agent.id}">
-      <button class="agent agent-card ${agent.id === state.current ? "is-active" : ""} ${agent.archived ? "is-archived" : ""}" data-id="${agent.id}" type="button">
+      <button class="agent agent-card ${openedBelow ? "is-open" : ""} ${agent.archived ? "is-archived" : ""}" data-id="${agent.id}" type="button">
         <span class="avatar">${agent.avatar}${dot ? `<span class="status-dot is-${dot}" aria-label="${dotLabel}"></span>` : ""}</span>
         <span class="agent-copy"><strong>${escapeHtml(agent.name)}${bars}</strong>${preview ? `<span class="preview">${escapeHtml(preview)}</span>` : ""}</span>
       </button>
