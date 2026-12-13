@@ -64,13 +64,13 @@ _INSTALLED = (
         "name": "graphify",
         "kind": "skill",
         "title": "Graphify",
-        "blurb": "Read a repository through its code graph. CLI venv lives beside the Hermes home.",
+        "blurb": "Read a repository through its code graph. CLI venv lives beside the home directory.",
     },
     {
         "name": "omniroute",
         "kind": "program",
         "title": "OmniRoute",
-        "blurb": "Host user service on 127.0.0.1:20128. Not wired into Hermes. Containers cannot reach host loopback.",
+        "blurb": "Host user service on 127.0.0.1:20128. Not wired in. Containers cannot reach host loopback.",
     },
 )
 _LIST_KEYS = {
@@ -468,9 +468,9 @@ def _mutate(home: Path, agent_id: str, mutator, who: str, action: str, changes: 
 def _desired_mutation(lists: dict[str, list[str]], kind: str, name: str, enabled: bool) -> tuple[bool, bool]:
     before = _current_enabled(lists, kind, name)
     if kind == "program":
-        raise HermesSkillError("OmniRoute is not wired into Hermes")
+        raise HermesSkillError("OmniRoute is not wired in")
     if kind == "skill" and name in _ESSENTIAL and not enabled:
-        raise HermesSkillError("Hermes keeps the hermes-agent skill on")
+        raise HermesSkillError("The hermes-agent skill stays on")
     if kind == "plugin":
         enabled_set = set(lists["plugins.enabled"])
         disabled_set = set(lists["plugins.disabled"])
@@ -496,10 +496,10 @@ def _desired_mutation(lists: dict[str, list[str]], kind: str, name: str, enabled
 def set_enabled(home: Path, agent_id: str, item_id: str, enabled: bool, who: str, action: str = "set") -> dict[str, Any]:
     kind, name = _parse_id(item_id)
     if kind == "program" or name == "omniroute":
-        raise HermesSkillError("OmniRoute stays off until it is wired into Hermes")
+        raise HermesSkillError("OmniRoute stays off until it is wired in")
     known = {row["name"] for row in _INSTALLED} | {item["name"] for item in discover(home)}
     if name not in known and name not in _ESSENTIAL:
-        raise HermesSkillError("skill was not found in the Hermes home")
+        raise HermesSkillError("skill was not found on this host")
     recorded: list[tuple[str, str, bool, bool]] = []
 
     def mutate(lists: dict[str, list[str]]) -> None:
@@ -659,7 +659,7 @@ def discover(home: Path) -> list[dict[str, Any]]:
                 "category": category,
                 "description": (meta.get("description") or "")[:240],
                 "version": (meta.get("version") or "")[:40],
-                "source": (meta.get("source") or meta.get("author") or category or "Hermes")[:160],
+                "source": (meta.get("source") or meta.get("author") or category or "built-in")[:160],
                 "path": rel,
                 "present": True,
                 "wired": True,
@@ -699,7 +699,7 @@ def discover(home: Path) -> list[dict[str, Any]]:
                 "category": "",
                 "description": (meta.get("description") or "")[:240],
                 "version": (meta.get("version") or "")[:40],
-                "source": (meta.get("author") or "Hermes plugin")[:160],
+                "source": (meta.get("author") or "plugin")[:160],
                 "path": child.relative_to(home).as_posix(),
                 "present": True,
                 "wired": True,
@@ -718,7 +718,7 @@ def _installed_row(home: Path, spec: dict[str, str], discovered: dict[str, dict[
         "category": (found or {}).get("category") or "",
         "description": (found or {}).get("description") or spec["blurb"],
         "version": (found or {}).get("version") or "",
-        "source": (found or {}).get("source") or "installed on this Hermes host",
+        "source": (found or {}).get("source") or "installed on this host",
         "path": (found or {}).get("path") or "",
         "present": bool(found) or spec["kind"] == "program",
         "wired": spec["kind"] != "program",
@@ -761,9 +761,9 @@ def catalog(home: Path, agent_id: str = "") -> dict[str, Any]:
         row["locked"] = row["name"] in _ESSENTIAL or row["kind"] == "program"
         row["reason"] = ""
         if row["name"] in _ESSENTIAL:
-            row["reason"] = "Hermes keeps this skill on."
+            row["reason"] = "This skill stays on."
         elif row["kind"] == "program":
-            row["reason"] = "Shown as available. Off, because it is not wired into Hermes."
+            row["reason"] = "Shown as available. Off, because it is not wired in."
         if lists is None:
             row["enabled"] = None
             continue

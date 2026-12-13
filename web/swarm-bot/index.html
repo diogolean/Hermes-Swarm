@@ -80,6 +80,14 @@
           <button id="new-agent" type="button">New agent</button>
         </div>
       </div>
+      <div id="account" class="sidebar-account">
+        <div class="account-mark" id="account-mark" aria-hidden="true"></div>
+        <div class="account-copy">
+          <strong id="account-name"></strong>
+          <span id="account-id"></span>
+        </div>
+        <button id="sign-out" type="button">Sign out</button>
+      </div>
       <div id="sidebar-resizer" class="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar"></div>
     </aside>
     <input id="agent-icon" type="file" accept="image/png,image/webp,image/jpeg" hidden>
@@ -314,7 +322,7 @@
       </section>
       <section id="skills-page" class="connections" hidden>
         <h2>Skills</h2>
-        <p class="hint">Hermes skills, plugins, and programs on this host. Switches for each agent are in the agent panel. A change is picked up on that agent's next turn. This does not restart Hermes.</p>
+        <p class="hint">Skills, plugins, and programs on this host. Switches for each agent are in the agent panel. A change is picked up on that agent's next turn. This does not restart the gateway.</p>
         <div id="skills-catalog"></div>
         <section class="connection">
           <h3>Change log</h3>

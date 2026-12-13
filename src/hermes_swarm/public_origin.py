@@ -14,6 +14,7 @@ PUBLIC_HOST = "herdz.diogolean.com"
 TAILSCALE_HOST = "hermes-swarm.tail4bd83a.ts.net"
 PUBLIC_ORIGIN = "https://herdz.diogolean.com"
 TAILSCALE_ORIGIN = "https://hermes-swarm.tail4bd83a.ts.net:8443"
+SESSION_MAX_AGE = 30 * 24 * 60 * 60
 
 _LOCAL = {"127.0.0.1", "localhost"}
 _ALLOWED = {PUBLIC_HOST, TAILSCALE_HOST, *_LOCAL}
@@ -106,9 +107,8 @@ def session_cookie(token: str, *, https: bool, clear: bool = False) -> str:
         "HttpOnly",
         "SameSite=Lax",
         "Path=/",
+        "Max-Age=0" if clear else f"Max-Age={SESSION_MAX_AGE}",
     ]
-    if clear:
-        parts.append("Max-Age=0")
     if https:
         parts.append("Secure")
     return "; ".join(parts)

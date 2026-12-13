@@ -301,6 +301,7 @@ def test_google_login_maps_to_the_owner_session(tmp_path: Path):
         assert "HttpOnly" in cookie
         assert "SameSite=Lax" in cookie
         assert "Secure" in cookie
+        assert "Max-Age=2592000" in cookie
         assert PANEL_VALUE not in cookie
         token = cookie.split(";", 1)[0].split("=", 1)[1]
         assert read_session(b"session-secret", token) == USERNAME

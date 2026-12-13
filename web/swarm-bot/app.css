@@ -281,6 +281,27 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 .agent .preview { font-size: 12.5px; color: #8a8a8a; font-weight: 400; line-height: 1.2; }
 .unread-dot { width: 8px; height: 8px; border-radius: 50%; background: #4c8dff; flex: 0 0 auto; }
 .sidebar-foot { position: relative; display: flex; gap: 4px; align-items: center; padding: 8px 4px 2px; }
+.sidebar-account {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+  margin-top: 6px; padding: 8px 6px 2px; border-top: 1px solid var(--sidebar-line);
+}
+.account-mark {
+  width: 28px; height: 28px; border-radius: 50%; flex: 0 0 auto;
+  display: grid; place-items: center; background: #161616; color: #f2f2f2;
+  font-size: 12px; font-weight: 650;
+}
+.account-copy { min-width: 0; flex: 1; display: grid; line-height: 1.2; }
+.account-copy strong, .account-copy span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-copy strong { font-size: 13px; font-weight: 650; }
+.account-copy span { font-size: 11px; color: #8a8a8a; }
+#sign-out {
+  border: 0; background: transparent; color: #9a9a9a; font-size: 12px;
+  padding: 6px 8px; border-radius: 8px; flex: 0 0 auto;
+}
+#sign-out:hover { background: rgba(255, 255, 255, 0.06); color: #f2f2f2; }
+.app.is-rail .sidebar-account { flex-direction: column; gap: 4px; padding-inline: 2px; }
+.app.is-rail .account-copy { display: none; }
+.app.is-rail #sign-out { font-size: 11px; padding: 4px 6px; }
 .foot-btn, #new-agent {
   width: 40px; height: 40px; border: 0; border-radius: 12px; background: transparent; color: #d5e2e6;
   display: grid; place-items: center; font-size: 1.4rem; line-height: 1;
@@ -1330,6 +1351,10 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 :root[data-theme="light"] .send-status { color: var(--text); }
 :root[data-theme="light"] .foot-btn { color: var(--muted); }
 :root[data-theme="light"] .foot-btn:hover { background: rgba(0, 0, 0, 0.06); color: var(--text); }
+:root[data-theme="light"] .account-mark { background: var(--surface-2); color: var(--text); }
+:root[data-theme="light"] .account-copy span,
+:root[data-theme="light"] #sign-out { color: var(--muted); }
+:root[data-theme="light"] #sign-out:hover { background: rgba(0, 0, 0, 0.06); color: var(--text); }
 .token-once { font-family: ui-monospace, SFMono-Regular, monospace; word-break: break-all; }
 .captain-status.is-online { color: var(--herdz-turquoise, #9ff6fb); }
 .captain-meta { color: var(--muted); font-size: 12px; }
@@ -1350,6 +1375,8 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
   .app.is-rail .agent { justify-content: flex-start; }
   .app.is-rail #agent-filter-wrap:not([hidden]) { display: block !important; }
   .app.is-rail .sidebar-top { justify-content: flex-end; }
+  .app.is-rail .sidebar-account { flex-direction: row; }
+  .app.is-rail .account-copy { display: grid; }
   .chat-bar { flex-wrap: wrap; padding: 8px 10px; gap: 8px; }
   .model-switch { margin-left: 0; max-width: none; flex: 1 1 140px; min-width: 0; }
   .model-pill--active { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
