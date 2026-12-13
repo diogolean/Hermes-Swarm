@@ -1725,6 +1725,7 @@ async function boot({ fromLogin = false } = {}) {
   $("tasks").innerHTML = pending.length
     ? pending.map((item) => `<li>${escapeHtml(item.title || item.name || "task")}</li>`).join("")
     : "<li>No pending approvals</li>";
+  await loadAccount();
   $("app").hidden = false;
   $("login").hidden = true;
   if (!fromLogin) {
@@ -1738,36 +1739,88 @@ function setLoginBusy(busy) {
   $("login-loading").hidden = !busy;
 }
 
+function showAccount(user) {
+  const name = (user && user.name) || "";
+  const detail = (user && (user.email || user.username)) || "";
+  const title = $("account-name");
+  const id = $("account-id");
+  const mark = $("account-mark");
+  if (title) title.textContent = name;
+  if (id) id.textContent = detail;
+  if (mark) mark.textContent = (name.trim().charAt(0) || detail.trim().charAt(0) || "").toUpperCase();
+}
+
+async function loadAccount() {
+  try {
+    showAccount(await api("/api/me"));
+  } catch (error) {
+    /* a valid agent list is enough to open the panel */
+  }
+}
+
+let sessionEpoch = 0;
+
 $("login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = new FormData(event.target);
   $("login-error").textContent = "";
   setLoginBusy(true);
+  const epoch = ++sessionEpoch;
   try {
     await api("/api/login", { method: "POST", body: JSON.stringify({ username: form.get("username"), password: form.get("password") }) });
     await boot({ fromLogin: true });
+    if (epoch !== sessionEpoch) return;
     setLoginBusy(false);
   } catch (error) {
+    if (epoch !== sessionEpoch) return;
     setLoginBusy(false);
     $("login-error").textContent = "Sign in failed";
   }
 });
 
-(function resumeGoogleLogin() {
+$("sign-out").addEventListener("click", async () => {
+  const button = $("sign-out");
+  button.disabled = true;
+  try {
+    await api("/api/logout", { method: "POST", body: "{}" });
+    window.location.assign("/");
+  } catch (error) {
+    button.disabled = false;
+    $("login-error").textContent = "Sign out failed";
+  }
+});
+
+async function restoreSession() {
+  const epoch = ++sessionEpoch;
   const params = new URLSearchParams(window.location.search);
   const flag = params.get("login");
-  if (flag !== "ok" && flag !== "failed") return;
-  history.replaceState(null, "", window.location.pathname);
+  if (flag === "ok" || flag === "failed") {
+    history.replaceState(null, "", window.location.pathname);
+  }
   if (flag === "failed") {
+    $("boot-loading").hidden = true;
     $("login-error").textContent = "Sign in failed";
     return;
   }
-  setLoginBusy(true);
-  boot({ fromLogin: true }).then(() => setLoginBusy(false)).catch(() => {
-    setLoginBusy(false);
-    $("login-error").textContent = "Sign in failed";
-  });
-})();
+  const fromLogin = flag === "ok";
+  if (fromLogin) setLoginBusy(true);
+  try {
+    await boot({ fromLogin });
+    if (epoch !== sessionEpoch) return;
+    if (fromLogin) setLoginBusy(false);
+  } catch (error) {
+    if (epoch !== sessionEpoch) return;
+    if (fromLogin) setLoginBusy(false);
+    $("boot-loading").hidden = true;
+    $("app").hidden = true;
+    $("login").hidden = false;
+    if (fromLogin || !error || error.status !== 401) {
+      $("login-error").textContent = fromLogin ? "Sign in failed" : "Could not restore the session";
+    }
+  }
+}
+
+restoreSession();
 
 const pendingFiles = [];
 
@@ -3425,7 +3478,7 @@ function skillsHtml(data) {
   const names = [...enabled, ...disabled].filter((name) => matchesQuery(name));
   const tools = names.map((name) => `
     <label class="lib-row"><input type="checkbox" data-tool="${escapeHtml(name)}" ${enabled.has(name) ? "checked" : ""}> <span>${escapeHtml(name)}</span></label>`).join("");
-  return `<section class="info-card" id="hermes-skill-card"><h3>Hermes skills</h3><p class="hint">Native Hermes skills and the ones installed on this host. A switch applies on the next turn.</p><div id="hermes-skill-host"><p class="hint">Loading…</p></div></section>
+  return `<section class="info-card" id="hermes-skill-card"><p class="hint">A switch applies on the next turn.</p><div id="hermes-skill-host"><p class="hint">Loading…</p></div></section>
     <section class="info-card"><h3>Profile skills</h3>${skills || `<p class="hint">No profile skills installed.</p>`}</section>
     <section class="info-card"><h3>Tool access</h3>${tools || `<p class="hint">No toolsets available.</p>`}</section>`;
 }
@@ -3436,8 +3489,8 @@ function skillMeta(item) {
 
 function skillGroupsHtml(data, toggles) {
   const groups = [
-    ["installed", "Installed by us", data.installed || []],
-    ["native", "Native (Hermes)", data.native || []],
+    ["installed", "Custom", data.installed || []],
+    ["native", "Native", data.native || []],
   ];
   return groups.map(([id, title, rows]) => {
     const visible = rows.filter((item) => matchesQuery(`${item.title} ${item.name} ${item.description} ${item.path}`));
@@ -3502,7 +3555,7 @@ async function openSkills() {
   stopCaptains();
   $("skills-page").hidden = false;
   $("agent-name").textContent = "Skills";
-  $("agent-desc").textContent = "Hermes skills, plugins, and programs";
+  $("agent-desc").textContent = "Skills, plugins, and programs";
   $("sidebar").classList.remove("is-open");
   try {
     const data = await api("/api/hermes-skills");

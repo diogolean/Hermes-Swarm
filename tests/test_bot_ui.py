@@ -706,3 +706,87 @@ def test_staged_zip_is_unpacked_before_the_model_replies(tmp_path: Path, monkeyp
     assert progress["phase"]
     server.shutdown()
     gateway.shutdown()
+
+
+def test_owner_session_lasts_thirty_days_and_sign_out_revokes_it(tmp_path: Path):
+    import time
+
+    from hermes_swarm.bot_ui import read_session, sign_session
+    from hermes_swarm.public_origin import SESSION_MAX_AGE
+
+    secret = b"session-secret"
+    issued = 1_700_000_000
+    token = sign_session(secret, "diogo", now=issued)
+    assert read_session(secret, token, now=issued + 60 * 60 * 12 + 1) == "diogo"
+    assert read_session(secret, token, now=issued + SESSION_MAX_AGE - 1) == "diogo"
+    with pytest.raises(BotUIError):
+        read_session(secret, token, now=issued + SESSION_MAX_AGE)
+    assert SESSION_MAX_AGE == 30 * 24 * 60 * 60
+
+    home = tmp_path / "home"
+    directory = AgentDirectory(tmp_path / "agents.json", tmp_path / "sessions.json", hermes_home=home)
+    server = make_server("127.0.0.1", 0, directory, "ui-pass", secret, "http://127.0.0.1:9", "", hermes_home=home)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+
+    def call(path: str, payload: dict | None = None, cookie: str = "", method: str = "GET"):
+        data = None if payload is None else json.dumps(payload).encode()
+        req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, method=method)
+        if payload is not None:
+            req.add_header("Content-Type", "application/json")
+        if cookie:
+            req.add_header("Cookie", cookie)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as response:
+                return response.status, response.read().decode(), response.headers.get("Set-Cookie") or ""
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read().decode(), exc.headers.get("Set-Cookie") or ""
+
+    try:
+        status, _body, _cookie = call("/api/me")
+        assert status == 401
+        status, body, cookie = call("/api/login", {"username": "diogo", "password": "ui-pass"}, method="POST")
+        assert status == 200
+        assert "ui-pass" not in body
+        assert "ui-pass" not in cookie
+        assert "HttpOnly" in cookie
+        assert "SameSite=Lax" in cookie
+        assert "Max-Age=2592000" in cookie
+        assert "Secure" not in cookie
+        pair = cookie.split(";", 1)[0]
+        status, body, _cookie = call("/api/me", cookie=pair)
+        assert status == 200
+        me = json.loads(body)
+        assert me["username"] == "diogo"
+        assert me["name"] == "Diogo"
+        assert "ui-pass" not in body
+        status, body, cleared = call("/api/logout", {}, pair, "POST")
+        assert status == 200
+        assert "Max-Age=0" in cleared
+        assert "ui-pass" not in body
+        status, _body, _cookie = call("/api/me", cookie=pair)
+        assert status == 401
+        time.sleep(1.1)
+        status, _body, again = call("/api/login", {"username": "diogo", "password": "ui-pass"}, method="POST")
+        assert status == 200
+        fresh = again.split(";", 1)[0]
+        status, body, _cookie = call("/api/me", cookie=fresh)
+        assert status == 200
+        assert json.loads(body)["name"] == "Diogo"
+        page = (repo_root() / "web/swarm-bot/index.html").read_text(encoding="utf-8")
+        script = (repo_root() / "web/swarm-bot/app.js").read_text(encoding="utf-8")
+        worker = (repo_root() / "web/swarm-bot/sw.js").read_text(encoding="utf-8")
+        assert 'id="account"' in page
+        assert 'id="sign-out"' in page
+        assert "Hermes skills" not in page
+        assert "restart Hermes" not in page
+        assert "async function restoreSession(" in script
+        assert "restoreSession();" in script
+        assert "Installed by us" not in script
+        assert "Native (Hermes)" not in script
+        assert "Hermes skills" not in script
+        assert '"Custom"' in script
+        assert '"Native"' in script
+        assert 'const CACHE = "swarm-bot-23"' in worker
+    finally:
+        server.shutdown()

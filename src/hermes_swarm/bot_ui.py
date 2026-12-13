@@ -47,6 +47,7 @@ from hermes_swarm.bot_agents import (
 )
 from hermes_swarm.connections import Catalog, ConnectionError
 from hermes_swarm.paths import repo_root
+from hermes_swarm.public_origin import SESSION_MAX_AGE
 from hermes_swarm.model_catalog import CatalogError
 from hermes_swarm.attachments import AttachmentError
 from hermes_swarm.ui_reverse import (
@@ -87,7 +88,7 @@ def read_session(secret: bytes, token: str, now: int | None = None) -> str:
     except ValueError as exc:
         raise BotUIError("sign in required") from exc
     current = int(time.time() if now is None else now)
-    if current - issued > 60 * 60 * 12 or issued > current + 30:
+    if current - issued >= SESSION_MAX_AGE or issued > current + 30:
         raise BotUIError("sign in required")
     expected = hmac.new(secret, f"{username}.{issued}".encode(), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(expected, digest):
@@ -840,7 +841,62 @@ class BotHandler(BaseHTTPRequestHandler):
         return data
 
     def _user(self) -> str:
-        return read_session(self.secret, _cookie(self.headers.get("Cookie") or ""))
+        token = _cookie(self.headers.get("Cookie") or "")
+        username = read_session(self.secret, token)
+        issued = int(token.split(".")[1])
+        if issued < self._session_cutoff():
+            raise BotUIError("sign in required")
+        return username
+
+    def _session_cutoff(self) -> int:
+        path = getattr(self, "session_revoke_path", None)
+        if path is None:
+            return 0
+        file_path = Path(path)
+        if not file_path.is_file():
+            return 0
+        try:
+            return int(file_path.read_text(encoding="utf-8").strip() or "0")
+        except (OSError, ValueError):
+            return 0
+
+    def _revoke_sessions(self, issued: int) -> None:
+        path = getattr(self, "session_revoke_path", None)
+        if path is None:
+            return
+        file_path = Path(path)
+        cutoff = max(self._session_cutoff(), int(issued) + 1)
+        try:
+            file_path.parent.mkdir(parents=True, exist_ok=True)
+            file_path.write_text(f"{cutoff}\n", encoding="utf-8")
+            file_path.chmod(0o600)
+            _give_to_bot_owner(file_path)
+        except OSError:
+            return
+
+    def _account(self) -> dict[str, str]:
+        username = self._user()
+        name = username[:1].upper() + username[1:] if username else ""
+        payload = {"username": username, "name": name}
+        emails = sorted(self._allowed_emails())
+        if len(emails) == 1:
+            payload["email"] = emails[0]
+        return payload
+
+    def _logout(self) -> None:
+        from hermes_swarm.public_origin import request_is_https, session_cookie
+
+        token = _cookie(self.headers.get("Cookie") or "")
+        try:
+            read_session(self.secret, token)
+            self._revoke_sessions(int(token.split(".")[1]))
+        except (BotUIError, ValueError):
+            pass
+        self._json(
+            200,
+            {"ok": True},
+            {"Set-Cookie": session_cookie("", https=request_is_https(self.headers), clear=True)},
+        )
 
     def do_GET(self) -> None:
         path = urlparse(self.path).path
@@ -858,6 +914,9 @@ class BotHandler(BaseHTTPRequestHandler):
                 self._herdz_google_finish()
                 return
             self._google_callback()
+            return
+        if path == "/api/me":
+            self._guard(lambda: self._json(200, self._account()))
             return
         if path == "/api/agents":
             self._guard(lambda: self._json(200, {"agents": self.directory.list_public(), "models": list(MODELS), "default_model": FLASH_MODEL}))
@@ -980,9 +1039,7 @@ class BotHandler(BaseHTTPRequestHandler):
                 self._ask()
                 return
             if path == "/api/logout":
-                from hermes_swarm.public_origin import request_is_https, session_cookie
-
-                self._json(200, {"ok": True}, {"Set-Cookie": session_cookie("", https=request_is_https(self.headers), clear=True)})
+                self._logout()
                 return
             self._user()
             if path == "/api/agents":
@@ -3311,6 +3368,7 @@ def make_server(
     from hermes_swarm.herdz_google import LoginGate
 
     Bound.login_gate = LoginGate()
+    Bound.session_revoke_path = state_dir / "session-revoked"
     Bound.mcp_sessions = {}
     Bound.hub_answer = None
     server = ThreadingHTTPServer((host, port), Bound)
