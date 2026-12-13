@@ -95,13 +95,14 @@ def ensure_profile_provider(home: Path, profile: str, api_key: str) -> None:
     config.write_text(updated if updated.endswith("\n") else updated + "\n", encoding="utf-8")
     config.chmod(0o600)
     _own(config)
+    from hermes_swarm.secret_files import write_secret_text
+
     env_path = folder / ".env"
     lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.is_file() else []
     prefix = KEY_NAME + "="
     kept = [line for line in lines if not line.startswith(prefix) and not line.startswith("export " + prefix)]
     kept.append(prefix + key)
-    env_path.write_text("\n".join(kept) + "\n", encoding="utf-8")
-    env_path.chmod(0o600)
+    write_secret_text(env_path, "\n".join(kept) + "\n")
     _own(env_path)
 
 
@@ -111,6 +112,9 @@ def resolve_gateway_api_key(home: Path, key_file: Path | None = None) -> str:
     if preferred:
         return preferred
     if key_file is not None and key_file.is_file():
+        from hermes_swarm.secret_files import tighten_secret_file
+
+        tighten_secret_file(key_file)
         text = key_file.read_text(encoding="utf-8").strip()
         if text and "\n" not in text and "\r" not in text:
             return text
@@ -129,13 +133,14 @@ def ensure_profile_gateway_key(home: Path, profile: str, gateway_key: str) -> No
     config = folder / "config.yaml"
     if config.is_file() and key in config.read_text(encoding="utf-8"):
         raise ProfileProviderError(f"{profile} config must not contain the gateway key")
+    from hermes_swarm.secret_files import write_secret_text
+
     env_path = folder / ".env"
     lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.is_file() else []
     prefix = GATEWAY_KEY_NAME + "="
     kept = [line for line in lines if not line.startswith(prefix) and not line.startswith("export " + prefix)]
     kept.append(prefix + key)
-    env_path.write_text("\n".join(kept) + "\n", encoding="utf-8")
-    env_path.chmod(0o600)
+    write_secret_text(env_path, "\n".join(kept) + "\n")
     _own(env_path)
 
 

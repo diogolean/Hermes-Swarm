@@ -6,7 +6,6 @@ placed in an error message.
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Callable
 
@@ -27,21 +26,21 @@ def save_telegram_credentials(path: Path, api_id: str, api_hash: str, phone: str
     local = number[1:] if number.startswith("+") else number
     if len(number) > 20 or not local.isdigit() or any(char in number for char in "\n\r\x00 "):
         raise ConnectionError("telegram login failed")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
+    from hermes_swarm.secret_files import write_secret_text
+
+    write_secret_text(
+        path,
         f"TELEGRAM_API_ID={ident}\nTELEGRAM_API_HASH={digest}\nTELEGRAM_PHONE={number}\n",
-        encoding="utf-8",
     )
-    os.chmod(path, 0o600)
 
 
 def store_user_session(path: Path, session: str) -> None:
     text = session.strip()
     if len(text) < 8 or any(char in text for char in "\n\r"):
         raise ConnectionError("telegram login failed")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text + "\n", encoding="utf-8")
-    os.chmod(path, 0o600)
+    from hermes_swarm.secret_files import write_secret_text
+
+    write_secret_text(path, text + "\n")
 
 
 def begin_telegram_login(api_id: str, api_hash: str, phone: str, store) -> None:

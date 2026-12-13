@@ -9,7 +9,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import os
 import secrets
 import threading
 from dataclasses import dataclass
@@ -21,6 +20,7 @@ from urllib.request import Request
 from cryptography.fernet import Fernet, InvalidToken
 
 from hermes_swarm.connections import ConnectionError
+from hermes_swarm.secret_files import create_secret_exclusive, tighten_secret_file, write_secret_bytes
 
 
 @dataclass(frozen=True)
@@ -167,17 +167,18 @@ class TokenStore:
 
     def _key(self) -> bytes:
         if self.key_path.is_file():
-            raw = self.key_path.read_bytes().strip()
-        else:
-            self.key_path.parent.mkdir(parents=True, exist_ok=True)
-            raw = Fernet.generate_key()
-            self.key_path.write_bytes(raw + b"\n")
-            os.chmod(self.key_path, 0o600)
+            tighten_secret_file(self.key_path)
+            return self.key_path.read_bytes().strip()
+        raw = Fernet.generate_key()
+        if not create_secret_exclusive(self.key_path, raw + b"\n"):
+            tighten_secret_file(self.key_path)
+            return self.key_path.read_bytes().strip()
         return raw
 
     def _read(self) -> dict:
         if not self.path.is_file():
             return {}
+        tighten_secret_file(self.path)
         try:
             raw = self._fernet.decrypt(self.path.read_bytes())
         except InvalidToken as exc:
@@ -186,9 +187,7 @@ class TokenStore:
         return payload if isinstance(payload, dict) else {}
 
     def _write(self, data: dict) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_bytes(self._fernet.encrypt(json.dumps(data).encode()))
-        os.chmod(self.path, 0o600)
+        write_secret_bytes(self.path, self._fernet.encrypt(json.dumps(data).encode()))
 
 
 def _origin(url: str) -> str:

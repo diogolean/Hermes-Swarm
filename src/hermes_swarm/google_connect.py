@@ -93,17 +93,20 @@ def save_google_client(path: Path, raw: str) -> None:
     client_secret = str(block.get("client_secret") or "").strip()
     if not client_id or not client_secret or any(char in client_id + client_secret for char in "\n\r"):
         raise ConnectionError("google oauth client is not configured")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
+    from hermes_swarm.secret_files import write_secret_text
+
+    write_secret_text(
+        path,
         json.dumps({"installed": {"client_id": client_id, "client_secret": client_secret}}) + "\n",
-        encoding="utf-8",
     )
-    path.chmod(0o600)
 
 
 def load_google_client(client_file: Path, values) -> tuple[str, str]:
     """Desktop client from the downloaded JSON, or from the two secret names."""
     if client_file.is_file():
+        from hermes_swarm.secret_files import tighten_secret_file
+
+        tighten_secret_file(client_file)
         try:
             payload = json.loads(client_file.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:

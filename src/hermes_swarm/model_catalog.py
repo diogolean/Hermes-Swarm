@@ -178,10 +178,10 @@ def save_provider_key(home: Path, provider: str, value: str) -> None:
         raise CatalogError("OpenRouter keys belong under OpenRouter, not OpenAI")
     if provider == "openrouter" and not cleaned.startswith("sk-or-") and not cleaned.startswith("sk-"):
         raise CatalogError("provider key is missing")
+    from hermes_swarm.secret_files import write_secret_text
+
     path = key_path(home, provider)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(cleaned + "\n", encoding="utf-8")
-    path.chmod(0o600)
+    write_secret_text(path, cleaned + "\n")
     invalidate_model_list_cache(home, provider)
 
 
@@ -194,6 +194,9 @@ def read_provider_key(home: Path, provider: str) -> str:
         return ""
     path = key_path(home, provider)
     if path.is_file():
+        from hermes_swarm.secret_files import tighten_secret_file
+
+        tighten_secret_file(path)
         value = path.read_text(encoding="utf-8").strip()
         if provider == "openai" and value.startswith("sk-or-"):
             return ""

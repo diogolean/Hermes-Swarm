@@ -368,6 +368,12 @@ class Catalog:
         self._load()
 
     def _load(self) -> None:
+        from hermes_swarm.secret_files import tighten_secret_file
+
+        if self.path.is_file():
+            tighten_secret_file(self.path)
+        if self.approvals_path.is_file():
+            tighten_secret_file(self.approvals_path)
         if self.path.is_file():
             raw = json.loads(self.path.read_text(encoding="utf-8"))
             for item in raw.get("connections", []):
@@ -380,7 +386,8 @@ class Catalog:
                 self.approvals[approval.id] = approval
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        from hermes_swarm.secret_files import write_secret_text
+
         payload = {
             "connections": [
                 {
@@ -401,11 +408,9 @@ class Catalog:
                 for item in self.connections.values()
             ]
         }
-        self.path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        os.chmod(self.path, 0o600)
+        write_secret_text(self.path, json.dumps(payload, indent=2) + "\n")
         decisions = {"approvals": [item.public() | {"decided_at": item.decided_at, "created_at": item.created_at} for item in self.approvals.values()]}
-        self.approvals_path.write_text(json.dumps(decisions, indent=2) + "\n", encoding="utf-8")
-        os.chmod(self.approvals_path, 0o600)
+        write_secret_text(self.approvals_path, json.dumps(decisions, indent=2) + "\n")
 
     def public(self) -> dict[str, Any]:
         self.expire()

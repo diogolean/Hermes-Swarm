@@ -4475,10 +4475,11 @@ def main() -> None:
     sessions = Path(os.environ.get("HERMES_SWARM_BOT_SESSIONS", "/srv/hermes/swarm-bot/session-models.json"))
     password = Path(os.environ.get("HERMES_SWARM_BOT_PASSWORD_FILE", "/srv/hermes/secrets/dashboard-password")).read_text(encoding="utf-8").strip()
     secret_path = Path(os.environ.get("HERMES_SWARM_BOT_SECRET_FILE", "/srv/hermes/secrets/bot-ui-session"))
+    from hermes_swarm.secret_files import create_secret_exclusive, tighten_secret_file
+
     if not secret_path.is_file():
-        secret_path.parent.mkdir(parents=True, exist_ok=True)
-        secret_path.write_text(os.urandom(32).hex(), encoding="utf-8")
-        secret_path.chmod(0o600)
+        create_secret_exclusive(secret_path, (os.urandom(32).hex() + "\n").encode())
+    tighten_secret_file(secret_path)
     directory = AgentDirectory(store, sessions)
     catalog = Catalog(Path(os.environ.get("HERMES_SWARM_CONNECTIONS", "/srv/hermes/swarm-bot/connections.json")))
     if os.environ.get("HERMES_SWARM_BOT_LIVE") == "1":

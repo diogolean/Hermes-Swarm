@@ -10,7 +10,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-import os
 import re
 import secrets
 import threading
@@ -109,6 +108,10 @@ class TokenStore:
         return None
 
     def _read(self) -> dict:
+        from hermes_swarm.secret_files import tighten_secret_file
+
+        if self.path.is_file():
+            tighten_secret_file(self.path)
         if not self.path.is_file():
             return {"tokens": []}
         try:
@@ -122,12 +125,9 @@ class TokenStore:
         return {"tokens": clean}
 
     def _write(self, payload: dict) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_suffix(".json.tmp")
-        temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        os.chmod(temporary, 0o600)
-        temporary.replace(self.path)
-        os.chmod(self.path, 0o600)
+        from hermes_swarm.secret_files import write_secret_text
+
+        write_secret_text(self.path, json.dumps(payload, indent=2) + "\n")
         try:
             _give_to_bot_owner(self.path)
         except OSError:

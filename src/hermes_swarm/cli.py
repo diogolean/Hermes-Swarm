@@ -334,6 +334,9 @@ def _file_secret(name: str) -> str:
     home = Path(os.environ.get("HERMES_SWARM_HOME", "/srv/hermes"))
     named = home / "secrets" / name.lower().replace("_", "-")
     if named.is_file():
+        from hermes_swarm.secret_files import tighten_secret_file
+
+        tighten_secret_file(named)
         return named.read_text(encoding="utf-8").strip()
     bundled = home / "secrets" / "hermes.env"
     if bundled.is_file():
