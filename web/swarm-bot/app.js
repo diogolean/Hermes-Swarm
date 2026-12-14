@@ -2974,9 +2974,9 @@ async function openRoster(mode) {
   if (council) council.setAttribute("aria-pressed", mode === "council" ? "true" : "false");
   if (swarm) swarm.setAttribute("aria-pressed", mode === "swarm" ? "true" : "false");
   if (menu) menu.hidden = false;
-  placeRosterMenu();
   if ($("message")) $("message").placeholder = mode === "swarm" ? "Swarm goal" : "Council prompt";
   try { await loadRoster(); } catch (error) { if ($("info-error")) $("info-error").textContent = error.message; }
+  placeRosterMenu();
   $("message")?.focus();
 }
 $("council-arm")?.addEventListener("click", async () => {
@@ -2994,12 +2994,14 @@ $("roster-add")?.addEventListener("click", () => {
   const host = $("roster-rows");
   if (host) host.append(rosterRow(null));
   rememberRoster();
+  placeRosterMenu();
 });
 $("roster-rows")?.addEventListener("click", (event) => {
   const button = event.target.closest("[data-roster-remove]");
   if (!button) return;
   button.closest(".roster-row")?.remove();
   rememberRoster();
+  placeRosterMenu();
 });
 $("roster-save")?.addEventListener("click", async () => {
   const name = window.prompt("Preset name");
