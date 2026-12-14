@@ -197,6 +197,7 @@ def run_council(
         return {
             **slot,
             "status": "error" if error and not text else "done",
+            "text": text,
             "output": text,
             "error": error[:160],
             "tokens": {

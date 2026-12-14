@@ -135,3 +135,15 @@ def test_register_uses_the_023_plugin_api():
     assert "herdz-connect" not in ctx.tools[0]["handler"]("captain-first-mate")
     assert ctx.commands == ["v4", "flash", "novoagente", "swarm", "council"]
     assert "pre_tool_call" in [name for name, _callback in ctx.hooks]
+
+
+def test_swarm_command_handler_runs(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERDZ_PROFILE_RUNNER", "skip")
+    plugin = _load(PLUGIN / "__init__.py", "swarm_bot_plugin_swarm_cmd")
+    handler = plugin._swarm_command(object())
+    assert handler("compare the notes") is None
+    started = handler("@research compare the notes", session_id="sess-1", turn_id="turn-1")
+    assert isinstance(started, str)
+    assert "Swarm started" in started
+    assert "[[herdz-swarm:" in started

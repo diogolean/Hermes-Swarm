@@ -6,7 +6,8 @@ model calls run ``parallel`` at a time (default 3). Profile runs, the same
 budget as Kanban, run ``kanban_processes`` at a time (default 2). The rest
 stay queued.
 
-Profile work uses ``hermes -p <profile> chat -q``, which loads that profile.
+Profile work uses ``hermes -p <profile> chat -Q -q``, which loads that profile.
+``-Q`` keeps the CLI banner out of the answer.
 The dispatcher allowlist is the same seven profiles. captain-first-mate is
 never accepted.
 """
@@ -183,7 +184,7 @@ def run_profile(profile: str, prompt: str, *, allowed: tuple[str, ...] = PROFILE
         return {"text": "", "error": "", "skipped": True}
     try:
         completed = subprocess.run(
-            ["hermes", "-p", name, "chat", "-q", prompt],
+            ["hermes", "-p", name, "chat", "-Q", "-q", prompt],
             check=False,
             capture_output=True,
             text=True,
@@ -223,7 +224,7 @@ def run_queued(
                 result = agent_call(row) if row.get("kind") == "agent" else model_call(row)
             except Exception as exc:
                 result = {"text": "", "error": type(exc).__name__}
-            text = str((result or {}).get("text") or "").strip()
+            text = str((result or {}).get("text") or (result or {}).get("output") or "").strip()
             error = str((result or {}).get("error") or "")
             if "DSML" in text.upper():
                 text = "Tool call"

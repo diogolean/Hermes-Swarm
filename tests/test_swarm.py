@@ -282,8 +282,9 @@ def test_config_script_accepts_live_indent_and_edits_general(tmp_path: Path):
     apply_home(cli_home)
     copied = yaml.safe_load(cli.read_text(encoding="utf-8"))
     assert copied["platform_toolsets"]["cli"] == ["web", "file", "memory", "terminal"]
-    assert copied["platform_toolsets"]["api_server"][:4] == ["web", "file", "memory", "terminal"]
-    assert copied["platform_toolsets"]["api_server"][-1] == "delegation"
+    api_names = copied["platform_toolsets"]["api_server"]
+    assert "terminal" in api_names and "browser" in api_names
+    assert {"web", "file", "memory", "delegation"} <= set(api_names)
     research = yaml.safe_load((kept / "config.yaml").read_text(encoding="utf-8"))
     assert research["platform_toolsets"]["api_server"] == ["web", "spotify", "delegation"]
     assert any(str(home / "config.yaml") in line for line in notes)
@@ -336,6 +337,127 @@ def test_catalog_reads_root_env_presence_only(tmp_path: Path, monkeypatch):
     public = json.dumps(models_for(tmp_path))
     assert marker not in public
     assert "deepseek-flash" in public
+
+
+def test_member_answer_reaches_the_judge():
+    from hermes_swarm.council import run_council
+
+    seen: list[str] = []
+
+    def complete(provider, model, messages):
+        text = messages[-1]["content"]
+        seen.append(text)
+        if "only judge" in text:
+            return {"text": '{"agreements":["shared"],"disagreements":[],"answer":"reconciled"}', "prompt_tokens": 1, "completion_tokens": 1}
+        return {"text": "member-says-hello", "prompt_tokens": 2, "completion_tokens": 2}
+
+    record = run_council(
+        "What is safer?",
+        [{"provider": "deepseek", "id": "deepseek-flash", "label": "Flash"}],
+        {"provider": "deepseek", "id": "deepseek-flash", "label": "Judge"},
+        complete,
+    )
+    assert record["members"][0]["output"] == "member-says-hello"
+    assert any("member-says-hello" in text for text in seen)
+
+
+def test_profile_run_suppresses_the_cli_banner(monkeypatch):
+    from hermes_swarm.roster import run_profile
+
+    monkeypatch.delenv("HERDZ_PROFILE_RUNNER", raising=False)
+    seen: dict[str, list[str]] = {}
+
+    def fake_run(args, **kwargs):
+        seen["args"] = list(args)
+
+        class Done:
+            returncode = 0
+            stdout = "the answer"
+            stderr = ""
+
+        return Done()
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    result = run_profile("research", "compare the notes")
+    assert seen["args"][:6] == ["hermes", "-p", "research", "chat", "-Q", "-q"]
+    assert result["text"] == "the answer"
+
+
+def test_repair_restores_terminal_and_browser(tmp_path: Path):
+    import yaml
+
+    edit = _config_script().edit_config_text
+    original = (
+        "platform_toolsets:\n"
+        "  cli:\n"
+        "  - web\n"
+        "  - file\n"
+        "  - memory\n"
+        "  api_server:\n"
+        "  - web\n"
+        "  - file\n"
+        "  - memory\n"
+        "  - delegation\n"
+    )
+    repaired = edit(original, "automation", root=False, repair_toolsets=True)
+    names = yaml.safe_load(repaired)["platform_toolsets"]["api_server"]
+    assert "terminal" in names and "browser" in names
+    assert {"web", "file", "memory", "delegation"} <= set(names)
+    assert "herdz-toolsets" in repaired
+    assert edit(repaired, "automation", root=False, repair_toolsets=True) == repaired
+    untouched = edit(original, "automation", root=False, repair_toolsets=False)
+    plain = yaml.safe_load(untouched)["platform_toolsets"]["api_server"]
+    assert "terminal" not in plain
+    assert plain == ["web", "file", "memory", "delegation"]
+
+
+def test_delegate_result_does_not_attach_to_an_older_swarm(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    from hermes_swarm.swarm import load_swarm, new_swarm, plan_from_decomposition, save_swarm
+
+    plugin = _swarm_plugin()
+    plan = plan_from_decomposition("old goal", "general", {})
+    old = new_swarm("general", "old goal", plan)
+    old["status"] = "thinking"
+    old["created"] = 1
+    old["session_id"] = "old-session"
+    old["workers"][0]["log"] = "old"
+    save_swarm(tmp_path, old)
+    plugin._load_swarm_plan().mark_swarm_turn(tmp_path, "new-session", "turn-9", "")
+    plugin._record_delegate(
+        "delegate_task",
+        args={"tasks": [{"group": "swarm"}]},
+        result={"results": [{"status": "done", "summary": "fresh"}]},
+        session_id="new-session",
+        turn_id="turn-9",
+    )
+    assert load_swarm(tmp_path, old["id"])["workers"][0]["log"] == "old"
+    current_plan = plan_from_decomposition("now", "general", {})
+    current = new_swarm("general", "now", current_plan)
+    current["status"] = "thinking"
+    current["session_id"] = "new-session"
+    save_swarm(tmp_path, current)
+    plugin._load_swarm_plan().mark_swarm_turn(tmp_path, "new-session", "turn-9", current["id"])
+    plugin._record_delegate(
+        "delegate_task",
+        args={"tasks": [{"group": "swarm"}]},
+        result={"results": [{"status": "done", "summary": "fresh"}]},
+        session_id="new-session",
+        turn_id="turn-9",
+    )
+    updated = load_swarm(tmp_path, current["id"])
+    assert updated["workers"][0]["output"] == "fresh"
+    assert load_swarm(tmp_path, old["id"])["workers"][0]["log"] == "old"
+
+
+def _swarm_plugin():
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[1] / "plugins" / "swarm-bot" / "__init__.py"
+    spec = importlib.util.spec_from_file_location("swarm_bot_turn_plugin", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def test_delegate_error_is_not_treated_as_success():

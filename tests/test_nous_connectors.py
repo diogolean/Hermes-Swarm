@@ -16,10 +16,59 @@ from hermes_swarm.nous_connectors import (
     disconnect_app,
     parse_list,
     public_apps,
+    read_portal_url,
+    run_command,
     save_cache,
     set_grant,
 )
 from hermes_swarm.oauth_dcr import TokenStore
+
+
+def test_connect_returns_the_url_before_the_process_exits():
+    import subprocess
+    import sys
+
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; print('https://portal.nousresearch.com/connect/abc', flush=True); time.sleep(30)"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    try:
+        started = time.time()
+        url = read_portal_url(proc, timeout=3)
+        assert time.time() - started < 2
+        assert url == "https://portal.nousresearch.com/connect/abc"
+        assert proc.poll() is None
+    finally:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+def test_cache_is_readable_and_owned_for_hermes(tmp_path, monkeypatch):
+    owned = {}
+
+    monkeypatch.setattr("os.geteuid", lambda: 0)
+
+    def fake_chown(path, uid, gid):
+        owned["path"] = Path(path)
+        owned["uid"] = uid
+        owned["gid"] = gid
+
+    monkeypatch.setattr("os.chown", fake_chown)
+    save_cache(tmp_path, [{"id": "gmail", "title": "Gmail", "status": "disconnected"}])
+    path = tmp_path / "swarm-bot" / "nous-connectors.json"
+    assert path.stat().st_mode & 0o777 == 0o644
+    assert owned["uid"] == 10000
+    assert owned["gid"] == 10000
+    assert owned["path"] == path
+
+
+def test_panel_wires_the_connector_runner():
+    home = Path("/tmp/herdz-nous-runner")
+    home.mkdir(parents=True, exist_ok=True)
+    directory = AgentDirectory(home / "agents.json", home / "sessions.json")
+    server = make_server("127.0.0.1", 0, directory, "ui-pass", b"session-secret", "http://127.0.0.1:9", "")
+    assert server.RequestHandlerClass.nous_runner is run_command
 
 
 def test_parse_list_reads_a_table_and_json_and_drops_captain():

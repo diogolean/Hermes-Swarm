@@ -12,6 +12,7 @@ import json
 import os
 import re
 import secrets
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
@@ -376,7 +377,78 @@ def new_swarm(agent: str, goal: str, plan: dict[str, Any]) -> dict[str, Any]:
     plan["id"] = swarm_id
     plan["agent"] = agent if agent in PROFILES else "general"
     plan["status"] = "thinking"
+    plan["created"] = time.time()
     return plan
+
+
+def _active_path(home: Path) -> Path:
+    return home / "swarm-bot" / "active-swarm.json"
+
+
+def mark_swarm_turn(home: Path, session_id: str, turn_id: str, swarm_id: str = "") -> None:
+    """Remember which swarm this session turn may update. An older record is not it."""
+    path = _active_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    existing = load_swarm_turn(home)
+    created = time.time()
+    same_turn = (
+        str(existing.get("session_id") or "") == session_id
+        and str(existing.get("turn_id") or "") == turn_id
+    )
+    if not swarm_id and same_turn and existing.get("swarm_id"):
+        swarm_id = str(existing.get("swarm_id") or "")
+        created = float(existing.get("created") or created)
+    payload = {
+        "session_id": session_id,
+        "turn_id": turn_id,
+        "swarm_id": swarm_id,
+        "created": created,
+    }
+    path.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    os.chmod(path, 0o600)
+
+
+def load_swarm_turn(home: Path) -> dict[str, Any]:
+    path = _active_path(home)
+    if not path.is_file():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def swarm_for_turn(home: Path, session_id: str, turn_id: str = "") -> dict[str, Any] | None:
+    """The thinking record for this session turn. A leftover from another turn is ignored."""
+    active = load_swarm_turn(home)
+    if not active:
+        return None
+    if session_id and str(active.get("session_id") or "") not in {"", session_id}:
+        return None
+    if turn_id and str(active.get("turn_id") or "") not in {"", turn_id}:
+        return None
+    named = str(active.get("swarm_id") or "")
+    if named:
+        record = load_swarm(home, named)
+        if record and record.get("status") == "thinking":
+            return record
+        return None
+    mark = float(active.get("created") or 0)
+    matches = []
+    for record in list_swarms(home):
+        if record.get("status") != "thinking":
+            continue
+        if float(record.get("created") or 0) + 1 < mark:
+            continue
+        stored = str(record.get("session_id") or "")
+        if session_id and stored and stored != session_id:
+            continue
+        matches.append(record)
+    if not matches:
+        return None
+    matches.sort(key=lambda item: float(item.get("created") or 0))
+    return matches[-1]
 
 
 def fanout_call(plan: dict[str, Any]) -> dict[str, Any]:

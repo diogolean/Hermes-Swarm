@@ -28,11 +28,14 @@ is left as the file has it: in 0.23.6 that flag only forces every child to
 be a leaf. ``delegate_task`` still runs. ``False`` does not have to be
 flipped for the swarm.
 
-When ``platform_toolsets.api_server`` is missing, the script copies the
-``cli`` list if that key exists. Otherwise it writes the Hermes 0.23.6
-``hermes-api-server`` default (core tools except text-to-speech, clarify,
-computer use, and kanban) and then ensures ``delegation`` is present. An
-existing list is never shortened.
+When ``platform_toolsets.api_server`` is missing, the script writes the
+Hermes 0.23.6 ``hermes-api-server`` default (the configurable toolsets for
+those 24 core tools, including terminal and browser) unioned with the
+``cli`` list, then ensures ``delegation`` is present. The key is marked
+``# herdz-toolsets``. An existing unmarked list is not replaced.
+``--repair-toolsets`` rewrites a list this script already wrote (the marker,
+or a list that is only the cli names plus delegation and is missing terminal
+or browser) back to that union. It is idempotent.
 """
 
 from __future__ import annotations
@@ -256,35 +259,76 @@ def _append_name(lines: list[str], key_index: int, name: str) -> None:
     lines.insert(key_index + 1, f"{' ' * indent}- {name}\n")
 
 
-def _ensure_api_server_delegation(lines: list[str]) -> None:
+TOOLSET_MARK = "herdz-toolsets"
+
+
+def _union_toolsets(cli_names: list[str]) -> list[str]:
+    names = list(API_SERVER_DEFAULTS)
+    for item in cli_names:
+        if item and item not in names:
+            names.append(item)
+    if "delegation" not in names:
+        names.append("delegation")
+    return names
+
+
+def _cli_names(lines: list[str], start: int, end: int) -> list[str]:
+    cli_at = _find_key(lines, start, end, "cli")
+    if cli_at is None:
+        return []
+    flow = _flow_values(lines[cli_at].split(":", 1)[1])
+    if flow is not None:
+        return list(flow)
+    _, items = _sequence_items(lines, cli_at, _key_indent(lines[cli_at], "cli") or 0)
+    return items
+
+
+def _script_wrote_list(line: str, values: list[str], cli_names: list[str]) -> bool:
+    if TOOLSET_MARK in line:
+        return True
+    if not values or not set(values) <= (set(cli_names) | {"delegation"}):
+        return False
+    return "terminal" not in values or "browser" not in values
+
+
+def _ensure_mark(lines: list[str], key_index: int) -> None:
+    if TOOLSET_MARK in lines[key_index]:
+        return
+    body = lines[key_index][:-1] if lines[key_index].endswith("\n") else lines[key_index]
+    if "#" not in body:
+        body += f"  # {TOOLSET_MARK}"
+    lines[key_index] = body + "\n"
+
+
+def _ensure_api_server_delegation(lines: list[str], *, repair: bool = False) -> None:
     found = _find_block(lines, "platform_toolsets")
     if not found:
-        chunk = ["platform_toolsets:\n", "  api_server:\n", *_write_items(2, list(API_SERVER_DEFAULTS))]
+        names = _union_toolsets([])
+        chunk = ["platform_toolsets:\n", f"  api_server:  # {TOOLSET_MARK}\n", *_write_items(2, names)]
         if lines and lines[-1].strip():
             lines.append("\n")
         lines.extend(chunk)
         return
     start, end = found
+    cli_names = _cli_names(lines, start, end)
     api_at = _find_key(lines, start, end, "api_server")
     if api_at is not None:
+        flow = _flow_values(lines[api_at].split(":", 1)[1])
+        if flow is None:
+            _, values = _sequence_items(lines, api_at, _key_indent(lines[api_at], "api_server") or 0)
+        else:
+            values = flow
+        if repair and _script_wrote_list(lines[api_at], values, cli_names):
+            _replace_sequence(lines, api_at, _union_toolsets(cli_names))
+            _ensure_mark(lines, api_at)
+            return
         _append_name(lines, api_at, "delegation")
         return
-    cli_at = _find_key(lines, start, end, "cli")
-    if cli_at is not None:
-        _, cli_items = _sequence_items(lines, cli_at, _key_indent(lines[cli_at], "cli") or 0)
-        flow = _flow_values(lines[cli_at].split(":", 1)[1])
-        names = list(flow if flow is not None else cli_items)
-    else:
-        names = list(API_SERVER_DEFAULTS)
-    if "delegation" not in names:
-        names.append("delegation")
-    # Insert before the block ends. Re-find the end because nothing above inserts past it
-    # when api_server was missing.
     end = _block_end(lines, start)
-    lines[end:end] = ["  api_server:\n", *_write_items(2, names)]
+    lines[end:end] = [f"  api_server:  # {TOOLSET_MARK}\n", *_write_items(2, _union_toolsets(cli_names))]
 
 
-def edit_config_text(text: str, profile: str, *, root: bool, verifier_model: str = "") -> str:
+def edit_config_text(text: str, profile: str, *, root: bool, verifier_model: str = "", repair_toolsets: bool = False) -> str:
     """Change only the swarm keys. Comments and unrelated lines stay put."""
     if text.strip() in {"{}", "---", "null", "~"}:
         text = ""
@@ -296,7 +340,7 @@ def edit_config_text(text: str, profile: str, *, root: bool, verifier_model: str
     end = _set_scalar(lines, start, end, "max_iterations", "50")
     end = _set_scalar(lines, start, end, "child_timeout_seconds", "600")
     end = _set_scalar(lines, start, end, "subagent_auto_approve", "false")
-    _ensure_api_server_delegation(lines)
+    _ensure_api_server_delegation(lines, repair=repair_toolsets)
     if root:
         start, end = _ensure_block(lines, "kanban")
         end = _set_scalar(lines, start, end, "max_in_progress", "2")
@@ -366,7 +410,7 @@ def require_yaml(text: str, path: Path) -> None:
         raise SystemExit(f"refusing to write {path}: edited YAML did not parse ({exc})") from exc
 
 
-def apply_home(home: Path, *, verifier_model: str = "", dry_run: bool = False) -> list[str]:
+def apply_home(home: Path, *, verifier_model: str = "", dry_run: bool = False, repair_toolsets: bool = False) -> list[str]:
     """Update one Hermes home. Returns the lines that describe what changed."""
     notes: list[str] = []
     if "captain-first-mate" in PROFILES:
@@ -391,7 +435,13 @@ def apply_home(home: Path, *, verifier_model: str = "", dry_run: bool = False) -
         except OSError as exc:
             notes.append(f"skip {path}: {exc.strerror or exc}")
             continue
-        updated = edit_config_text(original, profile, root=root, verifier_model=verifier_model if root else "")
+        updated = edit_config_text(
+            original,
+            profile,
+            root=root,
+            verifier_model=verifier_model if root else "",
+            repair_toolsets=repair_toolsets,
+        )
         if updated != original:
             require_yaml(updated, path)
         if updated == original:
@@ -436,10 +486,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Set HERDZ swarm limits on a Hermes home")
     parser.add_argument("--home", default="/srv/hermes", help="Hermes home (default /srv/hermes)")
     parser.add_argument("--dry-run", action="store_true", help="Print the plan and do not write")
+    parser.add_argument(
+        "--repair-toolsets",
+        action="store_true",
+        help="Restore api_server lists this script wrote to the default set union the cli list",
+    )
     args = parser.parse_args(argv)
     home = Path(args.home)
     model = os.environ.get("HERDZ_SWARM_VERIFIER_MODEL", "").strip()
-    for line in apply_home(home, verifier_model=model, dry_run=args.dry_run):
+    for line in apply_home(home, verifier_model=model, dry_run=args.dry_run, repair_toolsets=args.repair_toolsets):
         print(line)
     return 0
 

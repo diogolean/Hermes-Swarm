@@ -16,7 +16,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import select
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -100,10 +102,26 @@ def load_cache(home: Path, *, max_age: float = LIST_TTL) -> list[dict[str, str]]
 
 
 def save_cache(home: Path, apps: list[dict[str, str]]) -> None:
+    """Write the catalog. The panel runs as root; Hermes on the host is uid 10000."""
     path = _cache_path(home)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"apps": apps}, indent=2) + "\n", encoding="utf-8")
-    os.chmod(path, 0o600)
+    os.chmod(path, 0o644)
+    _own_for_hermes(path)
+
+
+def _own_for_hermes(path: Path) -> None:
+    try:
+        if os.geteuid() != 0:
+            return
+    except AttributeError:
+        return
+    uid = int(os.environ.get("HERMES_FILE_UID", "10000"))
+    gid = int(os.environ.get("HERMES_FILE_GID", "10000"))
+    try:
+        os.chown(path, uid, gid)
+    except OSError:
+        return
 
 
 def connector_argv(action: str, app: str = "") -> list[str]:
@@ -248,12 +266,74 @@ def _set_connections_toolset(text: str, enabled: bool) -> str:
 
 
 _PENDING: dict[str, float] = {}
+_PROCS: dict[str, subprocess.Popen] = {}
+
+
+def read_portal_url(proc: subprocess.Popen, timeout: float = 20) -> str:
+    """Read stdout until the Nous URL appears. Do not wait for the process to exit."""
+    stream = proc.stdout
+    if stream is None:
+        raise NousError("The connect command did not print a URL.")
+    deadline = time.time() + timeout
+    chunks: list[str] = []
+    while time.time() < deadline:
+        ready, _, _ = select.select([stream], [], [], 0.2)
+        if not ready:
+            if proc.poll() is not None:
+                break
+            continue
+        piece = os.read(stream.fileno(), 4096)
+        if not piece:
+            if proc.poll() is not None:
+                break
+            continue
+        chunks.append(piece.decode("utf-8", "replace"))
+        if _URL.search("".join(chunks)):
+            return extract_url("".join(chunks))
+    raise NousError("The connect command did not print a URL.")
+
+
+def _watch_connect(app: str, proc: subprocess.Popen, deadline: float) -> None:
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            return
+        time.sleep(0.5)
+    if proc.poll() is None:
+        proc.kill()
+    _PENDING.pop(app, None)
+    _PROCS.pop(app, None)
+
+
+def _start_connect_process(app: str) -> dict[str, Any]:
+    if os.environ.get("HERDZ_CONNECTORS_RUNNER") == "skip":
+        raise NousError("hermes connectors is not available")
+    previous = _PROCS.get(app)
+    if previous is not None and previous.poll() is None:
+        previous.kill()
+    proc = subprocess.Popen(
+        connector_argv("connect", app),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    try:
+        url = read_portal_url(proc)
+    except Exception:
+        if proc.poll() is None:
+            proc.kill()
+        raise
+    deadline = time.time() + LINK_TTL
+    _PENDING[app] = deadline
+    _PROCS[app] = proc
+    threading.Thread(target=_watch_connect, args=(app, proc, deadline), daemon=True).start()
+    return {"url": url, "expires_in": LINK_TTL, "app": app}
 
 
 def begin_connect(home: Path, app: str, runner: Callable[[list[str]], str] | None = None) -> dict[str, Any]:
     if not _SLUG.fullmatch(app) or is_captain(app):
         raise NousError("unknown app")
-    text = (runner or run_command)(connector_argv("connect", app))
+    if runner is None:
+        return _start_connect_process(app)
+    text = runner(connector_argv("connect", app))
     url = extract_url(text)
     _PENDING[app] = time.time() + LINK_TTL
     return {"url": url, "expires_in": LINK_TTL, "app": app}
@@ -265,14 +345,21 @@ def connect_status(home: Path, app: str, runner: Callable[[list[str]], str] | No
     apps = list_apps(home, runner, refresh=runner is not None)
     row = next((item for item in apps if item.get("id") == app), None)
     if row and row.get("status") == "connected":
-        _PENDING.pop(app, None)
+        _stop_connect(app)
         return {"status": "connected", "app": app}
     deadline = _PENDING.get(app)
     if deadline is not None and time.time() > deadline:
-        _PENDING.pop(app, None)
+        _stop_connect(app)
         return {"status": "expired", "app": app}
     remaining = int(deadline - time.time()) if deadline else LINK_TTL
     return {"status": "pending", "app": app, "expires_in": max(0, remaining)}
+
+
+def _stop_connect(app: str) -> None:
+    _PENDING.pop(app, None)
+    proc = _PROCS.pop(app, None)
+    if proc is not None and proc.poll() is None:
+        proc.kill()
 
 
 def disconnect_app(home: Path, app: str, runner: Callable[[list[str]], str] | None = None) -> None:

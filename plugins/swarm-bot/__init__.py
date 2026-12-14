@@ -178,6 +178,15 @@ def _connect_hint(**kwargs):
             if isinstance(item, dict):
                 blob += "\n" + str(item.get("content") or "")
     if "/swarm" in blob.lower() or "swarm-playbook" in blob.lower():
+        try:
+            plan = _load_swarm_plan()
+            plan.mark_swarm_turn(
+                _hermes_home(),
+                str(kwargs.get("session_id") or ""),
+                str(kwargs.get("turn_id") or ""),
+            )
+        except Exception as exc:
+            log.warning("swarm-bot did not mark the swarm turn (%s): %s", type(exc).__name__, exc)
         context += (
             " The operator started a swarm. Do not ask clarifying questions. "
             "Follow the swarm-playbook skill: one delegate_task call with tasks, a shared group, "
@@ -200,16 +209,18 @@ def _guard_assignee(tool_name="", args=None, **kwargs):
 
 
 def _record_delegate(tool_name="", args=None, result=None, **kwargs):
-    del kwargs
     if tool_name != "delegate_task":
         return None
     try:
         plan = _load_swarm_plan()
         home = _hermes_home()
-        thinking = [item for item in plan.list_swarms(home) if item.get("status") == "thinking"]
-        if not thinking:
+        record = plan.swarm_for_turn(
+            home,
+            str(kwargs.get("session_id") or ""),
+            str(kwargs.get("turn_id") or ""),
+        )
+        if record is None:
             return None
-        record = thinking[0]
         tasks = (args or {}).get("tasks") if isinstance(args, dict) else None
         group = ""
         if isinstance(tasks, list) and tasks and isinstance(tasks[0], dict):
@@ -280,7 +291,6 @@ def _council_command(raw_args: str = "", **kwargs):
 
 def _swarm_command(ctx):
     def handler(raw_args: str = "", **kwargs):
-        del ctx, kwargs
         plan = _load_swarm_plan()
         selection = _load_named("selection.py", "swarm_bot_selection_cmd")
         try:
@@ -321,7 +331,10 @@ def _swarm_command(ctx):
                 }
             )
         record = plan.new_swarm("general", goal, plan.plan_from_decomposition(goal, "general", {"workers": []}))
+        record["session_id"] = str(kwargs.get("session_id") or "")
+        record["turn_id"] = str(kwargs.get("turn_id") or "")
         record["workers"] = workers
+        plan.mark_swarm_turn(home, record["session_id"], record["turn_id"], record["id"])
         caps = selection.limits(home)
 
         def model_call(row: dict) -> dict:

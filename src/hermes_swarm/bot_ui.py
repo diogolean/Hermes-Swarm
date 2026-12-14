@@ -3956,7 +3956,10 @@ class BotHandler(BaseHTTPRequestHandler):
         body = self._read_json()
         app = str(body.get("app") or "")
         try:
-            started = begin_connect(self._home(), app, getattr(self, "nous_runner", None))
+            from hermes_swarm.nous_connectors import run_command
+
+            runner = getattr(self, "nous_runner", None)
+            started = begin_connect(self._home(), app, None if runner in {None, run_command} else runner)
         except NousError as exc:
             raise BotUIError(str(exc)) from exc
         self._json(200, started)
@@ -4176,6 +4179,9 @@ def make_server(
     Bound.secret_values = staticmethod(secret_values) if secret_values is not None else None
     if urlopen is not None:
         Bound.urlopen = staticmethod(urlopen)
+    from hermes_swarm.nous_connectors import run_command
+
+    Bound.nous_runner = staticmethod(run_command)
     from hermes_swarm.captains import CaptainHub
     from hermes_swarm.mcp_tokens import TokenStore
 
