@@ -168,7 +168,7 @@ def _hermes_home() -> Path:
 def _connect_hint(**kwargs):
     context = (
         "If the operator asks to connect or reconnect an account, include exactly one line "
-        "[[herdz-connect:ID]] in the reply, where ID is the connection id (gmail for Gmail). "
+        "[[herdz-connect:ID]] in the reply, where ID is gmail, a Nous app slug such as googledrive, or an MCP server such as notion. "
         "Do that only when they asked to connect something. Do not invent an OAuth URL."
     )
     blob = str(kwargs.get("user_message") or kwargs.get("message") or "")
@@ -356,6 +356,8 @@ def _request_connection(service: str = "gmail", **kwargs):
     if not raw and isinstance(extra, dict):
         raw = extra.get("service") or ""
     ident = str(raw or "gmail").strip().lower()
+    if ident == "captain-first-mate":
+        return "That profile is not available."
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,40}", ident):
         ident = "gmail"
     return (
@@ -414,7 +416,7 @@ def _register_connection_tool(ctx) -> None:
         "parameters": {
             "type": "object",
             "properties": {
-                "service": {"type": "string", "description": "Connection id, for example gmail"},
+                "service": {"type": "string", "description": "gmail, a Nous app slug such as googledrive, or an MCP server id such as notion"},
             },
             "required": ["service"],
         },

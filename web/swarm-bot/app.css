@@ -1360,6 +1360,7 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 .info-body .lib-row > input[type="checkbox"] {
   width: 14px; height: 14px; padding: 0; border-radius: 4px; flex: 0 0 14px;
 }
+.info-body .lib-row > button { width: auto; flex: none; }
 .skill-heading code { background: #202020; border: 1px solid #303030; border-radius: 999px; padding: 1px 5px; }
 .skill-group h3 { margin-bottom: 8px; }
 .skill-log { list-style: none; display: grid; gap: 8px; padding: 0; margin: 0; }

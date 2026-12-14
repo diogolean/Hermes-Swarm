@@ -131,5 +131,7 @@ def test_register_uses_the_023_plugin_api():
     assert ctx.tools[0]["name"] == "request_connection"
     assert "parameters" in ctx.tools[0]["schema"]
     assert ctx.tools[0]["handler"]() .endswith("[[herdz-connect:gmail]]")
+    assert ctx.tools[0]["handler"]("notion").endswith("[[herdz-connect:notion]]")
+    assert "herdz-connect" not in ctx.tools[0]["handler"]("captain-first-mate")
     assert ctx.commands == ["v4", "flash", "novoagente", "swarm", "council"]
     assert "pre_tool_call" in [name for name, _callback in ctx.hooks]

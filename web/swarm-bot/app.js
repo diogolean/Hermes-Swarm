@@ -1563,11 +1563,19 @@ function renderSidebarConnections() {
   if (infoState.tab === "apps" && !$("info-panel").hidden) renderInfo();
 }
 
+const MCP_SERVERS = ["notion", "linear", "cloudflare", "vercel", "figma", "supabase", "stripe"];
+
 async function loadConnectionGrants() {
   const data = await api("/api/connections");
   state.connections = data;
   paintRestart(data);
   renderSidebarConnections();
+  try {
+    state.nous = await api(`/api/nous/apps?agent=${encodeURIComponent(state.current || "")}`);
+  } catch (error) {
+    state.nous = { apps: [], error: error.message, limitation: "" };
+  }
+  if (infoState.tab === "apps") renderInfo();
 }
 
 async function toggleAgentGrant(id, turnOn) {
@@ -1591,7 +1599,43 @@ async function toggleAgentGrant(id, turnOn) {
   await loadConnectionGrants();
 }
 
+async function startNousConnect(app) {
+  const started = await api("/api/nous/connect", { method: "POST", body: JSON.stringify({ app }) });
+  state.nousLink = { app, url: started.url || "", expires: Date.now() + (started.expires_in || 600) * 1000 };
+  if (infoState.tab === "apps") renderInfo();
+  if (started.url) window.open(started.url, "_blank", "noopener");
+  const tick = async () => {
+    if (!state.nousLink || state.nousLink.app !== app) return;
+    if (Date.now() > state.nousLink.expires) {
+      state.nousLink = { app, url: "", expired: true };
+      if (infoState.tab === "apps") renderInfo();
+      return;
+    }
+    try {
+      const status = await api(`/api/nous/status?app=${encodeURIComponent(app)}`);
+      if (status.status === "connected") {
+        state.nousLink = null;
+        await loadConnectionGrants();
+        return;
+      }
+      if (status.status === "expired") {
+        state.nousLink = { app, url: "", expired: true };
+        if (infoState.tab === "apps") renderInfo();
+        return;
+      }
+    } catch (error) {
+      state.nousLink.error = error.message;
+    }
+    window.setTimeout(tick, 3000);
+  };
+  window.setTimeout(tick, 3000);
+}
+
 async function startAgentConnect(id) {
+  if (id !== "gmail" && !MCP_SERVERS.includes(id)) {
+    await startNousConnect(id);
+    return;
+  }
   if (id === "gmail") {
     const started = await api("/api/connections/gmail/connect", {
       method: "POST",
@@ -1662,7 +1706,7 @@ async function drawConnections() {
   state.connections = data;
   paintRestart(data);
   renderSidebarConnections();
-  const rows = data.presets.map((preset) => {
+  const rows = data.presets.filter((preset) => preset.id === "gmail" || MCP_SERVERS.includes(preset.id)).map((preset) => {
     const saved = (data.connections || []).find((item) => item.id === preset.id);
     if (preset.id === "gmail") return gmailCard(preset, saved, data);
     const status = preset.blocked ? "blocked" : (saved ? (saved.status === "saved" ? "saved, not started" : saved.status) : "available");
@@ -2293,9 +2337,10 @@ async function restoreSession() {
   const params = new URLSearchParams(window.location.search);
   const flag = params.get("login");
   const openConnections = params.get("conexoes") || params.get("connections");
+  const openApps = params.get("apps");
   const gmailFailed = params.get("gmail") === "failed";
   const oauthFailed = params.get("oauth") === "failed";
-  if (flag === "ok" || flag === "failed" || flag === "required" || openConnections) {
+  if (flag === "ok" || flag === "failed" || flag === "required" || openConnections || openApps) {
     history.replaceState(null, "", window.location.pathname);
   }
   if (flag === "required") {
@@ -2320,6 +2365,9 @@ async function restoreSession() {
       await showConnections();
       if (gmailFailed) $("connection-error").textContent = "Could not connect Gmail.";
       else if (oauthFailed) $("connection-error").textContent = "Could not finish that connection.";
+    } else if (openApps) {
+      await openInfo("apps");
+      if (oauthFailed) $("info-error").textContent = "Could not finish that connection.";
     }
   } catch (error) {
     if (epoch !== sessionEpoch) return;
@@ -3745,6 +3793,18 @@ $("info-panel")?.addEventListener("change", async (event) => {
     renderInfo();
     return;
   }
+  const nousBox = event.target.closest("[data-nous-grant]");
+  if (nousBox) {
+    try {
+      $("info-error").textContent = "";
+      await api("/api/nous/grant", { method: "POST", body: JSON.stringify({ app: nousBox.dataset.nousGrant, agent: state.current, enabled: nousBox.checked }) });
+      await loadConnectionGrants();
+    } catch (error) {
+      $("info-error").textContent = error.message;
+      nousBox.checked = !nousBox.checked;
+    }
+    return;
+  }
   const box = event.target.closest("[data-app-grant]");
   if (!box) return;
   try {
@@ -3772,6 +3832,21 @@ $("info-panel")?.addEventListener("click", async (event) => {
     try {
       await api("/api/gateway-restart/ack", { method: "POST", body: "{}" });
       await loadConnectionGrants();
+    } catch (error) {
+      $("info-error").textContent = error.message;
+    }
+    return;
+  }
+  const nousConnect = event.target.closest("[data-nous-connect]");
+  if (nousConnect) {
+    try {
+      $("info-error").textContent = "";
+      if (nousConnect.dataset.nousOn === "1") {
+        await api("/api/nous/disconnect", { method: "POST", body: JSON.stringify({ app: nousConnect.dataset.nousConnect }) });
+        await loadConnectionGrants();
+      } else {
+        await startNousConnect(nousConnect.dataset.nousConnect || "");
+      }
     } catch (error) {
       $("info-error").textContent = error.message;
     }
@@ -4317,24 +4392,35 @@ function appsHtml() {
   const gmail = data.gmail || { state: "disconnected" };
   const gmailSaved = saved.find((item) => item.id === "gmail");
   const gmailOn = Boolean(gmailSaved && (gmailSaved.agents || []).includes(agent));
-  const rows = [];
+  const gmailRows = [];
   if (matchesQuery(`gmail ${gmail.email || ""}`)) {
-    if (gmail.state === "connected") rows.push(appAccountRow("gmail", "Gmail", gmail.email || "Connected", gmailOn));
-    else rows.push(`<div class="lib-row"><span class="skill-copy"><strong>Gmail</strong><small>Not connected</small></span><button type="button" data-sidebar-connect="gmail">Connect</button></div>`);
+    if (gmail.state === "connected") gmailRows.push(appAccountRow("gmail", "HERDZ Gmail", gmail.email || "Connected", gmailOn));
+    else gmailRows.push(`<div class="lib-row"><span class="skill-copy"><strong>HERDZ Gmail</strong><small>Not connected</small></span><button type="button" data-sidebar-connect="gmail">Connect</button></div>`);
   }
-  for (const item of saved) {
-    if (!item || item.id === "gmail" || item.blocked) continue;
-    if (!matchesQuery(`${item.title || ""} ${item.id}`)) continue;
-    const on = Boolean(item.enabled && (item.agents || []).includes(agent));
-    rows.push(appAccountRow(item.id, item.title || item.id, on ? "On for this agent" : (item.status || "Off"), on));
-  }
-  const presets = (data.presets || []).filter((item) => !item.blocked);
-  const options = presets.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.title)}</option>`).join("");
+  const nous = (state.nous && state.nous.apps) || [];
+  const nousRows = nous.filter((item) => matchesQuery(`${item.title || ""} ${item.id}`)).map((item) => {
+    const link = state.nousLink && state.nousLink.app === item.id ? state.nousLink : null;
+    const extra = link && link.url ? ` <a href="${escapeHtml(link.url)}" target="_blank" rel="noopener">Open the Nous link</a>` : "";
+    const expired = link && link.expired ? " Link expired. Try again." : "";
+    const status = item.status === "connected" ? "Connected" : "Not connected";
+    const action = item.status === "connected" ? "Disconnect" : "Connect";
+    return `<div class="lib-row"><input type="checkbox" data-nous-grant="${escapeHtml(item.id)}" ${item.enabled ? "checked" : ""}><span class="skill-copy"><strong>${escapeHtml(item.title || item.id)}</strong><small>${escapeHtml(status)}${extra}${escapeHtml(expired)}</small></span><button type="button" data-nous-connect="${escapeHtml(item.id)}" data-nous-on="${item.status === "connected" ? "1" : "0"}">${action}</button></div>`;
+  });
+  const mcpRows = MCP_SERVERS.filter((id) => matchesQuery(id)).map((id) => {
+    const found = saved.find((row) => row.id === id || row.preset === id);
+    const on = Boolean(found && (found.agents || []).includes(agent));
+    const status = found && found.enabled ? "Connected" : "Not connected";
+    return appAccountRow(id, id.charAt(0).toUpperCase() + id.slice(1), status, on);
+  });
+  const note = (state.nous && state.nous.limitation) || "Hermes shares one Nous account across profiles. The switch turns the connections toolset on or off for this agent.";
+  const nousError = state.nous && state.nous.error ? `<p class="hint">${escapeHtml(state.nous.error)}</p>` : "";
   const restart = data.restart_needed
     ? `<p class="hint">Restart needed. Profile tools changed. Restart the Hermes gateway before this agent can use them. This panel does not restart it. <button type="button" id="info-restart-ack">I restarted the gateway</button></p>`
     : "";
-  return `<section class="info-card"><h3>Accounts</h3><p class="hint">Saved once. The switch applies only to this agent.</p>${rows.join("") || `<p class="hint">No accounts yet.</p>`}${restart}</section>
-    <form id="apps-connect" class="info-card info-form"><h3>Connect an account</h3><label>Service<select name="service">${options}</select></label><button type="submit">Connect</button></form>`;
+  return `<section class="info-card"><h3>Gmail</h3><p class="hint">HERDZ Google account.</p>${gmailRows.join("") || `<p class="hint">Hidden by search.</p>`}</section>
+    <section class="info-card"><h3>Nous apps</h3><p class="hint">${escapeHtml(note)}</p>${nousError}${nousRows.join("") || `<p class="hint">No Nous apps in the cache yet.</p>`}</section>
+    <section class="info-card"><h3>MCP</h3><p class="hint">Official remote servers. Tokens stay in the encrypted store. Restart the gateway after a grant.</p>${mcpRows.join("")}${restart}</section>
+    <form id="apps-connect" class="info-card info-form"><h3>Connect an MCP server</h3><label>Server<select name="service">${MCP_SERVERS.map((id) => `<option value="${escapeHtml(id)}">${escapeHtml(id)}</option>`).join("")}</select></label><button type="submit">Connect</button></form>`;
 }
 
 function mcpHtml(data) {

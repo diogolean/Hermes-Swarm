@@ -939,6 +939,11 @@ class BotHandler(BaseHTTPRequestHandler):
                 return
             self._google_callback()
             return
+        if path.startswith("/oauth/mcp/") and path.endswith("/callback"):
+            parts = [part for part in path.split("/") if part]
+            if len(parts) == 4 and parts[:2] == ["oauth", "mcp"]:
+                self._mcp_oauth_callback(parts[2])
+                return
         if path == "/oauth/callback":
             self._dcr_callback()
             return
@@ -1025,6 +1030,12 @@ class BotHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/connections":
             self._guard(lambda: self._json(200, self._connections_view()))
+            return
+        if path == "/api/nous/apps":
+            self._guard(self._nous_apps)
+            return
+        if path == "/api/nous/status":
+            self._guard(self._nous_status)
             return
         if path == "/api/models":
             self._guard(lambda: self._json(200, self._models_view()))
@@ -1189,6 +1200,15 @@ class BotHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/connections":
                 self._add_connection()
+                return
+            if path == "/api/nous/connect":
+                self._nous_connect()
+                return
+            if path == "/api/nous/disconnect":
+                self._nous_disconnect()
+                return
+            if path == "/api/nous/grant":
+                self._nous_grant()
                 return
             if path == "/api/connections/google-client":
                 self._save_google_client()
@@ -3433,7 +3453,11 @@ class BotHandler(BaseHTTPRequestHandler):
 
             from hermes_swarm.public_origin import oauth_redirect
 
-            redirect = oauth_redirect(self.headers, os.environ.get("HERMES_SWARM_OAUTH_REDIRECT", ""))
+            if conn.id in {"notion", "linear", "cloudflare", "vercel", "figma", "supabase", "stripe"}:
+                base = os.environ.get("HERMES_SWARM_MCP_CALLBACK_BASE", "https://herdz.diogolean.com").rstrip("/")
+                redirect = f"{base}/oauth/mcp/{conn.id}/callback"
+            else:
+                redirect = oauth_redirect(self.headers, os.environ.get("HERMES_SWARM_OAUTH_REDIRECT", ""))
             client_id = register_client(server, redirect, opener)
             url = authorization_url(server, client_id, redirect, state, challenge)
             record = {
@@ -3558,6 +3582,8 @@ class BotHandler(BaseHTTPRequestHandler):
             "/?conexoes=gmail&gmail=failed",
             "/?conexoes=1",
             "/?conexoes=1&oauth=failed",
+            "/?apps=1",
+            "/?apps=1&oauth=failed",
         }
         allowed = location in allowed_pages or location.startswith("https://accounts.google.com/o/oauth2/v2/auth?")
         if not allowed:
@@ -3848,6 +3874,102 @@ class BotHandler(BaseHTTPRequestHandler):
             self._redirect(failed)
             return
         self._redirect("/?conexoes=1")
+
+    def _mcp_oauth_callback(self, server_id: str) -> None:
+        from hermes_swarm.oauth_dcr import AuthServer, exchange_code
+
+        query = parse_qs(urlparse(self.path).query)
+        state = (query.get("state") or [""])[0]
+        code = (query.get("code") or [""])[0]
+        failed = "/?apps=1&oauth=failed"
+        official = {"notion", "linear", "cloudflare", "vercel", "figma", "supabase", "stripe"}
+        base = os.environ.get("HERMES_SWARM_MCP_CALLBACK_BASE", "https://herdz.diogolean.com").rstrip("/")
+        expected = f"{base}/oauth/mcp/{server_id}/callback"
+        if server_id not in official or (query.get("error") or [""])[0] or not code or not state:
+            self._redirect(failed)
+            return
+        try:
+            pending = self._tokens().get("dcr:" + state) or {}
+            self._tokens().delete("dcr:" + state)
+            redirect = str(pending.get("redirect_uri") or "")
+            connection = str(pending.get("connection") or "")
+            if redirect != expected or connection != server_id:
+                raise ConnectionError("oauth failed")
+            token_endpoint = str(pending.get("token_endpoint") or "")
+            client_id = str(pending.get("client_id") or "")
+            verifier = str(pending.get("verifier") or "")
+            if not token_endpoint.startswith("https://") or not client_id or not verifier:
+                raise ConnectionError("oauth failed")
+            server = AuthServer(
+                authorization_endpoint="https://oauth.invalid/authorize",
+                token_endpoint=token_endpoint,
+                registration_endpoint="",
+                resource=str(pending.get("resource") or ""),
+                scopes=(),
+            )
+            tokens = exchange_code(server, client_id, redirect, code, verifier, getattr(self, "urlopen", urllib.request.urlopen))
+            self._tokens().put("account:" + connection, tokens)
+            self._finish_exclusive_grant(connection, pending)
+        except Exception:
+            self._redirect(failed)
+            return
+        self._redirect("/?apps=1")
+
+    def _nous_apps(self) -> None:
+        from hermes_swarm.nous_connectors import NousError, list_apps, public_apps
+
+        home = self._home()
+        try:
+            apps = list_apps(home, getattr(self, "nous_runner", None))
+        except NousError as exc:
+            self._json(200, {"apps": [], "error": str(exc), "limitation": ""})
+            return
+        agent = str((parse_qs(urlparse(self.path).query).get("agent") or [self.directory.current or ""])[0])
+        self._json(200, public_apps(home, agent, apps))
+
+    def _nous_status(self) -> None:
+        from hermes_swarm.nous_connectors import NousError, connect_status
+
+        app = (parse_qs(urlparse(self.path).query).get("app") or [""])[0]
+        try:
+            self._json(200, connect_status(self._home(), app, getattr(self, "nous_runner", None)))
+        except NousError as exc:
+            raise BotUIError(str(exc)) from exc
+
+    def _nous_connect(self) -> None:
+        from hermes_swarm.nous_connectors import NousError, begin_connect
+
+        body = self._read_json()
+        app = str(body.get("app") or "")
+        try:
+            started = begin_connect(self._home(), app, getattr(self, "nous_runner", None))
+        except NousError as exc:
+            raise BotUIError(str(exc)) from exc
+        self._json(200, started)
+
+    def _nous_disconnect(self) -> None:
+        from hermes_swarm.nous_connectors import NousError, disconnect_app
+
+        app = str(self._read_json().get("app") or "")
+        try:
+            disconnect_app(self._home(), app, getattr(self, "nous_runner", None))
+        except NousError as exc:
+            raise BotUIError(str(exc)) from exc
+        self._json(200, {"ok": True})
+
+    def _nous_grant(self) -> None:
+        from hermes_swarm.hermes_skills import is_captain
+        from hermes_swarm.nous_connectors import NousError, set_grant
+
+        body = self._read_json()
+        agent = str(body.get("agent") or self.directory.current or "")
+        if is_captain(agent):
+            raise BotUIError("captain profiles do not receive connectors")
+        try:
+            set_grant(self._home(), str(body.get("app") or ""), agent, bool(body.get("enabled")))
+        except NousError as exc:
+            raise BotUIError(str(exc)) from exc
+        self._json(200, {"ok": True})
 
     def _google_login_pair(self) -> tuple[str, str] | None:
         from hermes_swarm.herdz_google import client_pair
