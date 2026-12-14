@@ -1285,6 +1285,10 @@ function bubbleHtml(item, index, userItem = null) {
       }
     }
     const split = splitAssistantMessage(marked.body);
+    const hasEmbed = marked.ids.length || swarmSplit.ids.length || councilSplit.ids.length;
+    if (!item.pending && !hasEmbed && !split.body.trim()) {
+      split.body = cleaned.trim() || "DeepSeek returned a tool call as text, so it was not executed. Restart the Hermes gateway so tool-call recovery can run the tool, then send the request again.";
+    }
     const copyKey = assistantCopyKey(item, index);
     if (item.pending && !split.body.trim()) {
       const hint = item.statusHint ? `<p class="pending-hint">${escapeHtml(item.statusHint)}</p>` : "";
