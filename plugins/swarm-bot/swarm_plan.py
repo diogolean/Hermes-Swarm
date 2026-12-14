@@ -503,9 +503,27 @@ def _usage(item: dict[str, Any]) -> tuple[dict[str, int] | None, str]:
     return tokens, cost
 
 
+def _settle_row(row: dict[str, Any]) -> None:
+    """A finished swarm has no row left on thinking or queued."""
+    status = str(row.get("status") or "")
+    if status in {"done", "error", "skipped"}:
+        return
+    if str(row.get("output") or "").strip():
+        row["status"] = "done"
+        return
+    row["status"] = "skipped"
+    row["log"] = "Skipped."
+
+
 def finish_workers(record: dict[str, Any], workers: list) -> str:
     """Close a swarm after its queue. Error only when every worker failed."""
     rows = [item for item in workers if isinstance(item, dict)]
+    for row in rows:
+        _settle_row(row)
+    for key in ("verifier", "synthesis"):
+        extra = record.get(key)
+        if isinstance(extra, dict):
+            _settle_row(extra)
     succeeded = any(item.get("status") == "done" for item in rows)
     failed = any(item.get("status") == "error" for item in rows)
     status = "error" if rows and failed and not succeeded else "done"

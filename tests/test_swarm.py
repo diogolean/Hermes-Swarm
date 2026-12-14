@@ -463,11 +463,19 @@ def _swarm_plugin():
 def test_finish_workers_is_done_unless_every_worker_failed():
     from hermes_swarm.swarm import finish_workers
 
-    record = {"status": "thinking"}
-    assert finish_workers(record, [{"status": "done"}, {"status": "error"}]) == "done"
+    record = {"status": "thinking", "verifier": {"status": "thinking", "output": ""}, "synthesis": {"status": "thinking", "output": ""}}
+    assert finish_workers(record, [{"status": "done", "output": "notes"}, {"status": "error", "output": ""}]) == "done"
     assert record["status"] == "done"
-    assert finish_workers(record, [{"status": "error"}, {"status": "error"}]) == "error"
-    assert record["status"] == "error"
+    assert record["verifier"]["status"] == "skipped"
+    assert record["synthesis"]["status"] == "skipped"
+    written = {"status": "thinking", "verifier": {"status": "done", "output": "checked"}, "synthesis": {"status": "error", "output": ""}}
+    assert finish_workers(written, [{"status": "done", "output": "notes"}]) == "done"
+    assert written["verifier"]["status"] == "done"
+    assert written["synthesis"]["status"] == "error"
+    failed = {"status": "thinking", "verifier": {"status": "queued", "output": ""}, "synthesis": {"status": "thinking", "output": ""}}
+    assert finish_workers(failed, [{"status": "error"}, {"status": "error"}]) == "error"
+    assert failed["status"] == "error"
+    assert failed["verifier"]["status"] == "skipped"
 
 
 def test_delegate_error_is_not_treated_as_success():

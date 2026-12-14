@@ -1126,11 +1126,13 @@ let swarmPoll = 0;
 function swarmDotClass(status) {
   if (status === "error") return "is-red";
   if (status === "done") return "is-green";
+  if (status === "skipped") return "is-skipped";
   if (status === "queued") return "is-queued";
   return "is-yellow";
 }
 
 function swarmMeta(row) {
+  if (row.status === "skipped") return "skipped";
   const bits = [row.model || "deepseek-flash", row.status || "thinking"];
   if (row.cost) bits.push(String(row.cost).startsWith("$") ? row.cost : `$${row.cost}`);
   else if (row.tokens && (row.tokens.prompt || row.tokens.completion)) bits.push(`${row.tokens.prompt || 0}+${row.tokens.completion || 0} tok`);
@@ -1143,7 +1145,8 @@ function swarmRow(row, expanded) {
   const body = expanded
     ? `<div class="swarm-log"><pre>${escapeHtml(row.log || "")}</pre>${row.output ? `<p>${escapeHtml(row.output)}</p>` : ""}</div>`
     : `<div class="swarm-log" hidden><pre>${escapeHtml(row.log || "")}</pre>${row.output ? `<p>${escapeHtml(row.output)}</p>` : ""}</div>`;
-  return `<button type="button" class="swarm-worker" data-worker="${escapeHtml(row.id || "")}" aria-expanded="${expanded ? "true" : "false"}"><span class="swarm-dot ${swarmDotClass(row.status)}"></span><span class="swarm-worker-copy"><strong>${escapeHtml(row.title || row.id || "Worker")}</strong>${bars}<small>${escapeHtml(swarmMeta(row))}</small></span></button>${body}`;
+  const skipped = row.status === "skipped" ? " is-skipped" : "";
+  return `<button type="button" class="swarm-worker${skipped}" data-worker="${escapeHtml(row.id || "")}" aria-expanded="${expanded ? "true" : "false"}"><span class="swarm-dot ${swarmDotClass(row.status)}"></span><span class="swarm-worker-copy"><strong>${escapeHtml(row.title || row.id || "Worker")}</strong>${bars}<small>${escapeHtml(swarmMeta(row))}</small></span></button>${body}`;
 }
 
 function paintSwarm(node, swarm) {
@@ -4574,7 +4577,8 @@ async function loadSwarms() {
 
 function swarmLogColumn(row) {
   const text = [row.log, row.output].filter(Boolean).join("\n\n");
-  return `<article class="swarm-log-col"><header><span class="swarm-dot ${swarmDotClass(row.status)}"></span><strong>${escapeHtml(row.title || "")}</strong><small>${escapeHtml(swarmMeta(row))}</small></header><pre>${escapeHtml(text || "No log yet.")}</pre></article>`;
+  const skipped = row.status === "skipped" ? " is-skipped" : "";
+  return `<article class="swarm-log-col${skipped}"><header><span class="swarm-dot ${swarmDotClass(row.status)}"></span><strong>${escapeHtml(row.title || "")}</strong><small>${escapeHtml(swarmMeta(row))}</small></header><pre>${escapeHtml(text || "No log yet.")}</pre></article>`;
 }
 
 function swarmLogGrid(swarm) {
