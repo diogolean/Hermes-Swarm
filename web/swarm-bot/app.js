@@ -779,7 +779,7 @@ function agentDot(agent) {
   const live = (state.agentLive || {})[agent.id] || {};
   if (live.approval || live.error) return "red";
   const seen = seenMap();
-  const preview = agent.preview || "";
+  const preview = previewText(agent.preview || "");
   const unread = agent.id !== state.current && Object.prototype.hasOwnProperty.call(seen, agent.id) && seen[agent.id] !== preview;
   if (unread) return "yellow";
   if (agent.id !== state.current && laterThan(live.completed_at, (openedMap()[agent.id] || ""))) return "green";
@@ -800,7 +800,7 @@ function agentRunning(agent) {
 
 function drawAgents(liftId) {
   $("agents").innerHTML = orderedAgents().map((agent) => {
-    const preview = agent.preview || "";
+    const preview = previewText(agent.preview || "");
     const dot = agentDot(agent);
     const dotLabel = dot === "red" ? "Error or approval" : dot === "yellow" ? "Unseen reply" : dot === "green" ? "Completed" : "";
     const bars = agentRunning(agent)
@@ -1059,7 +1059,8 @@ function userMessageKey(item, index) {
 }
 
 function userBubbleHtml(item, index) {
-  const text = item.text || "";
+  let text = stripDsml(item.text || "");
+  if (text.startsWith("DeepSeek returned a tool call")) text = "Tool call";
   const key = userMessageKey(item, index);
   if (text.length <= USER_PREVIEW_CHARS || state.expandedUser.has(key)) {
     return escapeHtml(text);
@@ -1069,6 +1070,12 @@ function userBubbleHtml(item, index) {
 
 const DSML_BLOCK = /<\s*(?:｜|\|)\s*(?:｜|\|)?\s*DSML\s*(?:｜|\|)\s*(?:｜|\|)?\s*(?:tool_)?calls\s*>[\s\S]*?<\s*\/\s*(?:｜|\|)\s*(?:｜|\|)?\s*DSML\s*(?:｜|\|)\s*(?:｜|\|)?\s*(?:tool_)?calls\s*>/gi;
 const CONNECT_MARK = /\[\[herdz-connect:([a-z][a-z0-9-]{0,40})\]\]/gi;
+
+function previewText(text) {
+  const cleaned = stripDsml(String(text || "")).replace(/\s+/g, " ").trim();
+  if (!cleaned || cleaned.startsWith("DeepSeek returned a tool call")) return cleaned ? "Tool call" : "";
+  return cleaned;
+}
 
 function stripDsml(text) {
   const raw = String(text || "");
@@ -1397,40 +1404,13 @@ function gmailCard(preset, saved, data) {
 
 function paintRestart(data) {
   const needed = Boolean(data && data.restart_needed);
-  for (const id of ["restart-needed", "info-restart"]) {
-    const node = $(id);
-    if (node) node.hidden = !needed;
-  }
-}
-
-function sidebarConnectionRow(id, title, status, connected, on) {
-  const control = connected
-    ? `<button type="button" class="grant-toggle ${on ? "is-on" : ""}" data-grant="${escapeHtml(id)}" data-on="${on ? "1" : "0"}" aria-pressed="${on ? "true" : "false"}">${on ? "On" : "Off"}</button>`
-    : `<button type="button" class="is-primary" data-sidebar-connect="${escapeHtml(id)}">Connect</button>`;
-  return `<div class="info-connection-row"><span><strong>${escapeHtml(title)}</strong><small>${escapeHtml(status)}</small></span>${control}</div>`;
+  const banner = $("restart-needed");
+  if (banner) banner.hidden = !needed;
+  if (infoState.tab === "apps" && !$("info-panel").hidden) renderInfo();
 }
 
 function renderSidebarConnections() {
-  const host = $("info-connection-list");
-  if (!host) return;
-  const data = state.connections;
-  if (!data) {
-    host.innerHTML = `<p class="hint">Connections load with this agent.</p>`;
-    return;
-  }
-  const agent = state.current;
-  const saved = data.connections || [];
-  const gmail = data.gmail || { state: "disconnected" };
-  const gmailSaved = saved.find((item) => item.id === "gmail");
-  const gmailOn = Boolean(gmailSaved && (gmailSaved.agents || []).includes(agent));
-  const rows = [sidebarConnectionRow("gmail", "Gmail", gmail.state === "connected" ? (gmail.email || "Connected") : "Not connected", gmail.state === "connected", gmailOn)];
-  for (const item of saved) {
-    if (!item || item.id === "gmail" || item.blocked) continue;
-    const on = Boolean(item.enabled && (item.agents || []).includes(agent));
-    rows.push(sidebarConnectionRow(item.id, item.title || item.id, on ? "On for this agent" : item.status || "Off", true, on));
-  }
-  host.innerHTML = rows.join("");
-  paintRestart(data);
+  if (infoState.tab === "apps" && !$("info-panel").hidden) renderInfo();
 }
 
 async function loadConnectionGrants() {
@@ -1945,7 +1925,7 @@ async function selectAgent(id) {
   const agent = currentAgent();
   paintSwitchIdentity(agent, id);
   const seen = seenMap();
-  seen[id] = agent ? agent.preview || "" : "";
+  seen[id] = previewText(agent ? agent.preview || "" : "");
   localStorage.setItem("cadu-seen", JSON.stringify(seen));
   markOpened(id);
   drawAgents();
@@ -2004,7 +1984,9 @@ async function loadConversations() {
     }
     const badge = CONV_BADGES[item.badge] || item.badge || "";
     const who = state.convSource === "all" && item.agent ? `${item.agent} · ` : "";
-    button.innerHTML = `<span class="conv-badge">${escapeHtml(badge)}</span><span class="conv-copy"><strong>${escapeHtml(who + (item.title || item.id || ""))}</strong><span>${escapeHtml(item.preview || "")}</span></span>`;
+    const title = previewText(item.title || item.id || "");
+    const preview = previewText(item.preview || "");
+    button.innerHTML = `<span class="conv-badge">${escapeHtml(badge)}</span><span class="conv-copy"><strong>${escapeHtml(who + title)}</strong><span>${escapeHtml(preview)}</span></span>`;
     button.addEventListener("click", () => openConversation(item));
     entry.appendChild(button);
     list.appendChild(entry);
@@ -3358,23 +3340,39 @@ $("restart-ack")?.addEventListener("click", () => {
     $("connection-error").textContent = error.message;
   });
 });
-$("info-restart-ack")?.addEventListener("click", () => {
-  api("/api/gateway-restart/ack", { method: "POST", body: "{}" }).then(() => loadConnectionGrants()).catch((error) => {
+$("info-panel")?.addEventListener("change", async (event) => {
+  const box = event.target.closest("[data-app-grant]");
+  if (!box) return;
+  try {
+    $("info-error").textContent = "";
+    await toggleAgentGrant(box.dataset.appGrant, box.checked);
+  } catch (error) {
     $("info-error").textContent = error.message;
-  });
-});
-$("info-connect-new")?.addEventListener("click", () => {
-  const menu = $("info-connect-menu");
-  if (!menu) return;
-  if (!menu.hidden) {
-    menu.hidden = true;
-    return;
+    box.checked = !box.checked;
   }
-  const presets = ((state.connections && state.connections.presets) || []).filter((item) => !item.blocked);
-  menu.innerHTML = presets.map((item) => `<button type="button" data-sidebar-connect="${escapeHtml(item.id)}">${escapeHtml(item.title)}</button>`).join("") || `<p class="hint">No services to add.</p>`;
-  menu.hidden = false;
+});
+$("info-panel")?.addEventListener("submit", async (event) => {
+  const form = event.target.closest("#apps-connect");
+  if (!form) return;
+  event.preventDefault();
+  const service = new FormData(form).get("service");
+  try {
+    $("info-error").textContent = "";
+    await startAgentConnect(String(service || ""));
+  } catch (error) {
+    $("info-error").textContent = error.message;
+  }
 });
 $("info-panel")?.addEventListener("click", async (event) => {
+  if (event.target.closest("#info-restart-ack")) {
+    try {
+      await api("/api/gateway-restart/ack", { method: "POST", body: "{}" });
+      await loadConnectionGrants();
+    } catch (error) {
+      $("info-error").textContent = error.message;
+    }
+    return;
+  }
   const connect = event.target.closest("[data-sidebar-connect]");
   if (connect) {
     try {
@@ -3651,7 +3649,7 @@ $("agent-icon").addEventListener("change", async () => {
 });
 
 const infoKey = "cadu-info";
-const INFO_TABS = new Set(["dash", "session", "media", "runlog", "models", "cron", "mcp", "skills"]);
+const INFO_TABS = new Set(["dash", "session", "media", "runlog", "models", "cron", "mcp", "apps", "skills"]);
 const infoState = {
   tab: "dash",
   filter: "all",
@@ -3724,10 +3722,12 @@ function renderInfo() {
   else if (infoState.tab === "models") body.innerHTML = modelsHtml(agent, data);
   else if (infoState.tab === "cron") body.innerHTML = jobsHtml(data);
   else if (infoState.tab === "mcp") body.innerHTML = mcpHtml(data);
+  else if (infoState.tab === "apps") body.innerHTML = appsHtml();
   else if (infoState.tab === "skills") body.innerHTML = skillsHtml(data);
   else if (infoState.tab === "media") body.innerHTML = mediaHtml(data);
   else body.innerHTML = dashHtml(data, agent);
   if (infoState.tab === "skills") loadHermesSkills(agent.id);
+  if (infoState.tab === "apps" && !state.connections) loadConnectionGrants().catch((error) => { $("info-error").textContent = error.message; });
 }
 
 function dashHtml(data, agent) {
@@ -3830,7 +3830,7 @@ function sessionContextHtml() {
       : "";
   const list = rows
     .map((row) => {
-      const preview = String(row.text || "").replace(/\s+/g, " ").trim();
+      const preview = previewText(row.text || "");
       const short = preview.length > 240 ? `${preview.slice(0, 240)}…` : preview;
       const chars = String(row.text || "").length.toLocaleString();
       return `<article class="ctx-row">
@@ -3898,6 +3898,38 @@ async function deleteSessionContextMessage(messageId) {
   await loadSessionContext();
   renderInfo();
   drawTranscript();
+}
+
+function appAccountRow(id, title, status, on) {
+  return `<label class="lib-row"><input type="checkbox" data-app-grant="${escapeHtml(id)}" ${on ? "checked" : ""}><span class="skill-copy"><strong>${escapeHtml(title)}</strong><small>${escapeHtml(status)}</small></span></label>`;
+}
+
+function appsHtml() {
+  const data = state.connections;
+  if (!data) return `<section class="info-card"><h3>Accounts</h3><p class="hint">Loading accounts…</p></section>`;
+  const agent = state.current;
+  const saved = data.connections || [];
+  const gmail = data.gmail || { state: "disconnected" };
+  const gmailSaved = saved.find((item) => item.id === "gmail");
+  const gmailOn = Boolean(gmailSaved && (gmailSaved.agents || []).includes(agent));
+  const rows = [];
+  if (matchesQuery(`gmail ${gmail.email || ""}`)) {
+    if (gmail.state === "connected") rows.push(appAccountRow("gmail", "Gmail", gmail.email || "Connected", gmailOn));
+    else rows.push(`<div class="lib-row"><span class="skill-copy"><strong>Gmail</strong><small>Not connected</small></span><button type="button" data-sidebar-connect="gmail">Connect</button></div>`);
+  }
+  for (const item of saved) {
+    if (!item || item.id === "gmail" || item.blocked) continue;
+    if (!matchesQuery(`${item.title || ""} ${item.id}`)) continue;
+    const on = Boolean(item.enabled && (item.agents || []).includes(agent));
+    rows.push(appAccountRow(item.id, item.title || item.id, on ? "On for this agent" : (item.status || "Off"), on));
+  }
+  const presets = (data.presets || []).filter((item) => !item.blocked);
+  const options = presets.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.title)}</option>`).join("");
+  const restart = data.restart_needed
+    ? `<p class="hint">Restart needed. Profile tools changed. Restart the Hermes gateway before this agent can use them. This panel does not restart it. <button type="button" id="info-restart-ack">I restarted the gateway</button></p>`
+    : "";
+  return `<section class="info-card"><h3>Accounts</h3><p class="hint">Saved once. The switch applies only to this agent.</p>${rows.join("") || `<p class="hint">No accounts yet.</p>`}${restart}</section>
+    <form id="apps-connect" class="info-card info-form"><h3>Connect an account</h3><label>Service<select name="service">${options}</select></label><button type="submit">Connect</button></form>`;
 }
 
 function mcpHtml(data) {

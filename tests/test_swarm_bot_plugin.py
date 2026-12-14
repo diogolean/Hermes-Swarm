@@ -6,7 +6,7 @@ import sys
 import types
 from pathlib import Path
 
-from hermes_swarm.dsml import plugin_dsml_path, split_dsml
+from hermes_swarm.dsml import plugin_dsml_path, preview_text, split_dsml
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "plugins" / "swarm-bot"
@@ -29,6 +29,9 @@ def test_panel_uses_the_plugin_parser():
     assert path.resolve() == (PLUGIN / "dsml.py").resolve()
     assert "import hermes_swarm" not in path.read_text(encoding="utf-8")
     assert split_dsml.__code__.co_filename == str(path)
+    assert "DSML" not in preview_text(DSML_TEXT)
+    assert preview_text(DSML_TEXT) == "Tool call"
+    assert preview_text("Checking the workspace.\n" + DSML_TEXT).startswith("Checking the workspace.")
 
 
 def test_non_deepseek_response_is_not_rewritten():

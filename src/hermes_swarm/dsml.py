@@ -44,5 +44,6 @@ NOTICE = _parser.NOTICE
 contains_dsml = _parser.contains_dsml
 recovers_model = _parser.recovers_model
 split_dsml = _parser.split_dsml
+preview_text = _parser.preview_text
 display_assistant_text = _parser.display_assistant_text
 install_transport_hook = _parser.install_transport_hook

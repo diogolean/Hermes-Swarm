@@ -70,6 +70,17 @@ def split_dsml(text: str) -> tuple[str, list[dict[str, str]]]:
     return cleaned, calls
 
 
+def preview_text(text: str) -> str:
+    """One-line snippet. A tool-only DSML reply becomes ``Tool call``."""
+    visible, calls = split_dsml(text or "")
+    collapsed = " ".join(visible.split())
+    if collapsed:
+        return collapsed
+    if calls or contains_dsml(text or ""):
+        return "Tool call"
+    return ""
+
+
 def display_assistant_text(text: str) -> str:
     """Text safe to show. A tool-only DSML reply becomes a short notice."""
     visible, calls = split_dsml(text or "")

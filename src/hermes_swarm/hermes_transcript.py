@@ -145,7 +145,9 @@ def latest_preview(home: Path | None, agent: Agent, limit: int = 140) -> str:
     lines = read_transcript(db_for_profile(home, _profile), session_id, limit=1)
     if not lines:
         return ""
-    text = " ".join(lines[-1]["text"].split())
+    from hermes_swarm.dsml import preview_text
+
+    text = preview_text(lines[-1]["text"])
     if len(text) > limit:
         text = text[: limit - 1].rstrip() + "…"
     return text
@@ -811,7 +813,9 @@ def _upsert_session(connection: sqlite3.Connection, session_id: str, *, source: 
 
 
 def _preview(text: str, limit: int = 140) -> str:
-    collapsed = " ".join(str(text or "").split())
+    from hermes_swarm.dsml import preview_text
+
+    collapsed = preview_text(text)
     if len(collapsed) > limit:
         return collapsed[: limit - 1].rstrip() + "…"
     return collapsed

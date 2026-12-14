@@ -381,18 +381,6 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 }
 .connect-card header { margin-bottom: 6px; }
 .connect-card p { margin: 0 0 8px; color: #c9d7d6; }
-.info-connections { padding: 0 4px 10px; border-bottom: 1px solid var(--sidebar-line); margin-bottom: 8px; }
-.info-connections-head, .info-connection-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.info-connections h3 { margin: 0; font-size: 13px; }
-.info-connection-row { padding: 6px 0; }
-.info-connection-row span { min-width: 0; display: grid; }
-.info-connection-row small { color: var(--muted); font-size: 11px; }
-.grant-toggle, #info-connect-new {
-  border: 1px solid #2e4c49; background: transparent; color: #d7f7f4; border-radius: 999px; padding: 4px 10px; font-size: 12px;
-}
-.grant-toggle.is-on { background: #143330; border-color: #7dfff6; color: #e8fffc; }
-.info-connect-menu { display: grid; gap: 4px; margin: 6px 0; }
-.info-connect-menu button { text-align: left; border: 0; background: #161616; color: inherit; border-radius: 8px; padding: 8px 10px; }
 .restart-needed button { margin-left: 8px; }
 .chat-bar { display: flex; gap: 12px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--shell-line); min-height: 52px; }
 .chat-bar h2 { font-size: 16px; font-weight: 650; line-height: 1.2; }
