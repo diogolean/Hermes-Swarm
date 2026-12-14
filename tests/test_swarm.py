@@ -67,6 +67,28 @@ def test_best_of_n_needs_a_test_and_stays_small():
     assert "pytest -q" in paired["workers"][0]["context"]
 
 
+def test_analysis_workers_use_their_own_model_and_skip_delegate():
+    plan = plan_from_decomposition(
+        "compare the notes",
+        "research",
+        {
+            "workers": [
+                {"title": "Tools", "goal": "Edit the file", "profile": "developer", "tools": True, "model": "gemini-2.5-flash"},
+                {"title": "Read", "goal": "Summarize", "profile": "research", "tools": False, "model": "gemini-2.5-flash", "provider": "gemini"},
+            ]
+        },
+        verifier_model="gemini-2.5-flash",
+    )
+    assert plan["workers"][0]["tools"] is True
+    assert plan["workers"][0]["model"] == "deepseek-flash"
+    assert plan["workers"][1]["tools"] is False
+    assert plan["workers"][1]["model"] == "gemini-2.5-flash"
+    assert plan["verifier"]["model"] == "gemini-2.5-flash"
+    call = fanout_call({**plan, "group": "swarm-mix"})
+    assert len(call["tasks"]) == 1
+    assert "deepseek-flash" in call["tasks"][0]["context"]
+
+
 def test_captain_is_rejected_and_dsml_is_hidden(tmp_path: Path):
     try:
         reject_blocked({"tasks": [{"assignee": BLOCKED_ASSIGNEE, "goal": "no"}]})
@@ -86,8 +108,8 @@ def test_captain_is_rejected_and_dsml_is_hidden(tmp_path: Path):
     shown = public_swarm(record)
     assert "DSML" not in json.dumps(shown)
     assert shown["workers"][0]["log"] == "Tool call"
-    assert shown["verifier"]["model_gap"] is True
-    assert "deepseek-flash" in shown["verifier"]["log"]
+    assert shown["verifier"]["model_gap"] is False
+    assert shown["workers"][0]["tools"] is True
     assert "delegate_task" in VERIFIER_MODEL_GAP
 
 
@@ -156,6 +178,45 @@ def test_config_script_is_idempotent_and_skips_captain(tmp_path: Path, monkeypat
     assert captain.read_bytes() == before
     backup = home / "config.yaml.herdz-swarm.bak"
     assert backup.is_file()
+
+
+def test_council_members_do_not_see_each_other_and_stay_capped():
+    import threading
+    import time
+
+    from hermes_swarm.council import run_council
+
+    current = {"n": 0, "max": 0}
+    lock = threading.Lock()
+    seen = []
+
+    def complete(provider, model, messages):
+        text = messages[-1]["content"]
+        if "You are the only judge" not in text:
+            assert "answer-" not in text
+            with lock:
+                current["n"] += 1
+                current["max"] = max(current["max"], current["n"])
+            time.sleep(0.05)
+            with lock:
+                current["n"] -= 1
+            seen.append(model)
+            return {"text": f"answer-{model}", "prompt_tokens": 4, "completion_tokens": 3, "cost": "0"}
+        return {
+            "text": '{"agreements":["shared"],"disagreements":["split"],"answer":"the reconciled answer"}',
+            "prompt_tokens": 8,
+            "completion_tokens": 5,
+            "cost": "0.01",
+        }
+
+    members = [{"provider": "deepseek", "id": f"m{index}", "label": f"M{index}"} for index in range(5)]
+    record = run_council("What is safer?", members, {"provider": "deepseek", "id": "judge", "label": "Judge"}, complete)
+    assert current["max"] <= 3
+    assert len(record["members"]) == 5
+    assert record["judge"]["agreements"] == ["shared"]
+    assert record["judge"]["disagreements"] == ["split"]
+    assert record["judge"]["output"] == "the reconciled answer"
+    assert "DSML" not in json.dumps(record)
 
 
 def test_panel_swarm_round_trip(tmp_path: Path):

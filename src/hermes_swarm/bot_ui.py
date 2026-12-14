@@ -996,6 +996,15 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/swarm":
             self._guard(self._swarm_view)
             return
+        if path == "/api/council":
+            self._guard(self._council_view)
+            return
+        if path == "/api/council/models":
+            self._guard(self._council_models)
+            return
+        if path == "/api/council/presets":
+            self._guard(self._council_presets)
+            return
         if path == "/api/transcript":
             self._guard(self._transcript)
             return
@@ -1129,6 +1138,9 @@ class BotHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/chat":
                 self._chat()
+                return
+            if path == "/api/council/presets":
+                self._save_council_preset()
                 return
             if path == "/api/transcribe":
                 self._transcribe()
@@ -1769,6 +1781,7 @@ class BotHandler(BaseHTTPRequestHandler):
         from hermes_swarm.attachments import parse_chat_upload
 
         self._qa_this_turn = False
+        self._council_pick = None
         content_type = self.headers.get("Content-Type") or ""
         if "multipart/form-data" in content_type:
             length = int(self.headers.get("Content-Length") or "0")
@@ -1786,6 +1799,7 @@ class BotHandler(BaseHTTPRequestHandler):
             )
         body = self._read_json()
         self._qa_this_turn = bool(body.get("qa"))
+        self._council_pick = body.get("council") if isinstance(body.get("council"), dict) else None
         return (
             str(body.get("agent") or ""),
             str(body.get("message") or "").strip(),
@@ -2162,6 +2176,104 @@ class BotHandler(BaseHTTPRequestHandler):
             native_vision_model=model if sees else "",
         )
 
+    def _council_view(self) -> None:
+        from hermes_swarm.council import load_council
+
+        query = parse_qs(urlparse(self.path).query)
+        council_id = (query.get("id") or [""])[0]
+        home = getattr(self, "hermes_home", None)
+        record = load_council(home, council_id) if home is not None else None
+        if record is None:
+            raise BotUIError("council not found")
+        self._json(200, {"council": record})
+
+    def _council_models(self) -> None:
+        from hermes_swarm.council import default_judge, default_members, load_presets, models_for
+
+        home = getattr(self, "hermes_home", None)
+        models = models_for(home) if home is not None else []
+        self._json(
+            200,
+            {
+                "models": models,
+                "defaults": default_members(models),
+                "judge": default_judge(models),
+                "presets": load_presets(home) if home is not None else [],
+            },
+        )
+
+    def _council_presets(self) -> None:
+        from hermes_swarm.council import load_presets
+
+        home = getattr(self, "hermes_home", None)
+        self._json(200, {"presets": load_presets(home) if home is not None else []})
+
+    def _save_council_preset(self) -> None:
+        from hermes_swarm.council import CouncilError, save_preset
+
+        home = getattr(self, "hermes_home", None)
+        if home is None:
+            raise BotUIError("profile home is not configured")
+        body = self._read_json()
+        try:
+            rows = save_preset(
+                home,
+                str(body.get("name") or ""),
+                body.get("members") if isinstance(body.get("members"), list) else [],
+                body.get("judge") if isinstance(body.get("judge"), dict) else {},
+            )
+        except CouncilError as exc:
+            raise BotUIError(str(exc)) from None
+        self._json(200, {"presets": rows})
+
+    def _council_turn(self, profile: str, message: str, progress: str, home) -> dict | None:
+        from hermes_swarm.council import (
+            CouncilError,
+            default_judge,
+            default_members,
+            marker,
+            models_for,
+            panel_complete,
+            parse_council_prompt,
+            run_council,
+            save_council,
+        )
+
+        try:
+            prompt = parse_council_prompt(message)
+        except CouncilError as exc:
+            raise BotUIError(str(exc)) from None
+        if prompt is None:
+            return None
+        if home is None:
+            raise BotUIError("profile home is not configured")
+        models = models_for(home)
+        pick = getattr(self, "_council_pick", None) or {}
+        members = pick.get("members") if isinstance(pick.get("members"), list) else []
+        judge = pick.get("judge") if isinstance(pick.get("judge"), dict) else {}
+        if not members:
+            members = default_members(models)
+        if not judge:
+            judge = default_judge(models)
+        if not members:
+            raise BotUIError("No connected models for a council. Connect a provider key first.")
+
+        def complete(provider: str, model: str, messages: list) -> dict:
+            return panel_complete(home, provider, model, messages)
+
+        record = run_council(prompt, members, judge, complete)
+        record["agent"] = profile
+        save_council(home, record)
+        reply = f"Council finished.\n\n{marker(record['id'])}"
+        from hermes_swarm.hermes_transcript import append_turn, bind_thread, db_for_profile, resolve_chat_target
+
+        agent = self.directory.agents[profile]
+        api_profile, session_id = resolve_chat_target(home, agent)
+        db = db_for_profile(home, api_profile)
+        bind_thread(db, session_id, agent.id, self.directory.chat_id, agent.topic_id)
+        append_turn(db, session_id, message.strip(), reply, home=home, agent_id=agent.id, run_id=progress or "", session_source="panel")
+        return {"model": str(judge.get("id") or ""), "reply": reply, "run_id": progress or "", "council_id": record["id"]}
+
     def _swarms_view(self) -> None:
         from hermes_swarm.swarm import list_swarms, public_swarm
 
@@ -2221,6 +2333,14 @@ class BotHandler(BaseHTTPRequestHandler):
         if home is None:
             raise BotUIError("profile home is not configured")
         record = open_swarm(home, profile, goal, raw)
+        from hermes_swarm.council import panel_complete
+        from hermes_swarm.swarm import run_analysis, save_swarm
+
+        def complete(provider: str, model_name: str, messages: list) -> dict:
+            return panel_complete(home, provider, model_name, messages)
+
+        run_analysis(record, complete)
+        save_swarm(home, record)
         reply = (
             f"Swarm started. {len(record.get('workers') or [])} workers, then a verifier, then the synthesis.\n\n"
             f"{marker(record['id'])}"
@@ -2255,6 +2375,12 @@ class BotHandler(BaseHTTPRequestHandler):
         try:
             if profile not in self.directory.agents or (not message and not files and not staged):
                 raise BotUIError("agent and message are required")
+            council_reply = self._council_turn(profile, message, progress, home)
+            if council_reply is not None:
+                ok = True
+                model = str(council_reply.get("model") or "")
+                self._json(200, council_reply)
+                return
             swarm_reply = self._swarm_turn(profile, message, progress, home)
             if swarm_reply is not None:
                 ok = True

@@ -222,6 +222,53 @@ def _record_delegate(tool_name="", args=None, result=None, **kwargs):
     return None
 
 
+def _load_named(filename: str, module_name: str):
+    path = Path(__file__).resolve().parent / filename
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _provider_key(provider: str) -> str:
+    names = {
+        "deepseek": "DEEPSEEK_API_KEY",
+        "gemini": "GEMINI_API_KEY",
+        "openai": "OPENAI_API_KEY",
+        "openrouter": "OPENROUTER_API_KEY",
+        "deepinfra": "DEEPINFRA_API_KEY",
+        "together": "TOGETHER_API_KEY",
+    }
+    value = os.environ.get(names.get(provider, ""), "").strip()
+    if not value and provider == "openrouter":
+        value = os.environ.get("OPEN_ROUTER_API_KEY", "").strip()
+    return value
+
+
+def _council_complete(provider: str, model: str, messages: list) -> dict:
+    plan = _load_named("council.py", "swarm_bot_council_http")
+    return plan.http_complete(provider, model, messages, _provider_key(provider))
+
+
+def _council_command(raw_args: str = "", **kwargs):
+    del kwargs
+    plan = _load_named("council.py", "swarm_bot_council_cmd")
+    try:
+        prompt = plan.parse_council_prompt("/council " + str(raw_args or "").strip())
+    except plan.CouncilError as exc:
+        return str(exc)
+    connected = {name for name in ("deepseek", "gemini", "openai", "openrouter", "deepinfra", "together") if _provider_key(name)}
+    models = plan.usable_models(connected)
+    members = plan.default_members(models)
+    if not members:
+        return "No connected models for a council."
+    record = plan.run_council(prompt, members, plan.default_judge(models), _council_complete)
+    plan.save_council(_hermes_home(), record)
+    return f"Council finished.\n\n{plan.marker(record['id'])}"
+
+
 def _swarm_command(ctx):
     def handler(raw_args: str = "", **kwargs):
         del kwargs
@@ -237,7 +284,7 @@ def _swarm_command(ctx):
         plan.reject_blocked(record)
         call = plan.fanout_call(record)
         dispatch = getattr(ctx, "dispatch_tool", None)
-        if callable(dispatch):
+        if call.get("tasks") and callable(dispatch):
             try:
                 plan.apply_delegate_result(record, dispatch("delegate_task", call), kind="workers")
                 workers = record.get("workers") or []
@@ -358,3 +405,4 @@ def register(ctx) -> None:
     ctx.register_command("flash", handler=_switch(FLASH), description="Use deepseek-flash for this topic")
     ctx.register_command("novoagente", handler=_novoagente, description="Create an agent: /novoagente Nome — description")
     ctx.register_command("swarm", handler=_swarm_command(ctx), description="Fan out a goal: /swarm <goal>")
+    ctx.register_command("council", handler=_council_command, description="Ask several models: /council <prompt>")

@@ -409,6 +409,12 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 .swarm-log-col header { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 6px; }
 .swarm-log-col header small { flex: 1 0 100%; }
 .swarm-log-col pre { margin: 0; max-height: 220px; overflow: auto; }
+.council-block { margin-top: 10px; padding: 10px 12px; border: 1px solid #2c4a48; border-radius: 12px; background: #101616; }
+.council-block h3 { margin: 0 0 6px; font-size: 14px; }
+.council-block ul { margin: 0 0 8px; padding-left: 18px; }
+.council-member { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; width: 100%; text-align: left; border: 0; background: transparent; color: inherit; padding: 6px 0; cursor: pointer; }
+.council-member small { flex: 1 0 100%; color: #8aa; font-size: 12px; }
+.council-models label { display: flex; gap: 8px; align-items: center; margin: 4px 0; font-size: 12px; }
 .connect-card header { margin-bottom: 6px; }
 .connect-card p { margin: 0 0 8px; color: #c9d7d6; }
 .restart-needed button { margin-left: 8px; }
@@ -524,6 +530,9 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 .bubble-body-wrap {
   position: relative;
   max-width: 100%;
+}
+.bubble-body-wrap:has(.bubble-top-actions) {
+  padding-top: 36px;
 }
 .bubble-top-actions {
   position: absolute;

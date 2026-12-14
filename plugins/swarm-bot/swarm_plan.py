@@ -11,8 +11,9 @@ import json
 import os
 import re
 import secrets
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 PROFILES = (
     "general",
@@ -30,9 +31,9 @@ MAX_WORKERS = 3
 # pins the built-in reviewer, not this verifier child. Workers stay on the
 # parent model, which HERDZ keeps at deepseek-flash.
 VERIFIER_MODEL_GAP = (
-    "Hermes 0.23.6 cannot set a model on a delegate_task child. "
-    "The verifier runs on the parent model (deepseek-flash). "
-    "auxiliary.review.model is a different reviewer and is not used here."
+    "Hermes 0.23.6 delegate_task cannot set a per-task model, and advanced-delegation "
+    "is not enabled here. Tool-using workers stay on the parent model. "
+    "Analysis-only workers and the verifier use a direct call when that provider key already exists."
 )
 
 _ASSIGNEE_KEYS = frozenset({"profile", "assignee", "assigned_to", "owner", "role"})
@@ -157,16 +158,44 @@ def _extract_json(text: str) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _worker(index: int, title: str, profile: str, goal: str, context: str) -> dict[str, Any]:
+def guess_provider(model: str, explicit: str = "") -> str:
+    name = str(explicit or "").strip().lower()
+    if name:
+        return name
+    text = str(model or "").strip()
+    if text in {WORKER_MODEL, "deepseek-v4-pro"}:
+        return "deepseek"
+    if text.startswith("gemini"):
+        return "gemini"
+    if text.startswith("gpt-"):
+        return "openai"
+    if "/" in text:
+        return "openrouter"
+    return "deepseek"
+
+
+def _worker(
+    index: int,
+    title: str,
+    profile: str,
+    goal: str,
+    context: str,
+    *,
+    model: str = WORKER_MODEL,
+    provider: str = "deepseek",
+    tools: bool = True,
+) -> dict[str, Any]:
     return {
         "id": f"w{index}",
         "title": title[:80] or goal[:60],
         "profile": profile,
         "goal": goal,
         "context": context[:2000],
-        "model": WORKER_MODEL,
+        "model": model or WORKER_MODEL,
+        "provider": provider or "deepseek",
+        "tools": bool(tools),
         "status": "thinking",
-        "log": "Queued for Hermes delegate_task.",
+        "log": "Queued for Hermes delegate_task." if tools else f"Analysis only on {model}. No tools.",
         "output": "",
         "tokens": None,
         "cost": "",
@@ -205,6 +234,14 @@ def plan_from_decomposition(goal: str, parent: str, raw: object, *, verifier_mod
         if not piece:
             continue
         title = str(item.get("title") or piece).strip()
+        requested_model = str(item.get("model") or WORKER_MODEL).strip() or WORKER_MODEL
+        explicit_tools = item.get("tools")
+        tools = bool(explicit_tools) if explicit_tools is not None else requested_model == WORKER_MODEL
+        if tools:
+            model, provider = WORKER_MODEL, "deepseek"
+        else:
+            model = requested_model
+            provider = guess_provider(model, str(item.get("provider") or ""))
         workers.append(
             _worker(
                 len(workers) + 1,
@@ -212,6 +249,9 @@ def plan_from_decomposition(goal: str, parent: str, raw: object, *, verifier_mod
                 _profile(item.get("profile"), parent_name),
                 piece,
                 str(item.get("context") or ""),
+                model=model,
+                provider=provider,
+                tools=tools,
             )
         )
     if best and workers:
@@ -230,6 +270,7 @@ def plan_from_decomposition(goal: str, parent: str, raw: object, *, verifier_mod
     if not workers:
         workers = _default_workers(goal, parent_name)
     requested = str(verifier_model or "").strip()
+    verifier_model_name = requested or WORKER_MODEL
     return {
         "goal": goal.strip(),
         "parent": parent_name,
@@ -239,11 +280,17 @@ def plan_from_decomposition(goal: str, parent: str, raw: object, *, verifier_mod
             "id": "verifier",
             "title": "Verifier",
             "profile": parent_name,
-            "model": WORKER_MODEL,
+            "model": verifier_model_name,
+            "provider": guess_provider(verifier_model_name),
             "requested_model": requested,
-            "model_gap": True,
+            "model_gap": False,
+            "tools": False,
             "status": "thinking",
-            "log": "Runs on deepseek-flash. This Hermes build cannot pick a different verifier model.",
+            "log": (
+                "Analysis only, no tools."
+                if verifier_model_name == WORKER_MODEL
+                else f"Direct call on {verifier_model_name}. No tools."
+            ),
             "output": "",
             "tokens": None,
             "cost": "",
@@ -259,6 +306,47 @@ def plan_from_decomposition(goal: str, parent: str, raw: object, *, verifier_mod
         "best_of_n": best,
         "test_command": test_command,
     }
+
+
+def run_analysis(plan: dict[str, Any], complete: Callable[..., dict[str, Any]]) -> dict[str, Any]:
+    """Direct calls for analysis-only workers and a verifier that names another model."""
+    jobs: list[tuple[str, dict[str, Any]]] = []
+    for worker in plan.get("workers") or []:
+        if isinstance(worker, dict) and not worker.get("tools", True):
+            jobs.append(("worker", worker))
+    verifier = plan.get("verifier") if isinstance(plan.get("verifier"), dict) else {}
+    if verifier.get("requested_model"):
+        jobs.append(("verifier", verifier))
+    if not jobs:
+        return plan
+
+    def work(job: tuple[str, dict[str, Any]]) -> None:
+        kind, row = job
+        if kind == "verifier":
+            notes = [str(item.get("output") or item.get("log") or "") for item in (plan.get("workers") or []) if isinstance(item, dict)]
+            content = "Check these worker results. Accept only what follows from them.\n" + "\n".join(f"- {item}" for item in notes if item)
+        else:
+            content = f"{row.get('goal') or ''}\n{row.get('context') or ''}".strip()
+        try:
+            result = complete(str(row.get("provider") or ""), str(row.get("model") or ""), [{"role": "user", "content": content}]) or {}
+        except Exception as exc:
+            result = {"text": "", "error": type(exc).__name__}
+        text = _clean_display(str(result.get("text") or ""))
+        error = str(result.get("error") or "")
+        row["status"] = "error" if error and not text else "done"
+        row["output"] = text
+        row["log"] = text or error[:160] or row.get("log") or ""
+        prompt = int(result.get("prompt_tokens") or 0)
+        completion = int(result.get("completion_tokens") or 0)
+        if prompt or completion:
+            row["tokens"] = {"prompt": prompt, "completion": completion}
+        if result.get("cost"):
+            row["cost"] = str(result.get("cost"))
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        list(pool.map(work, jobs))
+    _refresh_synthesis(plan)
+    return plan
 
 
 def new_swarm(agent: str, goal: str, plan: dict[str, Any]) -> dict[str, Any]:
@@ -277,7 +365,7 @@ def fanout_call(plan: dict[str, Any]) -> dict[str, Any]:
     group = str(plan.get("group") or "swarm")
     tasks = []
     for worker in plan.get("workers") or []:
-        if not isinstance(worker, dict):
+        if not isinstance(worker, dict) or not worker.get("tools", True):
             continue
         profile = _profile(worker.get("profile"), str(plan.get("parent") or "general"))
         tasks.append(
@@ -292,7 +380,7 @@ def fanout_call(plan: dict[str, Any]) -> dict[str, Any]:
                 "group": group,
             }
         )
-    if not tasks or len(tasks) > MAX_WORKERS:
+    if len(tasks) > MAX_WORKERS:
         raise SwarmError("a swarm fans out to between 1 and 3 workers")
     return {"tasks": tasks}
 

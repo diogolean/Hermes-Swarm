@@ -1101,6 +1101,15 @@ function connectServiceLabel(id) {
   return (saved && saved.title) || (preset && preset.title) || (id === "gmail" ? "Gmail" : id);
 }
 
+function splitCouncilMarkers(text) {
+  const ids = [];
+  const body = String(text || "").replace(/\[\[herdz-council:(c[a-f0-9]{10})\]\]/g, (_all, id) => {
+    ids.push(id);
+    return "";
+  });
+  return { body: body.trim(), ids: [...new Set(ids)] };
+}
+
 function splitSwarmMarkers(text) {
   const ids = [];
   const body = String(text || "").replace(/\[\[herdz-swarm:(s[a-f0-9]{10})\]\]/g, (_all, id) => {
@@ -1193,6 +1202,44 @@ async function refreshSwarms() {
   if (Object.values(swarmCache).some((swarm) => swarmThinking(swarm))) swarmPoll = window.setTimeout(refreshSwarms, 3000);
 }
 
+const councilCache = {};
+
+function paintCouncil(node, council) {
+  if (!node) return;
+  if (!council || council.error) {
+    node.innerHTML = `<p class="hint">${escapeHtml((council && council.error) || "Council unavailable.")}</p>`;
+    return;
+  }
+  const judge = council.judge || {};
+  const agreements = (judge.agreements || []).map((item) => `<li>${escapeHtml(item)}</li>`).join("");
+  const disagreements = (judge.disagreements || []).map((item) => `<li>${escapeHtml(item)}</li>`).join("");
+  const open = new Set((node.dataset.expanded || "").split(",").filter(Boolean));
+  const members = (council.members || []).map((row) => {
+    const bits = [row.id || row.model || "", row.status || "done"];
+    if (row.cost) bits.push(String(row.cost).startsWith("$") ? row.cost : `$${row.cost}`);
+    else if (row.tokens && (row.tokens.prompt || row.tokens.completion)) bits.push(`${row.tokens.prompt || 0}+${row.tokens.completion || 0} tok`);
+    const meta = bits.filter(Boolean).join(" · ");
+    const shown = open.has(row.id);
+    return `<button type="button" class="council-member" data-member="${escapeHtml(row.id)}" aria-expanded="${shown ? "true" : "false"}"><span class="swarm-dot ${swarmDotClass(row.status)}"></span><strong>${escapeHtml(row.label || row.id)}</strong><small>${escapeHtml(meta)}</small></button><div class="swarm-log"${shown ? "" : " hidden"}><p>${escapeHtml(row.output || row.error || "")}</p></div>`;
+  }).join("");
+  node.innerHTML = `<h3>Council</h3><p>${escapeHtml(council.prompt || "")}</p><h3>Agreements</h3>${agreements ? `<ul>${agreements}</ul>` : `<p class="hint">None noted.</p>`}<h3>Disagreements</h3>${disagreements ? `<ul>${disagreements}</ul>` : `<p class="hint">None noted.</p>`}<h3>Reconciled answer</h3><p>${escapeHtml(judge.output || "")}</p>${members}`;
+}
+
+async function hydrateCouncils() {
+  const nodes = [...document.querySelectorAll(".council-block[data-council]")];
+  await Promise.all(nodes.map(async (node) => {
+    const id = node.dataset.council || "";
+    if (!id || councilCache[id]) return;
+    try {
+      const data = await api(`/api/council?id=${encodeURIComponent(id)}`);
+      councilCache[id] = data.council;
+    } catch (error) {
+      councilCache[id] = { error: error.message };
+    }
+  }));
+  for (const node of nodes) paintCouncil(node, councilCache[node.dataset.council]);
+}
+
 function connectCardHtml(id) {
   const title = connectServiceLabel(id);
   return `<aside class="connect-card" data-connect-card="${escapeHtml(id)}">
@@ -1222,7 +1269,8 @@ function bubbleHtml(item, index, userItem = null) {
     const cleaned = stripDsml(text);
     const marked = splitConnectMarkers(cleaned);
     const swarmSplit = splitSwarmMarkers(marked.body);
-    marked.body = swarmSplit.body;
+    const councilSplit = splitCouncilMarkers(swarmSplit.body);
+    marked.body = councilSplit.body;
     if (!marked.ids.length && userItem && /\bconnect\b/i.test(userItem.text || "")) {
       const asked = String(userItem.text || "").toLowerCase();
       if (/\bgmail\b/.test(asked)) marked.ids.push("gmail");
@@ -1242,8 +1290,9 @@ function bubbleHtml(item, index, userItem = null) {
     const rendered = `<div class="bubble-body-wrap">${bubbleTopActions(item, index)}<div class="bubble-body">${renderMarkdown(split.body)}</div></div>`;
     const cards = marked.ids.map((id) => connectCardHtml(id)).join("");
     const swarmHtml = swarmSplit.ids.map((id) => `<section class="swarm-block" data-swarm="${escapeHtml(id)}"><p class="hint">Loading swarm…</p></section>`).join("");
+    const councilHtml = councilSplit.ids.map((id) => `<section class="council-block" data-council="${escapeHtml(id)}"><p class="hint">Loading council…</p></section>`).join("");
     const qa = split.qaTail ? `<aside class="qa-card"><strong>Judge</strong><pre>${escapeHtml(split.qaTail)}</pre></aside>` : "";
-    return rendered + cards + swarmHtml + qa + turnMetaHtml(item, split.meta, userItem, copyKey);
+    return rendered + cards + swarmHtml + councilHtml + qa + turnMetaHtml(item, split.meta, userItem, copyKey);
   }
   if (item.role === "user") {
     const inner = userBubbleHtml(item, index);
@@ -1294,6 +1343,7 @@ function drawTranscript({ preserveScroll, prevHeight, prevTop } = {}) {
     : `<p class="empty-chat">No messages yet.</p>`;
   $("transcript").innerHTML = head + body;
   hydrateSwarms();
+  hydrateCouncils();
   syncChatTurnWidths();
   if (preserveScroll && prevHeight != null) {
     const box = $("transcript");
@@ -2418,12 +2468,20 @@ $("message").addEventListener("keydown", (event) => {
 async function sendComposerMessage(text, files) {
   let trimmed = (text || "").trim();
   const armed = $("swarm-arm")?.getAttribute("aria-pressed") === "true";
+  const councilOn = $("council-arm")?.getAttribute("aria-pressed") === "true";
   if (armed && trimmed && !trimmed.toLowerCase().startsWith("/swarm")) trimmed = `/swarm ${trimmed}`;
+  if (councilOn && trimmed && !trimmed.toLowerCase().startsWith("/council")) trimmed = `/council ${trimmed}`;
   const attachments = (files || []).slice();
   if ((!trimmed && !attachments.length) || $("send").disabled || activeChat) return;
   if (armed && $("swarm-arm")) {
     $("swarm-arm").setAttribute("aria-pressed", "false");
     if ($("message")) $("message").placeholder = "Message";
+  }
+  const councilPick = councilOn ? councilSelection() : null;
+  if (councilOn && $("council-arm")) {
+    $("council-arm").setAttribute("aria-pressed", "false");
+    const menu = $("council-menu");
+    if (menu) menu.hidden = true;
   }
   if (state.conversation) {
     state.conversation = "";
@@ -2513,6 +2571,7 @@ async function sendComposerMessage(text, files) {
         staged,
         progress,
         qa: Boolean(state.agentModels.qa_enabled),
+        council: councilPick,
       }),
     });
     stop.done = true;
@@ -2777,10 +2836,86 @@ function pulseSendArrow() {
   window.setTimeout(() => send.classList.remove("is-pressed"), 200);
 }
 
+function councilSelection() {
+  const members = [...document.querySelectorAll("#council-models input:checked")].map((box) => ({
+    provider: box.dataset.provider,
+    id: box.dataset.model,
+    label: box.dataset.label,
+  }));
+  const judge = $("council-judge");
+  const option = judge && judge.selectedOptions ? judge.selectedOptions[0] : null;
+  return {
+    members: members.slice(0, 5),
+    judge: option ? { provider: option.dataset.provider, id: option.value, label: option.textContent } : null,
+  };
+}
+
+async function loadCouncilModels() {
+  const host = $("council-models");
+  if (!host || host.dataset.ready === "1") return;
+  const data = await api("/api/council/models");
+  const models = data.models || [];
+  const defaults = new Set((data.defaults || []).map((row) => `${row.provider}:${row.id}`));
+  host.innerHTML = models.map((row) => {
+    const key = `${row.provider}:${row.id}`;
+    const note = row.free ? " · free" : "";
+    return `<label><input type="checkbox" data-provider="${escapeHtml(row.provider)}" data-model="${escapeHtml(row.id)}" data-label="${escapeHtml(row.label)}" ${defaults.has(key) ? "checked" : ""}>${escapeHtml(row.label + note)}</label>`;
+  }).join("") || `<p class="hint">No connected models.</p>`;
+  const judge = $("council-judge");
+  if (judge) {
+    judge.innerHTML = models.map((row) => `<option value="${escapeHtml(row.id)}" data-provider="${escapeHtml(row.provider)}" ${data.judge && data.judge.id === row.id ? "selected" : ""}>${escapeHtml(row.label)}</option>`).join("");
+  }
+  const presets = $("council-presets");
+  if (presets) {
+    presets.innerHTML = `<option value="">Current selection</option>` + (data.presets || []).map((row) => `<option value="${escapeHtml(row.name)}">${escapeHtml(row.name)}</option>`).join("");
+    presets.onchange = () => {
+      const preset = (data.presets || []).find((row) => row.name === presets.value);
+      if (!preset) return;
+      for (const box of host.querySelectorAll("input")) {
+        box.checked = (preset.members || []).some((item) => item.provider === box.dataset.provider && item.id === box.dataset.model);
+      }
+      if (judge && preset.judge) judge.value = preset.judge.id;
+    };
+  }
+  host.dataset.ready = "1";
+}
+
+$("council-arm")?.addEventListener("click", async () => {
+  const button = $("council-arm");
+  const menu = $("council-menu");
+  const on = button.getAttribute("aria-pressed") !== "true";
+  button.setAttribute("aria-pressed", on ? "true" : "false");
+  button.setAttribute("aria-expanded", on ? "true" : "false");
+  if (menu) menu.hidden = !on;
+  if ($("swarm-arm") && on) $("swarm-arm").setAttribute("aria-pressed", "false");
+  if ($("message")) $("message").placeholder = on ? "Council prompt" : "Message";
+  if (on) {
+    try { await loadCouncilModels(); } catch (error) { $("info-error").textContent = error.message; }
+    $("message")?.focus();
+  }
+});
+$("council-save")?.addEventListener("click", async () => {
+  const name = window.prompt("Preset name");
+  if (!name) return;
+  const pick = councilSelection();
+  try {
+    await api("/api/council/presets", { method: "POST", body: JSON.stringify({ name, members: pick.members, judge: pick.judge }) });
+    const host = $("council-models");
+    if (host) host.dataset.ready = "";
+    await loadCouncilModels();
+  } catch (error) {
+    $("info-error").textContent = error.message;
+  }
+});
 $("swarm-arm")?.addEventListener("click", () => {
   const button = $("swarm-arm");
   const on = button.getAttribute("aria-pressed") !== "true";
   button.setAttribute("aria-pressed", on ? "true" : "false");
+  if (on && $("council-arm")) {
+    $("council-arm").setAttribute("aria-pressed", "false");
+    const menu = $("council-menu");
+    if (menu) menu.hidden = true;
+  }
   if ($("message")) $("message").placeholder = on ? "Swarm goal" : "Message";
   if (on) $("message")?.focus();
 });
@@ -2829,6 +2964,20 @@ $("transcript").addEventListener("click", async (event) => {
       thread.hidden = collapsed;
       block.dataset.collapsed = collapsed ? "1" : "";
       summary.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    }
+    return;
+  }
+  const member = event.target.closest(".council-member");
+  if (member) {
+    const log = member.nextElementSibling;
+    if (log && log.classList.contains("swarm-log")) {
+      log.hidden = !log.hidden;
+      member.setAttribute("aria-expanded", log.hidden ? "false" : "true");
+      const block = member.closest(".council-block");
+      if (block) {
+        const open = [...block.querySelectorAll(".council-member[aria-expanded='true']")].map((node) => node.dataset.member || "");
+        block.dataset.expanded = open.filter(Boolean).join(",");
+      }
     }
     return;
   }

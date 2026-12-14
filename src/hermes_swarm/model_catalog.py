@@ -202,6 +202,8 @@ def read_provider_key(home: Path, provider: str) -> str:
             return ""
         return value
     current = os.environ.get(str(spec["env"]), "").strip()
+    if not current and provider == "openrouter":
+        current = os.environ.get("OPEN_ROUTER_API_KEY", "").strip()
     if current:
         return current
     env_file = home / "secrets" / "hermes.env"
