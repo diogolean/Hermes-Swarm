@@ -872,6 +872,17 @@ button.turn-meta-download {
 }
 .send-status.is-error { color: var(--danger); }
 .send-status.is-error .dots { display: none; }
+.send-status.is-stall { color: #c4a15a; }
+.approval-card {
+  margin-top: 10px; padding: 12px; border: 1px solid #6a5a32; border-radius: 12px; background: #16140e;
+}
+.approval-card p { margin: 0 0 8px; }
+.approval-card .approval-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.approval-card button {
+  border: 1px solid #6a5a32; border-radius: 8px; background: transparent; color: inherit;
+  padding: 6px 10px; cursor: pointer;
+}
+.approval-card button.is-primary { background: #3d3420; }
 .dots { display: inline-flex; gap: 5px; align-items: center; }
 .dots i {
   width: 6px; height: 6px; border-radius: 50%; background: #3a3a3a;

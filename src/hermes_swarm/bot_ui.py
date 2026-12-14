@@ -901,20 +901,110 @@ class BotHandler(BaseHTTPRequestHandler):
         threading.Thread(target=beat, daemon=True).start()
 
     def _sse_raw(self, data: bytes) -> None:
-        lock = getattr(self, "_sse_lock", None)
-        if lock is None:
-            self.wfile.write(data)
-            self.wfile.flush()
+        if getattr(self, "_sse_gone", False):
             return
-        with lock:
-            self.wfile.write(data)
-            self.wfile.flush()
+        try:
+            lock = getattr(self, "_sse_lock", None)
+            if lock is None:
+                self.wfile.write(data)
+                self.wfile.flush()
+                return
+            with lock:
+                self.wfile.write(data)
+                self.wfile.flush()
+        except Exception:
+            self._sse_gone = True
 
     def _sse_event(self, name: str, payload: dict) -> None:
         if not re.fullmatch(r"[a-z]{1,20}", name):
             return
         body = json.dumps(payload, ensure_ascii=False)
         self._sse_raw(f"event: {name}\ndata: {body}\n\n".encode())
+
+    def _apply_stream_event(self, info: dict, progress: str, model: str, profile: str, home, secrets) -> None:
+        from hermes_swarm.run_log import add_step, close_tool_step
+        from hermes_swarm.stream_reply import tool_status_label
+
+        kind = str(info.get("kind") or "")
+        now = time.time()
+        if kind == "text" and info.get("text"):
+            self._write_progress(progress, "typing", partial=str(info["text"]), model=model, event_at=now)
+            self._sse_event("delta", {"text": str(info["text"])})
+            return
+        if kind == "tool":
+            name = str(info.get("name") or "tool")
+            phase = str(info.get("phase") or "started")
+            clocks = getattr(self, "_tool_clock", None)
+            if clocks is None:
+                clocks = {}
+                self._tool_clock = clocks
+            if phase == "started":
+                clocks[name] = now
+                if home is not None and progress:
+                    add_step(home, profile, progress, name, "running", detail=str(info.get("preview") or name)[:240], ms=0, secrets=secrets)
+            elif phase in {"completed", "failed"} and home is not None and progress:
+                started = float(clocks.get(name) or now)
+                try:
+                    reported = float(info.get("duration") or 0)
+                except (TypeError, ValueError):
+                    reported = 0.0
+                ms = reported * 1000 if reported > 0 else max(0.0, now - started) * 1000
+                close_tool_step(
+                    home,
+                    profile,
+                    progress,
+                    name,
+                    "error" if phase == "failed" or info.get("error") else "ok",
+                    started=started,
+                    ended=now,
+                    ms=ms,
+                    secrets=secrets,
+                )
+            self._live_tool = name
+            label = tool_status_label(name, max(0.0, now - float(clocks.get(name) or now)))
+            self._write_progress(
+                progress,
+                "tool",
+                detail=name,
+                tool=name,
+                label=label,
+                started=clocks.get(name) or now,
+                event_at=now,
+                model=model,
+            )
+            self._sse_event("status", {"phase": "tool", "tool": name, "label": label, "started": clocks.get(name) or now, "event_at": now})
+            return
+        if kind == "approval":
+            summary = str(info.get("summary") or "This action needs approval.")
+            self._write_progress(
+                progress,
+                "approval",
+                detail=str(info.get("tool") or "approval"),
+                tool=str(info.get("tool") or ""),
+                label="Waiting for approval",
+                event_at=now,
+                approval={
+                    "run_id": str(info.get("run_id") or ""),
+                    "summary": summary,
+                    "choices": list(info.get("choices") or ["once", "deny"]),
+                    "timeout": int(info.get("timeout") or 300),
+                },
+                model=model,
+            )
+            self._sse_event(
+                "approval",
+                {
+                    "run_id": str(info.get("run_id") or ""),
+                    "summary": summary,
+                    "choices": list(info.get("choices") or ["once", "deny"]),
+                    "timeout": int(info.get("timeout") or 300),
+                    "tool": str(info.get("tool") or ""),
+                },
+            )
+            return
+        if kind == "status":
+            self._write_progress(progress, "thinking", label=str(info.get("label") or "Thinking"), event_at=now, model=model)
+            self._sse_event("status", {"phase": "thinking", "label": str(info.get("label") or "Thinking"), "event_at": now})
 
     def _close_sse(self) -> None:
         stop = getattr(self, "_sse_stop", None)
@@ -1022,6 +1112,9 @@ class BotHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/me":
             self._guard(lambda: self._json(200, self._account()))
+            return
+        if path == "/api/access":
+            self._guard(self._access_view)
             return
         if path == "/api/agents/status":
             self._guard(self._agent_status)
@@ -1222,6 +1315,12 @@ class BotHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/chat":
                 self._chat()
+                return
+            if path == "/api/chat/approval":
+                self._chat_approval()
+                return
+            if path == "/api/access":
+                self._access_save()
                 return
             if path == "/api/council/presets":
                 self._save_council_preset()
@@ -2018,7 +2117,25 @@ class BotHandler(BaseHTTPRequestHandler):
             payload = {"phase": ""}
         self._json(
             200,
-            {key: payload.get(key) for key in ("phase", "elapsed", "model", "images", "read", "files", "native_vision", "partial", "detail")},
+            {
+                key: payload.get(key)
+                for key in (
+                    "phase",
+                    "elapsed",
+                    "model",
+                    "images",
+                    "read",
+                    "files",
+                    "native_vision",
+                    "partial",
+                    "detail",
+                    "tool",
+                    "label",
+                    "started",
+                    "event_at",
+                    "approval",
+                )
+            },
         )
 
     def _chat_cancel_flags(self) -> dict[str, bool]:
@@ -2185,6 +2302,11 @@ class BotHandler(BaseHTTPRequestHandler):
             "native_vision": bool(kept("native_vision", False)),
             "partial": str(kept("partial", "") or "")[:100000],
             "detail": str(kept("detail", "") or "")[:200],
+            "tool": str(kept("tool", "") or "")[:80],
+            "label": str(kept("label", "") or "")[:200],
+            "started": kept("started", 0) or 0,
+            "event_at": kept("event_at", 0) or 0,
+            "approval": kept("approval", None) if phase == "approval" else None,
         }
         temporary = path.with_suffix(".json.tmp")
         temporary.write_text(json.dumps(payload), encoding="utf-8")
@@ -2578,6 +2700,60 @@ class BotHandler(BaseHTTPRequestHandler):
         append_turn(db, session_id, message.strip(), reply, home=home, agent_id=agent.id, run_id=progress or "", session_source="panel")
         return {"model": WORKER_MODEL, "reply": reply, "run_id": progress or "", "swarm_id": record["id"]}
 
+    def _access_view(self) -> None:
+        from hermes_swarm.access_mode import AccessModeError, read_access
+
+        agent = (parse_qs(urlparse(self.path).query).get("agent") or [self.directory.current or "general"])[0]
+        try:
+            self._json(200, read_access(self._home(), agent))
+        except AccessModeError as exc:
+            raise BotUIError(str(exc)) from exc
+
+    def _access_save(self) -> None:
+        from hermes_swarm.access_mode import AccessModeError, write_access
+
+        body = self._read_json()
+        agent = str(body.get("agent") or self.directory.current or "general")
+        if agent not in self.directory.agents and agent not in {"general", "default"}:
+            raise BotUIError("That profile is not available.")
+        confirm = body.get("confirm_sends") if "confirm_sends" in body else None
+        try:
+            saved = write_access(self._home(), agent, str(body.get("mode") or ""), confirm)
+        except AccessModeError as exc:
+            raise BotUIError(str(exc)) from exc
+        self._json(200, saved)
+
+    def _chat_approval(self) -> None:
+        body = self._read_json()
+        run_id = str(body.get("run_id") or "").strip()
+        choice = str(body.get("choice") or "").strip().lower()
+        profile = str(body.get("agent") or "general").strip()
+        if not re.fullmatch(r"run_[A-Za-z0-9_-]{8,80}", run_id):
+            raise BotUIError("That approval is no longer active.")
+        if not re.fullmatch(r"[a-z][a-z0-9_-]{0,32}", choice):
+            raise BotUIError("Choose approve or deny.")
+        from hermes_swarm.hermes_transcript import api_profile
+
+        root = profile_api_root(self.api_base, api_profile(profile))
+        request = urllib.request.Request(
+            f"{root}/v1/runs/{run_id}/approval",
+            data=json.dumps({"choice": choice}).encode(),
+            headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with getattr(self, "urlopen", urllib.request.urlopen)(request, timeout=20) as response:
+                raw = response.read()
+                status = int(getattr(response, "status", 200) or 200)
+        except urllib.error.HTTPError as exc:
+            raise BotUIError("The gateway did not accept that approval.") from exc
+        except Exception as exc:
+            raise BotUIError("The gateway did not accept that approval.") from exc
+        if status >= 400:
+            raise BotUIError("The gateway did not accept that approval.")
+        del raw
+        self._json(200, {"ok": True, "choice": choice})
+
     def _chat(self) -> None:
         import time as time_mod
 
@@ -2819,13 +2995,8 @@ class BotHandler(BaseHTTPRequestHandler):
                 if getattr(self, "_want_stream", False):
                     self._open_sse()
 
-                    def stream_sink(visible: str, tool: str, progress=progress, model=model) -> None:
-                        if tool:
-                            self._write_progress(progress, "tool", detail=tool, model=model)
-                            self._sse_event("status", {"phase": "tool", "detail": tool})
-                        if visible:
-                            self._write_progress(progress, "typing", partial=visible, model=model)
-                            self._sse_event("delta", {"text": visible})
+                    def stream_sink(info: dict, progress=progress, model=model) -> None:
+                        self._apply_stream_event(info, progress, model, profile, home, secrets)
 
                 from hermes_swarm.turn_export import should_defer_ui_reverse_build_export
 
@@ -2978,8 +3149,8 @@ class BotHandler(BaseHTTPRequestHandler):
                     current = json.loads(path.read_text(encoding="utf-8"))
                 except (OSError, json.JSONDecodeError):
                     current = {}
-                if isinstance(current, dict) and current.get("phase") == "tool":
-                    self._write_progress(token, "tool", model=model, images=images, files=files)
+                if isinstance(current, dict) and current.get("phase") in {"tool", "approval"}:
+                    self._write_progress(token, str(current.get("phase")), model=model, images=images, files=files)
                     continue
             if tick % 3 == 0:
                 phase = {"thinking": "analyzing", "analyzing": "typing", "typing": "thinking"}.get(phase, "typing")
@@ -4550,7 +4721,7 @@ def gateway_reply(request: urllib.request.Request, opener, api_key: str) -> tupl
 def gateway_stream(request: urllib.request.Request, opener, api_key: str, sink) -> tuple[str, str, dict[str, str]]:
     """Read a streamed completion. A JSON body is the same result as a non-stream call."""
     from hermes_swarm.dsml import display_assistant_text
-    from hermes_swarm.stream_reply import DsmlStream, deltas_from_event, parse_sse_events
+    from hermes_swarm.stream_reply import DsmlStream, parse_sse_events
 
     failure = "error"
     retries = 0
@@ -4591,7 +4762,7 @@ def gateway_stream(request: urllib.request.Request, opener, api_key: str, sink) 
                     runtime = response_runtime(payload if isinstance(payload, dict) else {})
                     reply = completion_text(raw if isinstance(raw, str) else "")
                     if reply:
-                        sink(reply, "")
+                        sink({"kind": "text", "text": reply})
                         return reply, "", finish(runtime)
                     failure = "empty reply"
                     if attempt == 1:
@@ -4606,6 +4777,8 @@ def gateway_stream(request: urllib.request.Request, opener, api_key: str, sink) 
 
                 def take(block: str) -> None:
                     nonlocal emitted
+                    from hermes_swarm.stream_reply import interpret_event
+
                     events, _rest = parse_sse_events(block if block.endswith("\n\n") else block + "\n\n")
                     for event in events:
                         data = str(event.get("data") or "")
@@ -4616,19 +4789,22 @@ def gateway_stream(request: urllib.request.Request, opener, api_key: str, sink) 
                                 payload = None
                             if isinstance(payload, dict):
                                 note_runtime(payload, runtime)
-                        delta, tool = deltas_from_event(event)
-                        if tool and tool not in announced:
-                            announced.add(tool)
+                        info = interpret_event(event)
+                        if not info:
+                            continue
+                        if info["kind"] == "tool" and info.get("name") and info["name"] not in announced and info["phase"] == "started":
+                            announced.add(info["name"])
+                        if info["kind"] == "text" and info.get("text"):
+                            pieces.append(info["text"])
                             emitted = True
-                            sink("", tool)
-                        if delta:
-                            pieces.append(delta)
-                            emitted = True
-                            sink(stream.push(delta), "")
+                            info = {"kind": "text", "text": stream.push(info["text"])}
                             for name in stream.tools:
                                 if name not in announced:
                                     announced.add(name)
-                                    sink("", name)
+                                    sink({"kind": "tool", "name": name, "phase": "started", "preview": "", "duration": 0.0, "error": False})
+                        elif info["kind"] != "status":
+                            emitted = True
+                        sink(info)
 
                 while True:
                     chunk = response.read(4096)
@@ -4863,6 +5039,22 @@ def _answer_agent_work(
 
         def ask_gateway(model_name: str, provider_name: str, payload: list[dict[str, str]] = payload):
             streaming = kind == "chat" and stream_sink is not None
+            if streaming:
+                from hermes_swarm.gateway_runs import stream_run
+
+                ran = stream_run(
+                    api_base,
+                    api_key,
+                    api_profile,
+                    model_name,
+                    provider_name,
+                    payload,
+                    opener,
+                    stream_sink,
+                    session_id=session_id,
+                )
+                if ran is not None:
+                    return ran
             request = completion_request(
                 api_base,
                 api_key,

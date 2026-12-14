@@ -1,0 +1,172 @@
+"""Panel chat through the Hermes runs API.
+
+Chat completions cannot deliver an approval prompt: the gateway logs
+'API server uses HTTP request/response, not send()' and then waits.
+POST /v1/runs plus GET /v1/runs/{id}/events carries tool, approval, and
+completion events. POST /v1/runs/{id}/approval answers them.
+"""
+
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.request
+
+from hermes_swarm.bot_ui import profile_api_root
+from hermes_swarm.stream_reply import DsmlStream, interpret_event, parse_sse_events
+
+
+def stream_run(
+    api_base: str,
+    api_key: str,
+    profile: str,
+    model: str,
+    provider: str,
+    messages: list[dict],
+    opener,
+    sink,
+    *,
+    session_id: str = "",
+) -> tuple[str, str, dict[str, str]] | None:
+    """Run one turn. None means this gateway has no runs API, so the caller should fall back."""
+    history: list[dict[str, str]] = []
+    user = ""
+    for item in messages:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "")
+        content = item.get("content")
+        if not isinstance(content, str) or role not in {"user", "assistant", "system"}:
+            continue
+        if role == "user":
+            if user:
+                history.append({"role": "user", "content": user})
+            user = content
+            continue
+        if user:
+            history.append({"role": "user", "content": user})
+            user = ""
+        history.append({"role": role, "content": content})
+    if not user:
+        return None
+    root = profile_api_root(api_base, profile)
+    body: dict = {"input": user, "model": model, "conversation_history": history[-40:]}
+    if provider:
+        body["provider"] = provider
+    if session_id:
+        body["session_id"] = session_id
+    request = urllib.request.Request(
+        f"{root}/v1/runs",
+        data=json.dumps(body).encode(),
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with opener(request, timeout=30) as response:
+            raw = response.read()
+            status = int(getattr(response, "status", 200) or 200)
+    except urllib.error.HTTPError as exc:
+        if exc.code in {404, 405, 501}:
+            return None
+        return "", f"http {exc.code}", {"provider": provider, "model": model, "source": "runs"}
+    except Exception:
+        return None
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", "replace")
+    if status in {404, 405, 501}:
+        return None
+    try:
+        started = json.loads(raw or "{}")
+    except json.JSONDecodeError:
+        return None
+    run_id = str(started.get("run_id") or "") if isinstance(started, dict) else ""
+    if not run_id or any(char in run_id for char in "\r\n/ "):
+        return None
+    sink({"kind": "status", "label": "Thinking", "run_id": run_id})
+    events = urllib.request.Request(
+        f"{root}/v1/runs/{run_id}/events",
+        headers={"Authorization": f"Bearer {api_key}", "Accept": "text/event-stream"},
+        method="GET",
+    )
+    return _read_events(events, opener, api_key, sink, provider, model, run_id)
+
+
+def _read_events(request, opener, api_key: str, sink, provider: str, model: str, run_id: str) -> tuple[str, str, dict[str, str]]:
+    runtime = {"provider": provider, "model": model, "source": "runs", "run_id": run_id}
+    stream = DsmlStream()
+    output = ""
+    failure = ""
+    last_tool = ""
+    try:
+        with opener(request, timeout=3600) as response:
+            headers = getattr(response, "headers", {}) or {}
+            content_type = str(headers.get("Content-Type") or headers.get("content-type") or "") if hasattr(headers, "get") else ""
+            if content_type and "event-stream" not in content_type.lower():
+                return "", "The runs stream was not available.", runtime
+            pending = ""
+            while True:
+                chunk = response.read(4096)
+                if not chunk:
+                    break
+                if isinstance(chunk, str):
+                    chunk = chunk.encode()
+                pending += chunk.decode("utf-8", "replace")
+                if api_key and api_key in pending:
+                    pending = pending.replace(api_key, "")
+                while "\n\n" in pending:
+                    raw, pending = pending.split("\n\n", 1)
+                    done, output, failure, last_tool = _consume(raw + "\n\n", stream, sink, runtime, output, failure, last_tool)
+                    if done:
+                        break
+                if output or failure:
+                    break
+    except TimeoutError:
+        failure = failure or f"The reply stopped during {last_tool or 'the last step'}."
+    except Exception:
+        failure = failure or f"The reply stopped during {last_tool or 'the last step'}."
+    visible = output.strip() or stream.finish().strip()
+    from hermes_swarm.dsml import display_assistant_text
+
+    text = display_assistant_text(visible) if visible else ""
+    if text:
+        return text, "", runtime
+    if not failure:
+        where = last_tool or "the last step"
+        failure = f"The reply stopped during {where}. The last update did not include a final message."
+    return "", failure, runtime
+
+
+def _consume(block: str, stream: DsmlStream, sink, runtime: dict, output: str, failure: str, last_tool: str) -> tuple[bool, str, str, str]:
+    events, _rest = parse_sse_events(block if block.endswith("\n\n") else block + "\n\n")
+    done = False
+    for event in events:
+        info = interpret_event(event)
+        if not info:
+            continue
+        if info["kind"] == "tool" and info.get("name"):
+            last_tool = str(info["name"])
+        if info["kind"] == "approval" and not info.get("run_id"):
+            info["run_id"] = str(runtime.get("run_id") or "")
+        if info["kind"] == "text" and info.get("text"):
+            sink({"kind": "text", "text": stream.push(info["text"])})
+            continue
+        if info["kind"] == "terminal":
+            data = str(event.get("data") or "")
+            try:
+                payload = json.loads(data) if data.startswith("{") else {}
+            except json.JSONDecodeError:
+                payload = {}
+            if isinstance(payload, dict):
+                usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
+                runtime["prompt_tokens"] = str(usage.get("input_tokens") or usage.get("prompt_tokens") or 0)
+                runtime["completion_tokens"] = str(usage.get("output_tokens") or usage.get("completion_tokens") or 0)
+                if payload.get("model"):
+                    runtime["model"] = str(payload.get("model") or "")
+            output = str(info.get("output") or "")
+            if info.get("status") == "failed":
+                failure = str(info.get("error") or f"The turn stopped during {last_tool or 'the last step'}.")
+            elif info.get("status") == "cancelled":
+                failure = "The turn was cancelled."
+            done = True
+        sink(info)
+    return done, output, failure, last_tool

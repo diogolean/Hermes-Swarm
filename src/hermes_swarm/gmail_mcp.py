@@ -276,7 +276,7 @@ class GmailTools:
         conn = catalog.connections.get("gmail")
         if conn is None or not conn.enabled or profile not in conn.agents:
             return _tool({"error": "This profile does not have Gmail in HERDZ"}, error=True)
-        if tool["approval"]:
+        if tool["approval"] and _gmail_action_needs_confirm(self.home, profile):
             action = _approval_action(tool["approval"], arguments)
             blocked = _require_approval(catalog, profile, action)
             if blocked:
@@ -515,6 +515,12 @@ def _require_approval(catalog: Catalog, profile: str, action: str) -> dict | Non
     return None
 
 
+def _gmail_action_needs_confirm(home: Path, profile: str) -> bool:
+    from hermes_swarm.access_mode import confirm_gmail_action
+
+    return confirm_gmail_action(home, profile)
+
+
 def _approval_action(kind: str, arguments: dict) -> str:
     if kind == "send":
         subject = " ".join(str(arguments.get("subject") or "").split())[:40]
@@ -595,15 +601,15 @@ def _request(opener, access: str, method: str, url: str, body: dict | None = Non
             raise ConnectionError("gmail request failed") from None
     if isinstance(raw, str):
         raw = raw.encode()
-    text = raw[:20000].decode("utf-8", "replace")
-    if access and access in text:
-        text = text.replace(access, "")
+    if len(raw) > 8_000_000:
+        raise ConnectionError("Gmail response is too large to read")
+    text = raw.decode("utf-8", "replace")
     try:
         payload = json.loads(text or "{}")
     except json.JSONDecodeError:
-        payload = {}
+        raise ConnectionError("Gmail returned a response the panel could not read") from None
     if not isinstance(payload, dict):
-        payload = {}
+        raise ConnectionError("Gmail returned a response the panel could not read")
     if status == 401 or payload.get("error") == "invalid_grant":
         raise ConnectionError("gmail access was revoked")
     if _missing_read_scope(status, payload):

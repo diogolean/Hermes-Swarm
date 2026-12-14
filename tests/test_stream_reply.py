@@ -6,7 +6,8 @@ import json
 
 from hermes_swarm.bot_ui import completion_request, gateway_stream
 from hermes_swarm.dsml import display_assistant_text
-from hermes_swarm.stream_reply import DsmlStream, relay_chunks
+from hermes_swarm.gateway_runs import stream_run
+from hermes_swarm.stream_reply import DsmlStream, choice_label, interpret_event, relay_chunks, stall_label, tool_status_label
 
 DSML = (
     '<｜DSML｜calls><｜DSML｜invoke name="bash">'
@@ -96,18 +97,18 @@ def test_gateway_stream_relays_deltas_and_falls_back_to_json():
         b'data: {"choices":[{"delta":{"content":"there"}}]}\n\n',
         b"data: [DONE]\n\n",
     ]
-    seen: list[tuple[str, str]] = []
+    seen: list[dict] = []
 
     def opener(req, timeout=180):
         del req, timeout
         return _Stream(sse, "text/event-stream")
 
-    text, failure, runtime = gateway_stream(request, opener, "gw-secret", lambda visible, tool: seen.append((visible, tool)))
+    text, failure, runtime = gateway_stream(request, opener, "gw-secret", seen.append)
     assert failure == ""
     assert text == "Hello there"
     assert runtime["model"] == "deepseek-v4-flash"
-    assert any(tool == "gmail_search" for _visible, tool in seen)
-    assert all("DSML" not in visible for visible, _tool in seen)
+    assert any(item.get("kind") == "tool" and item.get("name") == "gmail_search" for item in seen)
+    assert all("DSML" not in str(item.get("text") or "") for item in seen)
     assert "gw-secret" not in text
 
     body = json.dumps({"choices": [{"message": {"content": "plain answer"}}], "model": "deepseek-v4-flash"}).encode()
@@ -116,7 +117,87 @@ def test_gateway_stream_relays_deltas_and_falls_back_to_json():
         del req, timeout
         return _Stream([body], "application/json")
 
-    text, failure, runtime = gateway_stream(request, json_opener, "gw-secret", lambda visible, tool: seen.append((visible, tool)))
+    text, failure, runtime = gateway_stream(request, json_opener, "gw-secret", seen.append)
     assert failure == ""
     assert text == "plain answer"
-    assert seen[-1][0] == "plain answer"
+    assert seen[-1]["text"] == "plain answer"
+
+
+def test_run_events_drive_tools_approvals_and_the_final_reply():
+    assert tool_status_label("execute_code", 12) == "Running execute_code · 12s"
+    assert tool_status_label("gmail_search", 0.7) == "Calling gmail_search · 0.7s"
+    assert stall_label("execute_code", 45) == "No progress for 45s — waiting on execute_code"
+    assert choice_label("once") == "Allow once"
+    assert choice_label("always") == "Always allow"
+    assert choice_label("session") == "Allow for this session"
+    assert choice_label("deny") == "Deny"
+    started = interpret_event({"event": "message", "data": json.dumps({"event": "tool.started", "tool": "execute_code", "preview": "print(1)"})})
+    assert started["kind"] == "tool" and started["phase"] == "started"
+    approval = interpret_event({"event": "message", "data": json.dumps({"event": "approval.request", "run_id": "run_abc12345", "command": "print(1)", "choices": ["once", "deny"], "timeout": 300})})
+    assert approval["summary"] == "print(1)"
+    assert approval["choices"] == ["once", "deny"]
+    assert interpret_event({"event": "message", "data": ""}) is None
+
+    class _Resp:
+        def __init__(self, body, content_type, chunks=None):
+            self.status = 200
+            self.headers = {"Content-Type": content_type}
+            self._body = body
+            self._chunks = list(chunks or [])
+
+        def read(self, size=-1):
+            if self._chunks:
+                return self._chunks.pop(0)
+            if size == -1 or size is None:
+                body, self._body = self._body, b""
+                return body
+            return b""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    frames = [
+        b'data: {"event":"tool.started","tool":"execute_code","preview":"print(1)"}\n\n',
+        b": keepalive\n\n",
+        b'data: {"event":"approval.request","command":"print(1)","choices":["once","deny"],"timeout":300}\n\n',
+        b'data: {"event":"tool.completed","tool":"execute_code","duration":0.69}\n\n',
+        b'data: {"event":"run.completed","output":"The code ran.","usage":{"input_tokens":3,"output_tokens":4}}\n\n',
+    ]
+
+    def opener(request, timeout=30):
+        del timeout
+        if str(request.full_url).endswith("/events"):
+            return _Resp(b"", "text/event-stream", frames)
+        if str(request.full_url).endswith("/missing/v1/runs"):
+            raise AssertionError("wrong url")
+        return _Resp(json.dumps({"run_id": "run_abc12345", "status": "started"}).encode(), "application/json")
+
+    seen: list[dict] = []
+    text, failure, runtime = stream_run(
+        "http://127.0.0.1:9",
+        "gw-secret",
+        "default",
+        "deepseek-flash",
+        "deepseek",
+        [{"role": "user", "content": "run it"}],
+        opener,
+        seen.append,
+        session_id="swarm-general",
+    )
+    assert failure == ""
+    assert text == "The code ran."
+    assert runtime["run_id"] == "run_abc12345"
+    assert any(item.get("kind") == "approval" and item.get("run_id") == "run_abc12345" for item in seen)
+    assert any(item.get("kind") == "tool" and item.get("name") == "execute_code" for item in seen)
+    assert not any(item.get("kind") == "keepalive" for item in seen)
+
+    def missing(request, timeout=30):
+        del request, timeout
+        gone = _Resp(b"{}", "application/json")
+        gone.status = 404
+        return gone
+
+    assert stream_run("http://127.0.0.1:9", "gw", "default", "deepseek-flash", "deepseek", [{"role": "user", "content": "hi"}], missing, seen.append) is None

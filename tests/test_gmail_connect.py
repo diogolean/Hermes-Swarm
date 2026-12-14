@@ -608,6 +608,112 @@ def test_blank_line_does_not_drop_the_mcp_session(tmp_path: Path):
     assert b"readOnlyHint" in listed
 
 
+def test_full_access_can_skip_gmail_send_confirmation(tmp_path: Path):
+    from hermes_swarm.access_mode import write_access
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.yaml").write_text("approvals:\n  mode: manual\n", encoding="utf-8")
+    store = TokenStore(tmp_path / "tokens.bin")
+    store.put(
+        ACCOUNT_KEY,
+        {
+            "access_token": ACCESS,
+            "refresh_token": REFRESH,
+            "expires_at": int(time.time()) + 3600,
+            "refreshed_at": int(time.time()),
+            "email": EMAIL,
+            "needs_reconnect": False,
+        },
+    )
+    catalog = Catalog(tmp_path / "connections.json")
+    catalog.add_preset("gmail")
+    conn = catalog.connections["gmail"]
+    conn.enabled = True
+    conn.agents = ["general"]
+    catalog.save()
+    calls: list[str] = []
+
+    def opener(request, timeout=20):
+        del timeout
+        calls.append(request.full_url)
+        return _Response(json.dumps({"id": "sent-1"}).encode())
+
+    tools = GmailTools(home, tmp_path / "tokens.bin", tmp_path / "connections.json", lambda: (CLIENT_ID, CLIENT_SECRET), opener)
+    write_access(home, "general", "full", True)
+    blocked = tools.call("general", "gmail_send", {"to": "a@b.co", "subject": "Hello", "body": "Hi"})
+    assert blocked["isError"] is True
+    assert "approval required" in blocked["content"][0]["text"]
+    assert not calls
+    write_access(home, "general", "full", False)
+    sent = tools.call("general", "gmail_send", {"to": "a@b.co", "subject": "Hello", "body": "Hi"})
+    assert sent["isError"] is False
+    assert calls and calls[0].endswith("/messages/send")
+
+
+def test_gmail_read_keeps_headers_when_the_body_is_large(tmp_path: Path):
+    home = tmp_path / "home"
+    home.mkdir()
+    store = TokenStore(tmp_path / "tokens.bin")
+    store.put(
+        ACCOUNT_KEY,
+        {
+            "access_token": ACCESS,
+            "refresh_token": REFRESH,
+            "expires_at": int(time.time()) + 3600,
+            "refreshed_at": int(time.time()),
+            "email": EMAIL,
+            "needs_reconnect": False,
+            "scope": "https://www.googleapis.com/auth/gmail.readonly",
+        },
+    )
+    catalog = Catalog(tmp_path / "connections.json")
+    catalog.add_preset("gmail")
+    conn = catalog.connections["gmail"]
+    conn.enabled = True
+    conn.agents = ["general"]
+    catalog.save()
+    huge = "x" * 30000
+    encoded = base64.urlsafe_b64encode(huge.encode()).decode().rstrip("=")
+    payload = {
+        "snippet": "hi",
+        "payload": {
+            "mimeType": "text/plain",
+            "body": {"data": encoded},
+            "headers": [
+                {"name": "From", "value": "ada@example.com"},
+                {"name": "Subject", "value": "Large note"},
+                {"name": "Date", "value": "Mon, 1 Dec 2026 00:00:00 +0000"},
+            ],
+        },
+    }
+    raw = json.dumps(payload).encode()
+    assert len(raw) > 20000
+
+    def opener(request, timeout=20):
+        del request, timeout
+        return _Response(raw)
+
+    tools = GmailTools(home, tmp_path / "tokens.bin", tmp_path / "connections.json", lambda: (CLIENT_ID, CLIENT_SECRET), opener)
+    read = tools.call("general", "gmail_read", {"id": "msg-1"})
+    assert read["isError"] is False
+    body = json.loads(read["content"][0]["text"])
+    assert body["from"] == "ada@example.com"
+    assert body["subject"] == "Large note"
+    assert body["date"].startswith("Mon, 1 Dec 2026")
+    assert len(body["text"]) <= 6000
+
+    def broken(request, timeout=20):
+        del request, timeout
+        return _Response(b'{"payload": ')
+
+    broken_tools = GmailTools(home, tmp_path / "tokens.bin", tmp_path / "connections.json", lambda: (CLIENT_ID, CLIENT_SECRET), broken)
+    failed = broken_tools.call("general", "gmail_read", {"id": "msg-1"})
+    assert failed["isError"] is True
+    assert "could not read" in failed["content"][0]["text"]
+    assert failed["content"][0]["text"] != "{}"
+
+
 def test_count_refuses_a_token_without_read_scope(tmp_path: Path):
     home = tmp_path / "home"
     home.mkdir()

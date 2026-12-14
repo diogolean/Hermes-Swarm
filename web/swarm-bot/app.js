@@ -243,7 +243,7 @@ function errorFromResponse(status, text, data) {
   return "Connection lost (the panel may have restarted). Try again.";
 }
 
-async function postChat(body, { signal, onDelta, onStatus } = {}) {
+async function postChat(body, { signal, onDelta, onStatus, onApproval } = {}) {
   const response = await fetch("/api/chat", {
     method: "POST",
     credentials: "same-origin",
@@ -302,11 +302,17 @@ async function postChat(body, { signal, onDelta, onStatus } = {}) {
       }
       if (event === "delta" && payload.text && onDelta) onDelta(String(payload.text));
       else if (event === "status" && onStatus) onStatus(payload);
+      else if (event === "approval") onApproval && onApproval(payload);
       else if (event === "error") throw new Error(payload.error || "chat failed");
       else if (event === "done") donePayload = payload;
     }
   }
-  if (!donePayload) throw new Error("The reply ended before it finished.");
+  if (!donePayload) {
+    const where = state.liveStep && (state.liveStep.tool || state.liveStep.detail);
+    const err = new Error(where ? `The reply stopped during ${where}.` : "The reply stopped before it finished.");
+    err.lastStep = where || "";
+    throw err;
+  }
   if (donePayload.error && !donePayload.reply) throw new Error(donePayload.error);
   return donePayload;
 }
@@ -591,9 +597,11 @@ function mergeTranscriptRows(fetched, local) {
     }
     if (row.role === "assistant") {
       const stamp = assistantStampKey(row.text);
+      const savedReply = ordered.some((item) => item.role === "assistant" && (item.text || "").trim() && !item.pending);
+      if (row.pending && !(row.text || "").trim() && savedReply) continue;
       const exists = ordered.some((item) => {
         if (item.role !== "assistant") return false;
-        if (row.run_id && item.run_id === row.run_id) return true;
+        if (row.run_id && item.run_id === row.run_id && (item.text || "").trim()) return true;
         if (row.pending && item.pending && row.run_id === item.run_id) return true;
         if (stamp && assistantStampKey(item.text) === stamp) return true;
         return false;
@@ -1384,11 +1392,12 @@ function bubbleHtml(item, index, userItem = null) {
     }
     const copyKey = assistantCopyKey(item, index);
     if (item.pending) {
-      if (!split.body.trim()) {
-        const body = `<div class="bubble-body"><p class="transcript-loading" aria-live="polite"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span></p></div>`;
-        return `<div class="bubble-body-wrap">${bubbleTopActions(item, index)}${body}</div>` + turnMetaHtml(item, split.meta, userItem, copyKey);
-      }
-      return `<div class="bubble-body-wrap">${bubbleTopActions(item, index)}<div class="bubble-body">${renderMarkdown(split.body)}</div></div>` + turnMetaHtml(item, split.meta, userItem, copyKey);
+      const approval = state.liveApproval ? approvalCardHtml(state.liveApproval) : "";
+      const bodyText = split.body.trim();
+      const body = bodyText
+        ? `<div class="bubble-body">${renderMarkdown(split.body)}${approval}</div>`
+        : `<div class="bubble-body"><p class="transcript-loading" aria-live="polite"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span></p>${approval}</div>`;
+      return `<div class="bubble-body-wrap">${bubbleTopActions(item, index)}${body}</div>`;
     }
     const rendered = `<div class="bubble-body-wrap">${bubbleTopActions(item, index)}<div class="bubble-body">${renderMarkdown(split.body)}</div></div>`;
     const cards = marked.ids.map((id) => connectCardHtml(id)).join("");
@@ -2257,6 +2266,49 @@ async function selectAgent(id) {
   document.body.dataset.agent = id;
   $("sidebar").classList.remove("is-open");
   loadConversations().catch(() => {});
+  loadAccess().catch(() => {});
+}
+
+async function loadAccess() {
+  const arm = $("access-arm");
+  const confirm = $("access-confirm");
+  if (!arm) return;
+  if (state.current === "captain-first-mate") {
+    arm.hidden = true;
+    if (confirm) confirm.hidden = true;
+    return;
+  }
+  arm.hidden = false;
+  try {
+    const data = await api(`/api/access?agent=${encodeURIComponent(state.current)}`);
+    if (!data.available) {
+      arm.hidden = true;
+      if (confirm) confirm.hidden = true;
+      return;
+    }
+    state.access = data;
+    const full = data.mode === "full";
+    arm.textContent = full ? "Full access" : "Supervised";
+    arm.title = full
+      ? "Full access. Tools run without a prompt, except Gmail send and delete when confirmation is on."
+      : "Supervised. Hermes asks before a risky tool runs. Always allow is saved for this agent.";
+    if (confirm) {
+      confirm.hidden = !full;
+      confirm.setAttribute("aria-pressed", data.confirm_sends ? "true" : "false");
+      confirm.textContent = data.confirm_sends ? "Confirm sends" : "Sends open";
+    }
+  } catch (error) {
+    arm.title = error.message;
+  }
+}
+
+async function saveAccess(mode, confirmSends) {
+  const saved = await api("/api/access", {
+    method: "POST",
+    body: JSON.stringify({ agent: state.current, mode, confirm_sends: confirmSends }),
+  });
+  state.access = saved;
+  await loadAccess();
 }
 
 const CONV_BADGES = { telegram: "Telegram", panel: "Panel", cli: "CLI", api: "API", other: "Other" };
@@ -2537,17 +2589,77 @@ function addPending(list) {
   drawPending();
 }
 
-function setStatus(text, failed) {
+function setStatus(text, failed, tone) {
   const box = $("send-status");
   if (!box) return;
   box.hidden = !text;
   box.classList.toggle("is-error", Boolean(failed));
+  box.classList.toggle("is-stall", tone === "stall");
   const label = $("send-status-text");
   if (label) label.textContent = text || "";
   const retry = $("send-retry");
   if (retry) retry.hidden = !(failed && lastRetry);
   const fix = $("send-fix-now");
   if (fix) fix.hidden = !(failed && lastFix);
+}
+
+function choiceLabel(choice) {
+  const labels = {
+    once: "Allow once",
+    session: "Allow for this session",
+    always: "Always allow",
+    deny: "Deny",
+    approve: "Allow once",
+  };
+  const key = String(choice || "").toLowerCase();
+  if (labels[key]) return labels[key];
+  const words = key.replace(/[_-]+/g, " ").trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : "Choose";
+}
+
+function approvalLeft(approval) {
+  const end = Number(approval.expires) || Date.now() + (Number(approval.timeout) || 300) * 1000;
+  const seconds = Math.max(0, Math.round((end - Date.now()) / 1000));
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function approvalChoices(approval) {
+  const offered = new Set((approval.choices || []).map((item) => String(item).toLowerCase()));
+  const choices = ["once"];
+  if (offered.has("session")) choices.push("session");
+  choices.push("always", "deny");
+  return choices;
+}
+
+function approvalCardHtml(approval) {
+  if (!approval) return "";
+  const choices = approvalChoices(approval);
+  const buttons = choices
+    .map((choice) => {
+      const primary = choice === "once" || choice === "approve" ? " is-primary" : "";
+      return `<button type="button" class="${primary.trim()}" data-approval-choice="${escapeHtml(choice)}">${escapeHtml(choiceLabel(choice))}</button>`;
+    })
+    .join("");
+  return `<aside class="approval-card" data-approval-run="${escapeHtml(approval.run_id || "")}"><p>${escapeHtml(approval.summary || "This action needs approval.")}</p><p class="hint" data-approval-left>Time left ${approvalLeft(approval)}</p><div class="approval-actions">${buttons}</div></aside>`;
+}
+
+let liveStatusTimer = 0;
+function paintLiveStatus() {
+  if (!state.liveStep) return;
+  const quiet = state.liveStep.event_at ? Date.now() / 1000 - Number(state.liveStep.event_at) : 0;
+  setStatus(phaseLabel(state.liveStep), false, state.liveStep.phase === "tool" && quiet >= 45 ? "stall" : "");
+  const left = document.querySelector("[data-approval-left]");
+  if (left && state.liveApproval) left.textContent = `Time left ${approvalLeft(state.liveApproval)}`;
+}
+function armLiveStatus() {
+  if (liveStatusTimer) return;
+  liveStatusTimer = window.setInterval(paintLiveStatus, 400);
+}
+function stopLiveStatus() {
+  if (!liveStatusTimer) return;
+  window.clearInterval(liveStatusTimer);
+  liveStatusTimer = 0;
 }
 
 function phaseLabel(data) {
@@ -2573,8 +2685,20 @@ function phaseLabel(data) {
   if (data.phase === "cancelled") {
     return `Stopped.`;
   }
-  if (data.phase === "tool") {
-    return `Tool · ${data.detail || "working"}${extra}`;
+  const quiet = data.event_at ? Date.now() / 1000 - Number(data.event_at) : 0;
+  if (data.phase === "tool" && (data.tool || data.detail) && quiet >= 45) {
+    return `No progress for ${Math.round(quiet)}s — waiting on ${data.tool || data.detail}`;
+  }
+  if (data.phase === "approval") {
+    return `Waiting for approval${data.tool ? ` · ${data.tool}` : ""}`;
+  }
+  if (data.phase === "tool" && (data.tool || data.detail)) {
+    const name = data.tool || data.detail;
+    const started = Number(data.started) || Number(data.event_at) || Date.now() / 1000;
+    const elapsed = Math.max(0, Date.now() / 1000 - started);
+    const verb = name === "execute_code" || name === "terminal" || String(name).startsWith("execute_") ? "Running" : "Calling";
+    const shown = elapsed < 10 ? `${elapsed.toFixed(1)}s` : `${Math.round(elapsed)}s`;
+    return `${verb} ${name} · ${shown}`;
   }
   const words = { thinking: "Thinking", analyzing: "Analyzing", typing: "Typing" };
   return `${words[data.phase] || "Thinking"}…${extra}`;
@@ -2677,6 +2801,9 @@ async function sendComposerMessage(text, files) {
   scrollTranscriptToEnd();
   $("send").disabled = true;
   setComposerBusy(true);
+  state.liveApproval = null;
+  state.liveStep = { phase: "thinking", event_at: Date.now() / 1000, model: state.model };
+  armLiveStatus();
   setStatus(attachments.length ? `Uploading ${attachments.length} ${attachments.length === 1 ? "file" : "files"}…` : "Thinking…");
   const abort = new AbortController();
   const startedAt = Date.now();
@@ -2705,12 +2832,15 @@ async function sendComposerMessage(text, files) {
         progressErrors = 0;
         if (stop.done) return;
         if (data.phase) {
-          const elapsed = Number(data.elapsed);
-          const label = phaseLabel({
-            ...data,
-            elapsed: elapsed > 0 ? elapsed : Math.round((Date.now() - startedAt) / 100) / 10,
-          });
-          setStatus(label);
+          const previous = Number((state.liveStep && state.liveStep.event_at) || 0);
+          const incoming = Number(data.event_at) || previous;
+          state.liveStep = { ...(state.liveStep || {}), ...data, event_at: incoming || Date.now() / 1000, model: chatModel };
+          if (data.approval && data.approval.run_id) {
+            state.liveApproval = state.liveApproval && state.liveApproval.run_id === data.approval.run_id
+              ? state.liveApproval
+              : { ...data.approval, expires: Date.now() + (Number(data.approval.timeout) || 300) * 1000 };
+          }
+          paintLiveStatus();
           if (data.partial) patchPendingText(String(data.partial));
         }
       } catch (error) {
@@ -2750,18 +2880,20 @@ async function sendComposerMessage(text, files) {
         signal: abort.signal,
         onDelta: (text) => patchPendingText(text),
         onStatus: (payload) => {
-          setStatus(
-            phaseLabel({
-              phase: payload.phase,
-              detail: payload.detail,
-              model: chatModel,
-              elapsed: Math.round((Date.now() - startedAt) / 100) / 10,
-            }),
-          );
+          state.liveStep = { ...(state.liveStep || {}), ...payload, model: chatModel };
+          paintLiveStatus();
+        },
+        onApproval: (payload) => {
+          state.liveApproval = { ...payload, expires: Date.now() + (Number(payload.timeout) || 300) * 1000 };
+          state.liveStep = { phase: "approval", tool: payload.tool || "", event_at: Date.now() / 1000, model: chatModel };
+          drawTranscript({ preserveScroll: true });
+          paintLiveStatus();
         },
       },
     );
     stop.done = true;
+    state.liveApproval = null;
+    state.liveStep = null;
     setStatus("");
     const runId = data.run_id || progress || "";
     const turnPatch = {
@@ -2847,6 +2979,7 @@ async function sendComposerMessage(text, files) {
     refreshRunLogIfOpen();
   } finally {
     stop.done = true;
+    stopLiveStatus();
     stopRunLogPolling();
     await watch;
     activeChat = null;
@@ -3219,6 +3352,23 @@ $("roster-presets")?.addEventListener("change", () => {
   paintRoster({ rows: preset.members || [], tail: preset.judge });
   rememberRoster();
 });
+$("access-arm")?.addEventListener("click", async () => {
+  if (state.current === "captain-first-mate") return;
+  const full = state.access && state.access.mode === "full";
+  try {
+    await saveAccess(full ? "supervised" : "full", state.access ? state.access.confirm_sends !== false : true);
+  } catch (error) {
+    setStatus(error.message, true);
+  }
+});
+$("access-confirm")?.addEventListener("click", async () => {
+  if (!state.access || state.access.mode !== "full") return;
+  try {
+    await saveAccess("full", !state.access.confirm_sends);
+  } catch (error) {
+    setStatus(error.message, true);
+  }
+});
 $("swarm-arm")?.addEventListener("click", async () => {
   const on = $("swarm-arm").getAttribute("aria-pressed") !== "true";
   if (!on) {
@@ -3303,6 +3453,24 @@ $("transcript").addEventListener("click", async (event) => {
         const open = [...block.querySelectorAll(".swarm-worker[aria-expanded='true']")].map((node) => node.dataset.worker || "");
         block.dataset.expanded = open.filter(Boolean).join(",");
       }
+    }
+    return;
+  }
+  const approvalChoice = event.target.closest("[data-approval-choice]");
+  if (approvalChoice) {
+    const card = approvalChoice.closest(".approval-card");
+    const runId = (card && card.dataset.approvalRun) || (state.liveApproval && state.liveApproval.run_id) || "";
+    approvalChoice.disabled = true;
+    try {
+      await api("/api/chat/approval", {
+        method: "POST",
+        body: JSON.stringify({ run_id: runId, choice: approvalChoice.dataset.approvalChoice, agent: state.current }),
+      });
+      if (card) card.querySelectorAll("button").forEach((button) => { button.disabled = true; });
+    } catch (error) {
+      approvalChoice.disabled = false;
+      const hint = card && card.querySelector("[data-approval-left]");
+      if (hint) hint.textContent = error.message;
     }
     return;
   }
@@ -4736,6 +4904,7 @@ function runLogHtml(data) {
       const meta = [
         step.model ? escapeHtml(step.model) : "",
         step.ms ? `${step.ms}ms` : "",
+        step.started && step.ended ? `${escapeHtml(step.started)}–${escapeHtml(step.ended)}` : "",
         step.cost ? `$${escapeHtml(step.cost)}` : "",
         tokens,
         step.detail ? escapeHtml(step.detail) : "",

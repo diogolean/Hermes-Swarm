@@ -95,6 +95,125 @@ def parse_sse_events(buffer: str) -> tuple[list[dict[str, Any]], str]:
     return events, buffer
 
 
+def interpret_event(event: dict[str, Any]) -> dict[str, Any] | None:
+    """Normalize one SSE frame from chat completions or the runs API.
+
+    Comment keepalives never reach this function. A blank data frame is ignored
+    so it cannot reset a stall timer.
+    """
+    data = str(event.get("data") or "").strip()
+    if not data or data.startswith(":"):
+        return None
+    if data == "[DONE]":
+        return {"kind": "terminal", "status": "completed", "output": "", "error": ""}
+    try:
+        payload = json.loads(data) if data.startswith("{") or data.startswith("[") else None
+    except json.JSONDecodeError:
+        payload = None
+    if not isinstance(payload, dict):
+        return None
+    sse_name = str(event.get("event") or "")
+    body_name = str(payload.get("event") or payload.get("type") or "")
+    name = body_name if sse_name in {"", "message"} and body_name else (sse_name or body_name)
+    if name in {"tool.started", "tool.progress", "tool.completed", "tool.failed", "hermes.tool.progress", "tool.progress"}:
+        phase = "started"
+        if "failed" in name:
+            phase = "failed"
+        elif "completed" in name:
+            phase = "completed"
+        elif "progress" in name:
+            phase = "progress"
+        tool = str(payload.get("tool") or payload.get("tool_name") or payload.get("name") or "")
+        try:
+            duration = float(payload.get("duration") or 0)
+        except (TypeError, ValueError):
+            duration = 0.0
+        return {
+            "kind": "tool",
+            "name": tool,
+            "phase": phase,
+            "preview": str(payload.get("preview") or "")[:240],
+            "duration": duration,
+            "error": bool(payload.get("error") or payload.get("is_error")),
+        }
+    if name == "approval.request":
+        choices = payload.get("choices") if isinstance(payload.get("choices"), list) else ["once", "deny"]
+        clean = [str(item).strip().lower() for item in choices if str(item).strip()]
+        try:
+            timeout = int(payload.get("timeout") or payload.get("timeout_seconds") or 300)
+        except (TypeError, ValueError):
+            timeout = 300
+        command = str(payload.get("command") or payload.get("description") or payload.get("preview") or "").strip()
+        tool = str(payload.get("tool") or payload.get("tool_name") or "")
+        summary = command or tool or "This action needs approval."
+        if tool and command and tool not in command:
+            summary = f"{tool}: {command}"
+        return {
+            "kind": "approval",
+            "run_id": str(payload.get("run_id") or ""),
+            "tool": tool,
+            "summary": summary[:500],
+            "choices": clean or ["once", "deny"],
+            "timeout": max(30, min(timeout, 900)),
+        }
+    if name in {"run.completed", "run.failed", "run.cancelled"}:
+        return {
+            "kind": "terminal",
+            "status": name.split(".", 1)[1],
+            "output": str(payload.get("output") or ""),
+            "error": str(payload.get("error") or ""),
+        }
+    if name == "message.delta":
+        text = payload.get("delta") or payload.get("text") or ""
+        return {"kind": "text", "text": text if isinstance(text, str) else ""}
+    if name == "reasoning.available":
+        return {"kind": "status", "label": "Thinking"}
+    if name in {"run.started", "message.started"}:
+        return {"kind": "status", "label": "Thinking"}
+    choices = payload.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        delta = choices[0].get("delta") or {}
+        if isinstance(delta, dict):
+            text = delta.get("content")
+            if isinstance(text, str) and text:
+                return {"kind": "text", "text": text}
+            tool_calls = delta.get("tool_calls")
+            if isinstance(tool_calls, list) and tool_calls:
+                fn = tool_calls[0].get("function") if isinstance(tool_calls[0], dict) else None
+                name = str((fn or {}).get("name") or "") if isinstance(fn, dict) else ""
+                if name:
+                    return {"kind": "tool", "name": name, "phase": "started", "preview": "", "duration": 0.0, "error": False}
+    return None
+
+
+def tool_status_label(name: str, elapsed: float) -> str:
+    """The line under the bubble. Short calls say Calling; code says Running."""
+    tool = (name or "tool").strip() or "tool"
+    verb = "Running" if tool in {"execute_code", "terminal", "code_execution"} or tool.startswith("execute_") else "Calling"
+    seconds = max(0.0, float(elapsed or 0))
+    shown = f"{seconds:.1f}s" if seconds < 10 else f"{int(round(seconds))}s"
+    return f"{verb} {tool} · {shown}"
+
+
+def stall_label(name: str, quiet: float) -> str:
+    tool = (name or "the last step").strip() or "the last step"
+    return f"No progress for {int(quiet)}s — waiting on {tool}"
+
+
+def choice_label(choice: str) -> str:
+    labels = {
+        "once": "Allow once",
+        "session": "Allow for this session",
+        "always": "Always allow",
+        "deny": "Deny",
+        "approve": "Allow once",
+    }
+    key = (choice or "").strip().lower()
+    if key in labels:
+        return labels[key]
+    return key.replace("_", " ").strip().capitalize() or "Choose"
+
+
 def deltas_from_event(event: dict[str, Any]) -> tuple[str, str]:
     """Return ``(text delta, tool name)`` from one SSE event. Either may be empty."""
     data = str(event.get("data") or "")

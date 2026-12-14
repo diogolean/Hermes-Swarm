@@ -174,6 +174,9 @@ def test_connected_gmail_is_not_a_nous_check(tmp_path, monkeypatch):
     assert "mcp_gmail_" in hint["context"]
     assert "diogolean@gmail.com" in hint["context"]
     assert "Do NOT output [[herdz-connect:gmail]] unless the operator explicitly asks to switch account or reconnect." in hint["context"]
+    assert "mcp__gmail__gmail_read" in hint["context"]
+    assert "connectors__gmail__FETCH_MESSAGE_BY_MESSAGE_ID" in hint["context"]
+    assert "Nous Gmail is not connected" in hint["context"]
     assert "include exactly one line\n[[herdz-connect:gmail]]" not in hint["context"]
 
 

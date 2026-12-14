@@ -176,6 +176,26 @@ def _gmail_public() -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _nous_gmail_connected() -> bool:
+    import json
+
+    path = _hermes_home() / "swarm-bot" / "nous-connectors.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    rows = data.get("apps") if isinstance(data, dict) else data
+    if not isinstance(rows, list):
+        return False
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        ident = str(item.get("id") or item.get("slug") or "").strip().lower()
+        if ident == "gmail" and str(item.get("status") or "") == "connected":
+            return True
+    return False
+
+
 def _gmail_status_line() -> str:
     status = _gmail_public()
     state = str(status.get("state") or "")
@@ -192,6 +212,11 @@ def _gmail_status_line() -> str:
             f" Gmail is connected{who}. State: connected. "
             "Do NOT output [[herdz-connect:gmail]] unless the operator explicitly asks to switch account or reconnect."
         )
+        if not _nous_gmail_connected():
+            line += (
+                " Read mail with the HERDZ tools mcp__gmail__gmail_search, mcp__gmail__gmail_read, and mcp__gmail__gmail_count. "
+                "Do not call Nous tools such as connectors__gmail__FETCH_MESSAGE_BY_MESSAGE_ID. Nous Gmail is not connected."
+            )
     elif state == "reconnect":
         line += " State: reconnect."
     elif state:
