@@ -123,6 +123,7 @@ def completion_request(
     model: str,
     messages: list[dict],
     provider: str = "",
+    stream: bool = False,
 ) -> urllib.request.Request:
     """Chat completion. Hermes ignores a bare model name, so the provider goes with it."""
     from hermes_swarm.model_catalog import valid_model_id
@@ -133,10 +134,14 @@ def completion_request(
     body: dict = {"model": model, "messages": messages}
     if provider:
         body["provider"] = provider
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    if stream:
+        body["stream"] = True
+        headers["Accept"] = "text/event-stream"
     return urllib.request.Request(
         url,
         data=json.dumps(body).encode(),
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
 
@@ -860,7 +865,61 @@ class BotHandler(BaseHTTPRequestHandler):
         self._json(200, {"agent": shown, "avatar": shown["avatar"]})
 
     def _json(self, status: int, payload: dict, extra: dict[str, str] | None = None) -> None:
+        if getattr(self, "_sse_open", False):
+            message = str(payload.get("error") or "") if isinstance(payload, dict) else ""
+            try:
+                self._sse_event("error", {"error": message or "chat failed"})
+            except Exception:
+                return
+            return
         self._send(status, json.dumps(payload).encode(), "application/json", extra)
+
+    def _open_sse(self) -> None:
+        if getattr(self, "_sse_open", False):
+            return
+        self._sse_open = True
+        self._sse_lock = threading.Lock()
+        self._sse_stop = threading.Event()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-transform")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for key, value in self._cors().items():
+            self.send_header(key, value)
+        self.end_headers()
+        self._sse_raw(b": ping\n\n")
+
+        def beat() -> None:
+            while not self._sse_stop.wait(10):
+                try:
+                    self._sse_raw(b": ping\n\n")
+                except Exception:
+                    return
+
+        threading.Thread(target=beat, daemon=True).start()
+
+    def _sse_raw(self, data: bytes) -> None:
+        lock = getattr(self, "_sse_lock", None)
+        if lock is None:
+            self.wfile.write(data)
+            self.wfile.flush()
+            return
+        with lock:
+            self.wfile.write(data)
+            self.wfile.flush()
+
+    def _sse_event(self, name: str, payload: dict) -> None:
+        if not re.fullmatch(r"[a-z]{1,20}", name):
+            return
+        body = json.dumps(payload, ensure_ascii=False)
+        self._sse_raw(f"event: {name}\ndata: {body}\n\n".encode())
+
+    def _close_sse(self) -> None:
+        stop = getattr(self, "_sse_stop", None)
+        if stop is not None:
+            stop.set()
 
     def _read_json(self) -> dict:
         length = int(self.headers.get("Content-Length") or "0")
@@ -1838,6 +1897,7 @@ class BotHandler(BaseHTTPRequestHandler):
         self._qa_this_turn = bool(body.get("qa"))
         self._council_pick = body.get("council") if isinstance(body.get("council"), dict) else None
         self._swarm_pick = body.get("swarm") if isinstance(body.get("swarm"), dict) else None
+        self._want_stream = bool(body.get("stream"))
         return (
             str(body.get("agent") or ""),
             str(body.get("message") or "").strip(),
@@ -1956,7 +2016,10 @@ class BotHandler(BaseHTTPRequestHandler):
             payload = {"phase": ""}
         if not isinstance(payload, dict):
             payload = {"phase": ""}
-        self._json(200, {key: payload.get(key) for key in ("phase", "elapsed", "model", "images", "read", "files", "native_vision")})
+        self._json(
+            200,
+            {key: payload.get(key) for key in ("phase", "elapsed", "model", "images", "read", "files", "native_vision", "partial", "detail")},
+        )
 
     def _chat_cancel_flags(self) -> dict[str, bool]:
         flags = getattr(self, "_chat_cancelled", None)
@@ -2096,14 +2159,32 @@ class BotHandler(BaseHTTPRequestHandler):
         clocks.setdefault(token, time.time())
         path = home / "swarm-bot" / "progress" / f"{token}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
+        previous: dict = {}
+        if path.is_file():
+            try:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                loaded = {}
+            if isinstance(loaded, dict):
+                previous = loaded
+
+        def kept(name: str, default):
+            if name in fields:
+                return fields[name]
+            if name in previous:
+                return previous[name]
+            return default
+
         payload = {
             "phase": phase,
             "elapsed": round(time.time() - clocks[token], 1),
-            "model": str(fields.get("model") or ""),
-            "images": int(fields.get("images") or 0),
-            "read": int(fields.get("read") or 0),
-            "files": int(fields.get("files") or 0),
-            "native_vision": bool(fields.get("native_vision")),
+            "model": str(kept("model", "") or ""),
+            "images": int(kept("images", 0) or 0),
+            "read": int(kept("read", 0) or 0),
+            "files": int(kept("files", 0) or 0),
+            "native_vision": bool(kept("native_vision", False)),
+            "partial": str(kept("partial", "") or "")[:100000],
+            "detail": str(kept("detail", "") or "")[:200],
         }
         temporary = path.with_suffix(".json.tmp")
         temporary.write_text(json.dumps(payload), encoding="utf-8")
@@ -2734,6 +2815,18 @@ class BotHandler(BaseHTTPRequestHandler):
                 self._chat_raise_if_cancelled(progress)
                 file_names = ", ".join(Path(item[0]).name for item in (prepared or []))
                 user_display = "\n".join(part for part in (operator_message.strip(), file_names) if part)
+                stream_sink = None
+                if getattr(self, "_want_stream", False):
+                    self._open_sse()
+
+                    def stream_sink(visible: str, tool: str, progress=progress, model=model) -> None:
+                        if tool:
+                            self._write_progress(progress, "tool", detail=tool, model=model)
+                            self._sse_event("status", {"phase": "tool", "detail": tool})
+                        if visible:
+                            self._write_progress(progress, "typing", partial=visible, model=model)
+                            self._sse_event("delta", {"text": visible})
+
                 from hermes_swarm.turn_export import should_defer_ui_reverse_build_export
 
                 study_images = any(
@@ -2766,6 +2859,7 @@ class BotHandler(BaseHTTPRequestHandler):
                     progress_hook=chat_progress_hook if progress else None,
                     user_display=user_display,
                     skip_chat_export=skip_chat_export,
+                    stream_sink=stream_sink,
                 )
             except BotUIError as exc:
                 if progress and home is not None:
@@ -2851,11 +2945,18 @@ class BotHandler(BaseHTTPRequestHandler):
             result["run_id"] = progress
             ok = True
             self._last_chat_run_id = ""
-            self._json(200, result)
+            if getattr(self, "_sse_open", False):
+                self._sse_event("done", result)
+                self.close_connection = True
+            else:
+                self._json(200, result)
         except Exception as exc:
             last_error = str(exc)
             raise
         finally:
+            if getattr(self, "_sse_open", False):
+                self.close_connection = True
+            self._close_sse()
             self._run_log_ctx = None
             if progress:
                 self._chat_cancel_flags().pop(progress, None)
@@ -2870,6 +2971,16 @@ class BotHandler(BaseHTTPRequestHandler):
         tick = 0
         while not stop.wait(1):
             tick += 1
+            home = getattr(self, "hermes_home", None)
+            path = home / "swarm-bot" / "progress" / f"{token}.json" if home is not None else None
+            if path is not None and path.is_file():
+                try:
+                    current = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    current = {}
+                if isinstance(current, dict) and current.get("phase") == "tool":
+                    self._write_progress(token, "tool", model=model, images=images, files=files)
+                    continue
             if tick % 3 == 0:
                 phase = {"thinking": "analyzing", "analyzing": "typing", "typing": "thinking"}.get(phase, "typing")
             self._write_progress(token, phase, model=model, images=images, files=files)
@@ -4435,6 +4546,137 @@ def gateway_reply(request: urllib.request.Request, opener, api_key: str) -> tupl
     return "", failure, finish(empty)
 
 
+def gateway_stream(request: urllib.request.Request, opener, api_key: str, sink) -> tuple[str, str, dict[str, str]]:
+    """Read a streamed completion. A JSON body is the same result as a non-stream call."""
+    from hermes_swarm.dsml import display_assistant_text
+    from hermes_swarm.stream_reply import DsmlStream, deltas_from_event, parse_sse_events
+
+    failure = "error"
+    retries = 0
+    http_503 = 0
+    empty = {"provider": "", "model": "", "source": ""}
+
+    def finish(payload: dict[str, str]) -> dict[str, str]:
+        payload["retries"] = str(retries)
+        payload["http_503"] = str(http_503)
+        return payload
+
+    def note_runtime(payload: dict, runtime: dict[str, str]) -> None:
+        if payload.get("model"):
+            runtime["model"] = str(payload.get("model") or "")
+            runtime["source"] = "response"
+        usage = payload.get("usage")
+        if isinstance(usage, dict):
+            runtime["prompt_tokens"] = str(usage.get("prompt_tokens") or 0)
+            runtime["completion_tokens"] = str(usage.get("completion_tokens") or 0)
+            runtime["source"] = runtime.get("source") or "response"
+
+    for attempt in (1, 2):
+        emitted = False
+        try:
+            with opener(request, timeout=180) as response:
+                headers = getattr(response, "headers", {}) or {}
+                content_type = str(headers.get("Content-Type") or headers.get("content-type") or "")
+                if "event-stream" not in content_type.lower():
+                    raw = response.read()
+                    if isinstance(raw, bytes):
+                        raw = raw.decode("utf-8", "replace")
+                    if api_key and api_key in raw:
+                        raw = raw.replace(api_key, "")
+                    try:
+                        payload = json.loads(raw) if raw.lstrip().startswith("{") else {}
+                    except json.JSONDecodeError:
+                        payload = {}
+                    runtime = response_runtime(payload if isinstance(payload, dict) else {})
+                    reply = completion_text(raw if isinstance(raw, str) else "")
+                    if reply:
+                        sink(reply, "")
+                        return reply, "", finish(runtime)
+                    failure = "empty reply"
+                    if attempt == 1:
+                        retries += 1
+                        continue
+                    return "", failure, finish(runtime)
+                pending = ""
+                stream = DsmlStream()
+                pieces: list[str] = []
+                runtime = dict(empty)
+                announced: set[str] = set()
+
+                def take(block: str) -> None:
+                    nonlocal emitted
+                    events, _rest = parse_sse_events(block if block.endswith("\n\n") else block + "\n\n")
+                    for event in events:
+                        data = str(event.get("data") or "")
+                        if data.startswith("{") or data.startswith("["):
+                            try:
+                                payload = json.loads(data)
+                            except json.JSONDecodeError:
+                                payload = None
+                            if isinstance(payload, dict):
+                                note_runtime(payload, runtime)
+                        delta, tool = deltas_from_event(event)
+                        if tool and tool not in announced:
+                            announced.add(tool)
+                            emitted = True
+                            sink("", tool)
+                        if delta:
+                            pieces.append(delta)
+                            emitted = True
+                            sink(stream.push(delta), "")
+                            for name in stream.tools:
+                                if name not in announced:
+                                    announced.add(name)
+                                    sink("", name)
+
+                while True:
+                    chunk = response.read(4096)
+                    if not chunk:
+                        break
+                    if isinstance(chunk, str):
+                        chunk = chunk.encode()
+                    pending += chunk.decode("utf-8", "replace")
+                    if api_key and api_key in pending:
+                        pending = pending.replace(api_key, "")
+                    while "\n\n" in pending:
+                        raw, pending = pending.split("\n\n", 1)
+                        take(raw + "\n\n")
+                if pending.strip():
+                    take(pending)
+                stream.finish()
+                raw_text = "".join(pieces).strip()
+                reply = display_assistant_text(raw_text) if raw_text else ""
+                if reply:
+                    return reply, "", finish(runtime)
+                failure = "empty reply"
+        except urllib.error.HTTPError as exc:
+            detail = _http_error_detail(exc, api_key)
+            failure = format_gateway_failure(f"http {exc.code}", detail)
+            if exc.code == 503:
+                http_503 += 1
+            if attempt == 1 and not emitted and exc.code in {409, 429, 502, 503, 504}:
+                retries += 1
+                continue
+            return "", failure, finish(empty)
+        except TimeoutError:
+            failure = "Timeout after 180s"
+            if attempt == 1 and not emitted:
+                retries += 1
+                continue
+            return "", failure, finish(empty)
+        except Exception as exc:
+            failure = "Timeout after 180s" if "timed out" in str(exc).lower() else type(exc).__name__
+            if attempt == 1 and not emitted:
+                retries += 1
+                continue
+            return "", failure, finish(empty)
+        if attempt == 1 and not emitted:
+            retries += 1
+            continue
+        return "", failure, finish(empty)
+    return "", failure, finish(empty)
+
+
 def answer_agent(
     directory: AgentDirectory,
     home: Path | None,
@@ -4475,6 +4717,7 @@ def _answer_agent_work(
     peer_chars: int = 8000,
     platform_message_id: str = "",
     record: bool = True,
+    stream_sink: Callable[[str, str], None] | None = None,
 ) -> dict:
     """One turn for this agent. The same session Telegram already uses."""
     from hermes_swarm.agent_models import load_agent_models
@@ -4616,6 +4859,22 @@ def _answer_agent_work(
             chain = [provider_for(chosen, owners)]
         gateway_candidate = provider_for(chosen, owners) or "deepseek"
         tried_gateway = False
+
+        def ask_gateway(model_name: str, provider_name: str, payload: list[dict[str, str]] = payload):
+            streaming = kind == "chat" and stream_sink is not None
+            request = completion_request(
+                api_base,
+                api_key,
+                api_profile,
+                model_name,
+                payload,
+                provider_name,
+                stream=streaming,
+            )
+            if streaming:
+                return gateway_stream(request, opener, api_key, stream_sink)
+            return gateway_reply(request, opener, api_key)
+
         for chosen_provider in chain:
             if not chosen_provider:
                 continue
@@ -4630,8 +4889,7 @@ def _answer_agent_work(
                     if tried_gateway:
                         continue
                     tried_gateway = True
-                    request = completion_request(api_base, api_key, api_profile, chosen, payload, "deepseek")
-                    text, failure, chosen_runtime = gateway_reply(request, opener, api_key)
+                    text, failure, chosen_runtime = ask_gateway(chosen, "deepseek")
                     if not text:
                         last_error = failure
                         failed_retries += 1 + int(chosen_runtime.get("retries") or 0)
@@ -4649,8 +4907,7 @@ def _answer_agent_work(
                     )
                 elif api_key and chosen_provider in {"", "deepseek", gateway_candidate} and not tried_gateway:
                     tried_gateway = True
-                    request = completion_request(api_base, api_key, api_profile, chosen, payload, chosen_provider or "deepseek")
-                    text, failure, chosen_runtime = gateway_reply(request, opener, api_key)
+                    text, failure, chosen_runtime = ask_gateway(chosen, chosen_provider or "deepseek")
                     if not text:
                         last_error = failure
                         failed_retries += 1 + int(chosen_runtime.get("retries") or 0)
@@ -4694,8 +4951,7 @@ def _answer_agent_work(
             }
         if api_key and not tried_gateway:
             chosen_runtime = {"provider": "", "model": "", "source": ""}
-            request = completion_request(api_base, api_key, api_profile, chosen, payload, gateway_candidate)
-            text, failure, chosen_runtime = gateway_reply(request, opener, api_key)
+            text, failure, chosen_runtime = ask_gateway(chosen, gateway_candidate)
             if text:
                 served_model = str(chosen_runtime.get("model") or chosen)
                 served_provider = str(chosen_runtime.get("provider") or gateway_candidate)

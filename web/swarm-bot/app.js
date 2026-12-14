@@ -243,6 +243,74 @@ function errorFromResponse(status, text, data) {
   return "Connection lost (the panel may have restarted). Try again.";
 }
 
+async function postChat(body, { signal, onDelta, onStatus } = {}) {
+  const response = await fetch("/api/chat", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  const type = response.headers.get("content-type") || "";
+  if (!type.includes("text/event-stream")) {
+    const text = await response.text();
+    let data = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch (error) {
+      data = {};
+    }
+    if (!response.ok) {
+      const err = new Error(errorFromResponse(response.status, text, data));
+      err.status = response.status;
+      err.data = data;
+      throw err;
+    }
+    return data;
+  }
+  const reader = response.body && response.body.getReader ? response.body.getReader() : null;
+  if (!reader) {
+    const text = await response.text();
+    return text ? JSON.parse(text) : {};
+  }
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let donePayload = null;
+  while (true) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    buffer += decoder.decode(chunk.value, { stream: true });
+    let split = buffer.indexOf("\n\n");
+    while (split >= 0) {
+      const raw = buffer.slice(0, split);
+      buffer = buffer.slice(split + 2);
+      split = buffer.indexOf("\n\n");
+      if (!raw.trim() || raw.trim().startsWith(":")) continue;
+      let event = "message";
+      const dataLines = [];
+      for (const line of raw.split("\n")) {
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+      }
+      const dataText = dataLines.join("\n");
+      if (!dataText) continue;
+      let payload = {};
+      try {
+        payload = JSON.parse(dataText);
+      } catch (error) {
+        continue;
+      }
+      if (event === "delta" && payload.text && onDelta) onDelta(String(payload.text));
+      else if (event === "status" && onStatus) onStatus(payload);
+      else if (event === "error") throw new Error(payload.error || "chat failed");
+      else if (event === "done") donePayload = payload;
+    }
+  }
+  if (!donePayload) throw new Error("The reply ended before it finished.");
+  if (donePayload.error && !donePayload.reply) throw new Error(donePayload.error);
+  return donePayload;
+}
+
 async function api(path, options = {}) {
   const { signal, headers, ...rest } = options;
   let response;
@@ -1315,10 +1383,12 @@ function bubbleHtml(item, index, userItem = null) {
       split.body = cleaned.trim() || "DeepSeek returned a tool call as text, so it was not executed. Restart the Hermes gateway so tool-call recovery can run the tool, then send the request again.";
     }
     const copyKey = assistantCopyKey(item, index);
-    if (item.pending && !split.body.trim()) {
-      const hint = item.statusHint ? `<p class="pending-hint">${escapeHtml(item.statusHint)}</p>` : "";
-      const body = `<div class="bubble-body"><p class="transcript-loading" aria-live="polite"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span></p>${hint}</div>`;
-      return `<div class="bubble-body-wrap">${bubbleTopActions(item, index)}${body}</div>` + turnMetaHtml(item, split.meta, userItem, copyKey);
+    if (item.pending) {
+      if (!split.body.trim()) {
+        const body = `<div class="bubble-body"><p class="transcript-loading" aria-live="polite"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span></p></div>`;
+        return `<div class="bubble-body-wrap">${bubbleTopActions(item, index)}${body}</div>` + turnMetaHtml(item, split.meta, userItem, copyKey);
+      }
+      return `<div class="bubble-body-wrap">${bubbleTopActions(item, index)}<div class="bubble-body">${renderMarkdown(split.body)}</div></div>` + turnMetaHtml(item, split.meta, userItem, copyKey);
     }
     const rendered = `<div class="bubble-body-wrap">${bubbleTopActions(item, index)}<div class="bubble-body">${renderMarkdown(split.body)}</div></div>`;
     const cards = marked.ids.map((id) => connectCardHtml(id)).join("");
@@ -1454,11 +1524,12 @@ function startRunLogPolling(runId) {
   runLogPollTimer = window.setInterval(tick, 900);
 }
 
-function patchPendingAssistant(hint) {
+function patchPendingText(text) {
   const items = chatHistory();
   for (let i = items.length - 1; i >= 0; i -= 1) {
     if (items[i].role === "assistant" && items[i].pending) {
-      items[i] = { ...items[i], statusHint: hint };
+      if ((items[i].text || "") === text) return;
+      items[i] = { ...items[i], text, statusHint: "" };
       syncTranscriptCache();
       drawTranscript({ preserveScroll: true });
       return;
@@ -2502,6 +2573,9 @@ function phaseLabel(data) {
   if (data.phase === "cancelled") {
     return `Stopped.`;
   }
+  if (data.phase === "tool") {
+    return `Tool · ${data.detail || "working"}${extra}`;
+  }
   const words = { thinking: "Thinking", analyzing: "Analyzing", typing: "Typing" };
   return `${words[data.phase] || "Thinking"}…${extra}`;
 }
@@ -2637,7 +2711,7 @@ async function sendComposerMessage(text, files) {
             elapsed: elapsed > 0 ? elapsed : Math.round((Date.now() - startedAt) / 100) / 10,
           });
           setStatus(label);
-          patchPendingAssistant(label);
+          if (data.partial) patchPendingText(String(data.partial));
         }
       } catch (error) {
         if (stop.done) return;
@@ -2659,10 +2733,8 @@ async function sendComposerMessage(text, files) {
       setStatus(images ? `Preparing ${images} ${images === 1 ? "image" : "images"}…` : "Reading files…");
     }
     const chatModel = state.model;
-    const data = await api("/api/chat", {
-      method: "POST",
-      signal: abort.signal,
-      body: JSON.stringify({
+    const data = await postChat(
+      {
         agent: state.current,
         message: trimmed,
         session: sessionKey(),
@@ -2672,8 +2744,23 @@ async function sendComposerMessage(text, files) {
         qa: Boolean(state.agentModels.qa_enabled),
         council: councilPick,
         swarm: swarmPick,
-      }),
-    });
+        stream: true,
+      },
+      {
+        signal: abort.signal,
+        onDelta: (text) => patchPendingText(text),
+        onStatus: (payload) => {
+          setStatus(
+            phaseLabel({
+              phase: payload.phase,
+              detail: payload.detail,
+              model: chatModel,
+              elapsed: Math.round((Date.now() - startedAt) / 100) / 10,
+            }),
+          );
+        },
+      },
+    );
     stop.done = true;
     setStatus("");
     const runId = data.run_id || progress || "";
