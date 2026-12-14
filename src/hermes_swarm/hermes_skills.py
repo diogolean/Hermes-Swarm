@@ -86,8 +86,15 @@ class HermesSkillError(ValueError):
     """A skill toggle cannot be saved."""
 
 
+# The panel must never create or modify files under these profile directories.
+EXCLUDED_PROFILES = frozenset({"captain-first-mate"})
+
+
 def is_captain(agent_id: str) -> bool:
+    """True for profiles HERDZ must not write. ``EXCLUDED_PROFILES`` is the explicit set."""
     folded = (agent_id or "").strip().lower()
+    if folded in EXCLUDED_PROFILES:
+        return True
     return "captain" in folded or "firstmate" in folded or "first-mate" in folded
 
 

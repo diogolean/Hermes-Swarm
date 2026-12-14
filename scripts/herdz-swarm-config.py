@@ -89,7 +89,9 @@ API_SERVER_DEFAULTS = (
 
 
 def _refuse_captain(path: Path) -> None:
-    if "captain-first-mate" in path.parts:
+    from hermes_swarm.hermes_skills import EXCLUDED_PROFILES
+
+    if any(part in EXCLUDED_PROFILES for part in path.parts):
         raise SystemExit("refusing to write profiles/captain-first-mate")
 
 
@@ -413,7 +415,9 @@ def require_yaml(text: str, path: Path) -> None:
 def apply_home(home: Path, *, verifier_model: str = "", dry_run: bool = False, repair_toolsets: bool = False) -> list[str]:
     """Update one Hermes home. Returns the lines that describe what changed."""
     notes: list[str] = []
-    if "captain-first-mate" in PROFILES:
+    from hermes_swarm.hermes_skills import EXCLUDED_PROFILES
+
+    if EXCLUDED_PROFILES.intersection(PROFILES):
         raise SystemExit("refusing to configure captain-first-mate")
     captain = home / "profiles" / "captain-first-mate" / "config.yaml"
     captain_before = captain.read_bytes() if captain.is_file() else None

@@ -76,8 +76,16 @@ def _own(path: Path) -> None:
     os.chown(path, int(uid), int(gid))
 
 
+def _excluded(profile: str) -> bool:
+    from hermes_swarm.hermes_skills import is_captain
+
+    return is_captain(profile)
+
+
 def ensure_profile_provider(home: Path, profile: str, api_key: str) -> None:
     """Point one installed profile at deepseek-flash and store the key in ``.env``."""
+    if _excluded(profile):
+        return
     root = assert_profile_home(home)
     key = api_key.strip()
     if not key or "\n" in key or "\r" in key:
@@ -123,6 +131,8 @@ def resolve_gateway_api_key(home: Path, key_file: Path | None = None) -> str:
 
 def ensure_profile_gateway_key(home: Path, profile: str, gateway_key: str) -> None:
     """Copy the gateway key into one profile ``.env`` so ``/p/<profile>`` accepts it."""
+    if _excluded(profile):
+        return
     root = assert_profile_home(home)
     key = gateway_key.strip()
     if not key or "\n" in key or "\r" in key:
@@ -151,9 +161,10 @@ def sync_profile_gateway_keys(home: Path, gateway_key: str) -> list[str]:
         return []
     names = []
     for path in sorted(profiles.iterdir()):
-        if path.is_dir() and (path / "config.yaml").is_file():
-            ensure_profile_gateway_key(root, path.name, gateway_key)
-            names.append(path.name)
+        if not path.is_dir() or not (path / "config.yaml").is_file() or _excluded(path.name):
+            continue
+        ensure_profile_gateway_key(root, path.name, gateway_key)
+        names.append(path.name)
     return names
 
 
@@ -162,7 +173,11 @@ def apply_installed_profiles(home: Path, api_key: str) -> list[str]:
     profiles = root / "profiles"
     if not profiles.is_dir():
         raise ProfileProviderError("profiles directory is missing")
-    names = sorted(path.name for path in profiles.iterdir() if path.is_dir() and (path / "config.yaml").is_file())
+    names = sorted(
+        path.name
+        for path in profiles.iterdir()
+        if path.is_dir() and (path / "config.yaml").is_file() and not _excluded(path.name)
+    )
     if not names:
         raise ProfileProviderError("no installed profiles")
     for name in names:

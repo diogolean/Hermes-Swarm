@@ -443,6 +443,7 @@ def test_send_and_delete_wait_for_the_existing_approval(tmp_path: Path):
     body = json.loads(listed["content"][0]["text"])
     assert body["messages"][0]["id"] == "msg-1"
     assert body["resultSizeEstimate"] == 42
+    assert body["resultSizeEstimateMeaning"] == "estimate, may be capped"
     counted = tools.call("general", "gmail_count", {})
     assert counted["isError"] is False
     counts = json.loads(counted["content"][0]["text"])
@@ -649,6 +650,51 @@ def test_full_access_can_skip_gmail_send_confirmation(tmp_path: Path):
     sent = tools.call("general", "gmail_send", {"to": "a@b.co", "subject": "Hello", "body": "Hi"})
     assert sent["isError"] is False
     assert calls and calls[0].endswith("/messages/send")
+
+
+def test_gmail_read_uses_html_when_there_is_no_plain_part(tmp_path: Path):
+    home = tmp_path / "home"
+    home.mkdir()
+    store = TokenStore(tmp_path / "tokens.bin")
+    store.put(
+        ACCOUNT_KEY,
+        {
+            "access_token": ACCESS,
+            "refresh_token": REFRESH,
+            "expires_at": int(time.time()) + 3600,
+            "refreshed_at": int(time.time()),
+            "email": EMAIL,
+            "needs_reconnect": False,
+            "scope": "https://www.googleapis.com/auth/gmail.readonly",
+        },
+    )
+    catalog = Catalog(tmp_path / "connections.json")
+    catalog.add_preset("gmail")
+    conn = catalog.connections["gmail"]
+    conn.enabled = True
+    conn.agents = ["general"]
+    catalog.save()
+    html = "<html><style>p{color:red}</style><script>alert(1)</script><p>Hello&nbsp;there</p></html>"
+    encoded = base64.urlsafe_b64encode(html.encode()).decode().rstrip("=")
+    payload = {
+        "snippet": "Hello",
+        "payload": {
+            "mimeType": "multipart/alternative",
+            "parts": [{"mimeType": "text/html", "body": {"data": encoded}}],
+        },
+    }
+
+    def opener(request, timeout=20):
+        del request, timeout
+        return _Response(json.dumps(payload).encode())
+
+    tools = GmailTools(home, tmp_path / "tokens.bin", tmp_path / "connections.json", lambda: (CLIENT_ID, CLIENT_SECRET), opener)
+    read = tools.call("general", "gmail_read", {"id": "msg-1"})
+    body = json.loads(read["content"][0]["text"])
+    assert read["isError"] is False
+    assert body["text"] == "Hello there"
+    assert "alert" not in body["text"]
+    assert "<p>" not in body["text"]
 
 
 def test_gmail_read_keeps_headers_when_the_body_is_large(tmp_path: Path):

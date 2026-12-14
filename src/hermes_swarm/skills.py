@@ -149,6 +149,10 @@ def sync_skills(home: Path, manifest: Path, project_root: Path) -> list[dict[str
             if clone.resolve() not in skill_dir.parents or not (skill_dir / "SKILL.md").is_file():
                 raise SkillsError(f"skill {name} has no SKILL.md at {entry['skill_path']}")
         for profile in entry["profiles"]:
+            from hermes_swarm.hermes_skills import is_captain
+
+            if is_captain(str(profile)):
+                continue
             destination = home / "profiles" / profile / "skills" / name
             _link_skill(home, skill_dir, destination)
         installed.append(
@@ -260,6 +264,10 @@ def listed_skills(home: Path, profile: str, manifest: Path | None = None) -> lis
 
 def register_profile_skills(home: Path, profile: str, manifest: Path | None = None, project_root: Path | None = None) -> list[dict[str, Any]]:
     """Link every enabled manifest skill for this profile from the verified cache."""
+    from hermes_swarm.hermes_skills import is_captain
+
+    if is_captain(profile or ""):
+        return []
     path = manifest if manifest is not None else default_manifest()
     if not path.is_file() or not _NAME.fullmatch(profile or ""):
         return listed_skills(home, profile, path if path.is_file() else None)
@@ -374,6 +382,10 @@ def skill_checklist(text: str) -> str:
 
 
 def enable_cached_skill(home: Path, profile: str, name: str) -> bool:
+    from hermes_swarm.hermes_skills import is_captain
+
+    if is_captain(profile or ""):
+        return False
     state_path = home / "skills-cache" / "registry.json"
     if not state_path.is_file():
         return False

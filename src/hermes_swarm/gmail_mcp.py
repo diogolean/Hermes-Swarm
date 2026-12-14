@@ -52,7 +52,11 @@ _SCOPE_MESSAGE = (
 TOOLS = (
     {
         "name": "gmail_search",
-        "description": "List Gmail messages for the connected account. Read-only. Includes resultSizeEstimate.",
+        "description": (
+            "List Gmail messages for the connected account. Read-only. "
+            "resultSizeEstimate is an estimate and may be capped (201 often means there are more). "
+            "It is not an exact count. Use gmail_count for INBOX totals."
+        ),
         "schema": {
             "type": "object",
             "properties": {
@@ -550,7 +554,13 @@ def _gmail_call(opener, access: str, name: str, arguments: dict) -> dict:
             estimate = int(estimate or 0)
         except (TypeError, ValueError):
             estimate = 0
-        return {"query": query, "messages": rows, "resultSizeEstimate": max(0, estimate)}
+        estimate = max(0, estimate)
+        return {
+            "query": query,
+            "messages": rows,
+            "resultSizeEstimate": estimate,
+            "resultSizeEstimateMeaning": "estimate, may be capped",
+        }
     if name == "gmail_count":
         return _inbox_count(opener, access)
     if name == "gmail_read":
@@ -693,17 +703,37 @@ def _header(payload, name: str) -> str:
 
 
 def _plain(payload) -> str:
+    """Prefer text/plain. An HTML-only message is converted to plain text."""
+    plain = _mime_text(payload, "text/plain")
+    if plain.strip():
+        return plain
+    return _html_to_text(_mime_text(payload, "text/html"))
+
+
+def _mime_text(payload, mime: str) -> str:
     if not isinstance(payload, dict):
         return ""
     body = payload.get("body") if isinstance(payload.get("body"), dict) else {}
     data = str(body.get("data") or "")
-    if payload.get("mimeType") == "text/plain" and data:
+    if str(payload.get("mimeType") or "").lower() == mime and data:
         return _b64(data)
     for part in payload.get("parts") or []:
-        found = _plain(part)
-        if found:
+        found = _mime_text(part, mime)
+        if found.strip():
             return found
     return ""
+
+
+def _html_to_text(html: str) -> str:
+    if not html:
+        return ""
+    import html as html_lib
+
+    text = re.sub(r"(?is)<script\b[^>]*>.*?</script>", " ", html)
+    text = re.sub(r"(?is)<style\b[^>]*>.*?</style>", " ", text)
+    text = re.sub(r"(?is)<[^>]+>", " ", text)
+    text = html_lib.unescape(text)
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def _b64(data: str) -> str:
