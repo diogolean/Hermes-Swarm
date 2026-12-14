@@ -278,7 +278,10 @@ def _ensure_fresh(store: TokenStore, client_id: str, client_secret: str, opener,
         raise ConnectionError("gmail token request failed")
     refresh = str(payload.get("refresh_token") or record.get("refresh_token") or "")
     email = str(record.get("email") or "")
-    store.put(ACCOUNT_KEY, _record(access, refresh, payload, email, int(now)))
+    store.put(
+        ACCOUNT_KEY,
+        _record(access, refresh, payload, email, int(now), scope=str(record.get("scope") or "")),
+    )
     return access
 
 
@@ -357,13 +360,14 @@ def send_telegram_button(token: str, owner_id: str, opener) -> None:
     )
 
 
-def _record(access: str, refresh: str, payload: dict, email: str, now: int) -> dict:
+def _record(access: str, refresh: str, payload: dict, email: str, now: int, scope: str = "") -> dict:
     try:
         expires_in = int(payload.get("expires_in") or 3600)
     except (TypeError, ValueError):
         expires_in = 3600
     expires_in = max(60, min(expires_in, 86400))
-    return {
+    granted = str(payload.get("scope") or scope or "")
+    row = {
         "access_token": access,
         "refresh_token": refresh,
         "expires_at": now + expires_in,
@@ -371,6 +375,9 @@ def _record(access: str, refresh: str, payload: dict, email: str, now: int) -> d
         "email": email,
         "needs_reconnect": False,
     }
+    if granted:
+        row["scope"] = granted
+    return row
 
 
 def _authorize_url(client_id: str, redirect_uri: str, state: str, challenge: str) -> str:

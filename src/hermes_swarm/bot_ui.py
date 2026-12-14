@@ -3738,37 +3738,29 @@ class BotHandler(BaseHTTPRequestHandler):
         return account_is_connected(Path(path))
 
     def _gmail_status(self) -> dict:
-        from hermes_swarm.gmail_connect import GATEWAY_NOTE, public_status
+        from hermes_swarm.gmail_connect import GATEWAY_NOTE
+        from hermes_swarm.gmail_mcp import publish_gmail_status
 
-        path = getattr(self, "token_store", None)
-        if path is None:
-            return {"state": "disconnected", "email": "", "gateway": GATEWAY_NOTE}
-        pair = self._google_login_pair() or ("", "")
-        try:
-            status = public_status(
-                self._tokens(),
-                pair[0],
-                pair[1],
-                getattr(self, "urlopen", urllib.request.urlopen),
-                refresh=True,
-            )
-        except Exception:
-            status = {"state": "disconnected", "email": "", "gateway": GATEWAY_NOTE}
-        return self._with_gmail_tools(status)
-
-    def _with_gmail_tools(self, status: dict) -> dict:
         home = getattr(self, "hermes_home", None) or getattr(self.directory, "hermes_home", None)
+        path = getattr(self, "token_store", None)
+        pair = self._google_login_pair() or ("", "")
+        opener = getattr(self, "urlopen", urllib.request.urlopen)
         if home is None:
-            return status
-        path = Path(home) / "swarm-bot" / "gmail-status.json"
-        try:
-            saved = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return status
-        if isinstance(saved, dict) and saved.get("tools") and status.get("state") == "connected":
-            status = dict(status)
-            status["tools"] = str(saved.get("tools") or "")
-        return status
+            if path is None:
+                return {"state": "disconnected", "email": "", "gateway": GATEWAY_NOTE}
+            from hermes_swarm.gmail_connect import public_status
+
+            try:
+                return public_status(self._tokens(), pair[0], pair[1], opener, refresh=True)
+            except Exception:
+                return {"state": "disconnected", "email": "", "gateway": GATEWAY_NOTE}
+        store = None
+        if path is not None:
+            try:
+                store = self._tokens()
+            except BotUIError:
+                store = None
+        return publish_gmail_status(Path(home), store, pair[0], pair[1], opener)
 
     def _agent_status(self) -> None:
         from hermes_swarm.agent_status import summarize
@@ -4011,19 +4003,8 @@ class BotHandler(BaseHTTPRequestHandler):
         self._probe_gmail_tools(home)
 
     def _probe_gmail_tools(self, home: Path) -> None:
-        from hermes_swarm.gmail_connect import write_gmail_public
-        from hermes_swarm.gmail_mcp import SOCKET_NAME, probe_gmail_bridge
-
-        status = self._gmail_status()
-        try:
-            loaded = probe_gmail_bridge(Path(home) / "swarm-bot" / SOCKET_NAME)
-        except Exception:
-            loaded = False
-        status["tools"] = "ok" if loaded else "not_loading"
-        try:
-            write_gmail_public(Path(home), status)
-        except OSError:
-            return
+        del home
+        self._gmail_status()
 
     def _disconnect_gmail(self) -> None:
         from hermes_swarm.gmail_connect import disconnect_gmail
@@ -4474,6 +4455,26 @@ def make_server(
             Path(token_store),
             catalog_path,
             gmail_client_pair,
+            urlopen or urllib.request.urlopen,
+        )
+    if hermes_home is not None:
+        from hermes_swarm.gmail_mcp import publish_gmail_status
+        from hermes_swarm.oauth_dcr import TokenStore as GmailTokenStore
+
+        home_path = Path(hermes_home)
+        pair = ("", "")
+        if token_store is not None:
+            try:
+                loaded = gmail_client_pair()
+            except Exception:
+                loaded = None
+            if isinstance(loaded, tuple) and len(loaded) == 2:
+                pair = loaded
+        publish_gmail_status(
+            home_path,
+            GmailTokenStore(Path(token_store)) if token_store is not None else None,
+            pair[0],
+            pair[1],
             urlopen or urllib.request.urlopen,
         )
     Bound.mcp_sessions = {}

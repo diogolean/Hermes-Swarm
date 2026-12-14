@@ -412,7 +412,13 @@ def test_send_and_delete_wait_for_the_existing_approval(tmp_path: Path):
         if "/trash" in request.full_url:
             return _Response(json.dumps({"id": "msg-1"}).encode())
         if "/messages?" in request.full_url:
-            return _Response(json.dumps({"messages": [{"id": "msg-1", "threadId": "th-1"}]}).encode())
+            return _Response(
+                json.dumps(
+                    {"messages": [{"id": "msg-1", "threadId": "th-1"}], "resultSizeEstimate": 42}
+                ).encode()
+            )
+        if request.full_url.endswith("/labels/INBOX"):
+            return _Response(json.dumps({"id": "INBOX", "messagesTotal": 120, "messagesUnread": 7}).encode())
         raise AssertionError(request.full_url)
 
     tools = GmailTools(home, tmp_path / "tokens.bin", tmp_path / "connections.json", lambda: (CLIENT_ID, CLIENT_SECRET), opener)
@@ -434,7 +440,13 @@ def test_send_and_delete_wait_for_the_existing_approval(tmp_path: Path):
     assert not any("/trash" in url for url in calls)
     listed = tools.call("general", "gmail_search", {"query": "newer_than:2d", "limit": 5})
     assert listed["isError"] is False
-    assert "msg-1" in listed["content"][0]["text"]
+    body = json.loads(listed["content"][0]["text"])
+    assert body["messages"][0]["id"] == "msg-1"
+    assert body["resultSizeEstimate"] == 42
+    counted = tools.call("general", "gmail_count", {})
+    assert counted["isError"] is False
+    counts = json.loads(counted["content"][0]["text"])
+    assert counts == {"label": "INBOX", "messagesTotal": 120, "messagesUnread": 7}
     captain = tools.call("captain-first-mate", "gmail_search", {"query": "in:inbox"})
     assert captain["isError"] is True
     assert "captain" in captain["content"][0]["text"]
@@ -564,6 +576,143 @@ def test_socket_lists_tools_without_tokens(tmp_path: Path):
     from hermes_swarm.gmail_mcp import probe_gmail_bridge
 
     assert probe_gmail_bridge(sock_path) is True
+
+
+def test_blank_line_does_not_drop_the_mcp_session(tmp_path: Path):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.yaml").write_text("mcp_servers: {}\n", encoding="utf-8")
+    start_gmail_mcp(home, tmp_path / "tokens.bin", tmp_path / "connections.json", lambda: None, lambda *args, **kwargs: None)
+    sock_path = home / "swarm-bot" / "gmail-mcp.sock"
+    for _ in range(50):
+        if sock_path.exists():
+            break
+        time.sleep(0.02)
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.settimeout(2)
+    client.connect(str(sock_path))
+    client.sendall(b'{"profile":"general"}\n\n{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n\n')
+    first = b""
+    while b"herdz-gmail" not in first:
+        chunk = client.recv(65536)
+        assert chunk
+        first += chunk
+    client.sendall(b'\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n')
+    listed = b""
+    while b"gmail_count" not in listed:
+        chunk = client.recv(65536)
+        assert chunk
+        listed += chunk
+    client.close()
+    assert b"gmail_search" in listed
+    assert b"readOnlyHint" in listed
+
+
+def test_count_refuses_a_token_without_read_scope(tmp_path: Path):
+    home = tmp_path / "home"
+    home.mkdir()
+    store = TokenStore(tmp_path / "tokens.bin")
+    store.put(
+        ACCOUNT_KEY,
+        {
+            "access_token": ACCESS,
+            "refresh_token": REFRESH,
+            "expires_at": int(time.time()) + 3600,
+            "refreshed_at": int(time.time()),
+            "email": EMAIL,
+            "needs_reconnect": False,
+            "scope": "openid email https://www.googleapis.com/auth/gmail.compose",
+        },
+    )
+    catalog = Catalog(tmp_path / "connections.json")
+    catalog.add_preset("gmail")
+    conn = catalog.connections["gmail"]
+    conn.enabled = True
+    conn.agents = ["general"]
+    catalog.save()
+
+    def opener(request, timeout=20):
+        del request, timeout
+        raise AssertionError("gmail_count must not call Google when the stored scope cannot read mail")
+
+    tools = GmailTools(home, tmp_path / "tokens.bin", tmp_path / "connections.json", lambda: (CLIENT_ID, CLIENT_SECRET), opener)
+    counted = tools.call("general", "gmail_count", {})
+    assert counted["isError"] is True
+    assert "will not ask for a new permission" in counted["content"][0]["text"]
+    assert "token" not in counted["content"][0]["text"].lower()
+
+    store.put(
+        ACCOUNT_KEY,
+        {
+            "access_token": ACCESS,
+            "refresh_token": REFRESH,
+            "expires_at": int(time.time()) + 3600,
+            "refreshed_at": int(time.time()),
+            "email": EMAIL,
+            "needs_reconnect": False,
+            "scope": "https://www.googleapis.com/auth/gmail.readonly",
+        },
+    )
+
+    def denied(request, timeout=20):
+        del request, timeout
+        return _Response(
+            json.dumps({"error": {"code": 403, "message": "Insufficient Permission", "errors": [{"reason": "insufficientPermissions"}]}}).encode(),
+            status=403,
+        )
+
+    denied_tools = GmailTools(home, tmp_path / "tokens.bin", tmp_path / "connections.json", lambda: (CLIENT_ID, CLIENT_SECRET), denied)
+    again = denied_tools.call("general", "gmail_count", {})
+    assert again["isError"] is True
+    assert "will not ask for a new permission" in again["content"][0]["text"]
+
+
+def test_panel_start_and_status_read_write_gmail_status(tmp_path: Path):
+    home = _home(tmp_path)
+    TokenStore(tmp_path / "tokens.bin").put(
+        ACCOUNT_KEY,
+        {
+            "access_token": ACCESS,
+            "refresh_token": REFRESH,
+            "expires_at": int(time.time()) + 3600,
+            "refreshed_at": int(time.time()),
+            "email": EMAIL,
+            "needs_reconnect": False,
+        },
+    )
+    server = make_server(
+        "127.0.0.1",
+        0,
+        AgentDirectory(tmp_path / "agents.json", tmp_path / "sessions.json"),
+        "ui-pass",
+        b"session-secret",
+        "http://127.0.0.1:9",
+        "",
+        Catalog(tmp_path / "connections.json"),
+        hermes_home=home,
+        token_store=tmp_path / "tokens.bin",
+        secret_values=lambda _name: "",
+        urlopen=lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("status must not call Google")),
+    )
+    status_path = home / "swarm-bot" / "gmail-status.json"
+    written = json.loads(status_path.read_text(encoding="utf-8"))
+    assert written["state"] == "connected"
+    assert written["email"] == EMAIL
+    assert written["tools"] == "ok"
+    assert REFRESH not in status_path.read_text(encoding="utf-8")
+    status_path.unlink()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    try:
+        cookie = _login(port)
+        status, body, _headers = _http(port, "GET", "/api/connections", headers={"Cookie": cookie})
+        assert status == 200
+        assert json.loads(body.decode())["gmail"]["state"] == "connected"
+        again = json.loads(status_path.read_text(encoding="utf-8"))
+        assert again["email"] == EMAIL
+        assert again["state"] == "connected"
+    finally:
+        server.shutdown()
 
 
 def test_socket_speaks_newline_json(tmp_path: Path):

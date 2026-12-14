@@ -44,10 +44,15 @@ _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _GMAIL_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _API = "https://gmail.googleapis.com/gmail/v1/users/me"
 
+_READ_SCOPE_MARKERS = ("gmail.readonly", "gmail.modify", "gmail.metadata", "gmail.labels")
+_SCOPE_MESSAGE = (
+    "This Gmail connection cannot read inbox counts. HERDZ will not ask for a new permission."
+)
+
 TOOLS = (
     {
         "name": "gmail_search",
-        "description": "List Gmail messages for the connected account. Read-only.",
+        "description": "List Gmail messages for the connected account. Read-only. Includes resultSizeEstimate.",
         "schema": {
             "type": "object",
             "properties": {
@@ -57,6 +62,17 @@ TOOLS = (
             "additionalProperties": False,
         },
         "approval": "",
+        "read_only": True,
+    },
+    {
+        "name": "gmail_count",
+        "description": (
+            "Return INBOX messagesTotal and messagesUnread for the connected account. "
+            "Read-only. Uses the current Gmail permission and does not ask for a new one."
+        ),
+        "schema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "approval": "",
+        "read_only": True,
     },
     {
         "name": "gmail_read",
@@ -68,6 +84,7 @@ TOOLS = (
             "additionalProperties": False,
         },
         "approval": "",
+        "read_only": True,
     },
     {
         "name": "gmail_draft",
@@ -83,6 +100,7 @@ TOOLS = (
             "additionalProperties": False,
         },
         "approval": "",
+        "read_only": False,
     },
     {
         "name": "gmail_send",
@@ -98,6 +116,7 @@ TOOLS = (
             "additionalProperties": False,
         },
         "approval": "send",
+        "read_only": False,
     },
     {
         "name": "gmail_trash",
@@ -109,6 +128,7 @@ TOOLS = (
             "additionalProperties": False,
         },
         "approval": "delete",
+        "read_only": False,
     },
 )
 
@@ -212,10 +232,19 @@ class GmailTools:
                 },
             }
         if method == "tools/list":
-            tools = [
-                {"name": tool["name"], "description": tool["description"], "inputSchema": tool["schema"]}
-                for tool in TOOLS
-            ]
+            tools = []
+            for tool in TOOLS:
+                tools.append(
+                    {
+                        "name": tool["name"],
+                        "description": tool["description"],
+                        "inputSchema": tool["schema"],
+                        "annotations": {
+                            "readOnlyHint": bool(tool.get("read_only")),
+                            "destructiveHint": tool["approval"] == "delete",
+                        },
+                    }
+                )
             return {"jsonrpc": "2.0", "id": request_id, "result": {"tools": tools}}
         if method == "tools/call":
             name = str(params.get("name") or "")
@@ -252,6 +281,8 @@ class GmailTools:
             blocked = _require_approval(catalog, profile, action)
             if blocked:
                 return _tool(blocked, error=True)
+        if name == "gmail_count" and _scope_allows_read(str(account_record(store).get("scope") or "")) is False:
+            return _tool({"error": _SCOPE_MESSAGE}, error=True)
         try:
             payload = _gmail_call(self.opener, access, name, arguments)
         except ConnectionError as exc:
@@ -508,7 +539,14 @@ def _gmail_call(opener, access: str, name: str, arguments: dict) -> dict:
             for item in messages[:limit]:
                 if isinstance(item, dict):
                     rows.append({"id": str(item.get("id") or ""), "threadId": str(item.get("threadId") or "")})
-        return {"query": query, "messages": rows}
+        estimate = payload.get("resultSizeEstimate") if isinstance(payload, dict) else 0
+        try:
+            estimate = int(estimate or 0)
+        except (TypeError, ValueError):
+            estimate = 0
+        return {"query": query, "messages": rows, "resultSizeEstimate": max(0, estimate)}
+    if name == "gmail_count":
+        return _inbox_count(opener, access)
     if name == "gmail_read":
         ident = _message_id(arguments.get("id"))
         payload = _request(opener, access, "GET", f"{_API}/messages/{ident}?format=full")
@@ -568,9 +606,46 @@ def _request(opener, access: str, method: str, url: str, body: dict | None = Non
         payload = {}
     if status == 401 or payload.get("error") == "invalid_grant":
         raise ConnectionError("gmail access was revoked")
+    if _missing_read_scope(status, payload):
+        raise ConnectionError(_SCOPE_MESSAGE)
     if status >= 400 or payload.get("error"):
         raise ConnectionError("gmail request failed")
     return payload
+
+
+def _missing_read_scope(status: int, payload: dict) -> bool:
+    if status != 403:
+        return False
+    error = payload.get("error")
+    if not isinstance(error, dict):
+        return False
+    if "insufficient" in str(error.get("message") or "").lower():
+        return True
+    for item in error.get("errors") or []:
+        if isinstance(item, dict) and "insufficient" in str(item.get("reason") or "").lower():
+            return True
+    return False
+
+
+def _scope_allows_read(scope: str) -> bool | None:
+    text = scope or ""
+    if not text.strip():
+        return None
+    return any(marker in text for marker in _READ_SCOPE_MARKERS)
+
+
+def _inbox_count(opener, access: str) -> dict:
+    payload = _request(opener, access, "GET", _API + "/labels/INBOX")
+    def number(name: str) -> int:
+        try:
+            return max(0, int(payload.get(name) or 0))
+        except (TypeError, ValueError):
+            return 0
+    return {
+        "label": "INBOX",
+        "messagesTotal": number("messagesTotal"),
+        "messagesUnread": number("messagesUnread"),
+    }
 
 
 def _message_id(value) -> str:
@@ -635,10 +710,13 @@ def _b64(data: str) -> str:
 
 def _read_frame(stream, framing: str = "") -> tuple[dict | None, str]:
     """Read one MCP message. Hermes stdio is newline JSON. Content-Length still works."""
-    line = stream.readline(1_000_000)
-    if not line:
-        return None, framing
-    stripped = line.strip()
+    while True:
+        line = stream.readline(1_000_000)
+        if not line:
+            return None, framing
+        stripped = line.strip()
+        if stripped:
+            break
     if stripped.startswith(b"{") or stripped.startswith(b"["):
         try:
             payload = json.loads(stripped.decode("utf-8", "replace"))
@@ -677,6 +755,32 @@ def _write_frame(stream, payload: dict, *, content_length: bool = False) -> None
         stream.write(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
         return
     stream.write(body + b"\n")
+
+
+def publish_gmail_status(home: Path, store, client_id: str, client_secret: str, opener) -> dict:
+    """Write the public Gmail state the gateway plugin reads. Tokens stay in the store."""
+    from hermes_swarm.gmail_connect import GATEWAY_NOTE, public_status, write_gmail_public
+
+    if store is None:
+        status = {"state": "disconnected", "email": "", "gateway": GATEWAY_NOTE, "tools": ""}
+    else:
+        try:
+            status = public_status(
+                store,
+                client_id,
+                client_secret,
+                opener,
+                refresh=bool(client_id and client_secret),
+            )
+        except Exception:
+            status = {"state": "disconnected", "email": "", "gateway": GATEWAY_NOTE}
+        loaded = probe_gmail_bridge(Path(home) / "swarm-bot" / SOCKET_NAME)
+        status["tools"] = "ok" if status.get("state") == "connected" and loaded else ("not_loading" if status.get("state") == "connected" else "")
+    try:
+        write_gmail_public(Path(home), status)
+    except OSError:
+        return status
+    return status
 
 
 def probe_gmail_bridge(sock_path: Path, timeout: float = 2) -> bool:

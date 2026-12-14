@@ -165,13 +165,16 @@ def test_connected_gmail_is_not_a_nous_check(tmp_path, monkeypatch):
     ctx = Context()
     plugin.register(ctx)
     answer = ctx.tools[0]["handler"]()
-    assert "[[herdz-connect:gmail]]" not in answer
+    assert "include this exact line" not in answer
+    assert "Do NOT output [[herdz-connect:gmail]] unless the operator explicitly asks to switch account or reconnect." in answer
     assert "diogolean@gmail.com" in answer
     assert "mcp_gmail_" in answer
     hint = ctx.hooks[0][1]()
     assert "manage_connections" in hint["context"]
     assert "mcp_gmail_" in hint["context"]
     assert "diogolean@gmail.com" in hint["context"]
+    assert "Do NOT output [[herdz-connect:gmail]] unless the operator explicitly asks to switch account or reconnect." in hint["context"]
+    assert "include exactly one line\n[[herdz-connect:gmail]]" not in hint["context"]
 
 
 def test_swarm_command_handler_runs(tmp_path, monkeypatch):
