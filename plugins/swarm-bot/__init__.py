@@ -151,15 +151,110 @@ def _novoagente(raw_args: str = "", **kwargs):
         return message[:200]
 
 
+def _load_swarm_plan():
+    path = Path(__file__).resolve().parent / "swarm_plan.py"
+    spec = importlib.util.spec_from_file_location("swarm_bot_plan", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _hermes_home() -> Path:
+    return Path(os.environ.get("HERMES_HOME", "/opt/data"))
+
+
 def _connect_hint(**kwargs):
-    del kwargs
-    return {
-        "context": (
-            "If the operator asks to connect or reconnect an account, include exactly one line "
-            "[[herdz-connect:ID]] in the reply, where ID is the connection id (gmail for Gmail). "
-            "Do that only when they asked to connect something. Do not invent an OAuth URL."
+    context = (
+        "If the operator asks to connect or reconnect an account, include exactly one line "
+        "[[herdz-connect:ID]] in the reply, where ID is the connection id (gmail for Gmail). "
+        "Do that only when they asked to connect something. Do not invent an OAuth URL."
+    )
+    blob = str(kwargs.get("user_message") or kwargs.get("message") or "")
+    messages = kwargs.get("messages") or []
+    if isinstance(messages, list):
+        for item in messages:
+            if isinstance(item, dict):
+                blob += "\n" + str(item.get("content") or "")
+    if "/swarm" in blob.lower() or "swarm-playbook" in blob.lower():
+        context += (
+            " The operator started a swarm. Do not ask clarifying questions. "
+            "Follow the swarm-playbook skill: one delegate_task call with tasks, a shared group, "
+            "and an output_schema, at most 3 workers, then one verifier task, then you write the synthesis. "
+            "Never assign captain-first-mate. Workers stay on deepseek-flash."
         )
-    }
+    return {"context": context}
+
+
+def _guard_assignee(tool_name="", args=None, **kwargs):
+    del tool_name, kwargs
+    try:
+        plan = _load_swarm_plan()
+    except Exception as exc:
+        log.warning("swarm-bot assignee check did not load (%s): %s", type(exc).__name__, exc)
+        return None
+    if plan.assignee_blocked(args):
+        return {"action": "block", "message": "captain-first-mate cannot be assigned swarm work"}
+    return None
+
+
+def _record_delegate(tool_name="", args=None, result=None, **kwargs):
+    del kwargs
+    if tool_name != "delegate_task":
+        return None
+    try:
+        plan = _load_swarm_plan()
+        home = _hermes_home()
+        thinking = [item for item in plan.list_swarms(home) if item.get("status") == "thinking"]
+        if not thinking:
+            return None
+        record = thinking[0]
+        tasks = (args or {}).get("tasks") if isinstance(args, dict) else None
+        group = ""
+        if isinstance(tasks, list) and tasks and isinstance(tasks[0], dict):
+            group = str(tasks[0].get("group") or "")
+        kind = "verifier" if group.endswith("-verify") else "workers"
+        plan.apply_delegate_result(record, result, kind=kind)
+        plan.save_swarm(home, record)
+    except Exception as exc:
+        log.warning("swarm-bot did not record delegate_task (%s): %s", type(exc).__name__, exc)
+    return None
+
+
+def _swarm_command(ctx):
+    def handler(raw_args: str = "", **kwargs):
+        del kwargs
+        plan = _load_swarm_plan()
+        try:
+            goal = plan.parse_swarm_goal("/swarm " + str(raw_args or "").strip())
+        except plan.SwarmError as exc:
+            return str(exc)
+        parent = "general"
+        home = _hermes_home()
+        requested = os.environ.get("HERDZ_SWARM_VERIFIER_MODEL", "").strip()
+        record = plan.new_swarm(parent, goal, plan.plan_from_decomposition(goal, parent, {}, verifier_model=requested))
+        plan.reject_blocked(record)
+        call = plan.fanout_call(record)
+        dispatch = getattr(ctx, "dispatch_tool", None)
+        if callable(dispatch):
+            try:
+                plan.apply_delegate_result(record, dispatch("delegate_task", call), kind="workers")
+                workers = record.get("workers") or []
+                if workers and all(item.get("status") == "done" for item in workers):
+                    summaries = [str(item.get("output") or "") for item in workers]
+                    plan.apply_delegate_result(record, dispatch("delegate_task", plan.verifier_call(record, summaries)), kind="verifier")
+            except Exception as exc:
+                record["status"] = "error"
+                for worker in record.get("workers") or []:
+                    if worker.get("status") == "thinking":
+                        worker["status"] = "error"
+                        worker["log"] = f"delegate_task failed ({type(exc).__name__})"
+        plan.save_swarm(home, record)
+        count = len(record.get("workers") or [])
+        return f"Swarm started. {count} workers, then a verifier, then the synthesis.\n\n{plan.marker(record['id'])}"
+
+    return handler
 
 
 def _request_connection(service: str = "gmail", **kwargs):
@@ -250,7 +345,16 @@ def register(ctx) -> None:
         ctx.register_hook("pre_llm_call", _connect_hint)
     except Exception as exc:
         log.warning("swarm-bot pre_llm_call hook was not registered (%s): %s", type(exc).__name__, exc)
+    try:
+        ctx.register_hook("pre_tool_call", _guard_assignee)
+    except Exception as exc:
+        log.warning("swarm-bot pre_tool_call hook was not registered (%s): %s", type(exc).__name__, exc)
+    try:
+        ctx.register_hook("post_tool_call", _record_delegate)
+    except Exception as exc:
+        log.warning("swarm-bot post_tool_call hook was not registered (%s): %s", type(exc).__name__, exc)
     _register_connection_tool(ctx)
     ctx.register_command("v4", handler=_switch(PRO), description="Use deepseek-v4-pro for this topic")
     ctx.register_command("flash", handler=_switch(FLASH), description="Use deepseek-flash for this topic")
     ctx.register_command("novoagente", handler=_novoagente, description="Create an agent: /novoagente Nome — description")
+    ctx.register_command("swarm", handler=_swarm_command(ctx), description="Fan out a goal: /swarm <goal>")

@@ -990,6 +990,12 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/run-log":
             self._guard(self._run_log_view)
             return
+        if path == "/api/swarms":
+            self._guard(self._swarms_view)
+            return
+        if path == "/api/swarm":
+            self._guard(self._swarm_view)
+            return
         if path == "/api/transcript":
             self._guard(self._transcript)
             return
@@ -2156,6 +2162,78 @@ class BotHandler(BaseHTTPRequestHandler):
             native_vision_model=model if sees else "",
         )
 
+    def _swarms_view(self) -> None:
+        from hermes_swarm.swarm import list_swarms, public_swarm
+
+        query = parse_qs(urlparse(self.path).query)
+        agent = (query.get("agent") or [""])[0]
+        home = getattr(self, "hermes_home", None)
+        rows = [] if home is None else [public_swarm(item) for item in list_swarms(home, agent)]
+        self._json(200, {"swarms": rows})
+
+    def _swarm_view(self) -> None:
+        from hermes_swarm.swarm import load_swarm, public_swarm
+
+        query = parse_qs(urlparse(self.path).query)
+        swarm_id = (query.get("id") or [""])[0]
+        home = getattr(self, "hermes_home", None)
+        record = load_swarm(home, swarm_id) if home is not None else None
+        if record is None:
+            raise BotUIError("swarm not found")
+        self._json(200, {"swarm": public_swarm(record)})
+
+    def _swarm_turn(self, profile: str, message: str, progress: str, home) -> dict | None:
+        """Start a swarm from ``/swarm``. Returns None for an ordinary chat."""
+        from hermes_swarm.swarm import (
+            SwarmError,
+            WORKER_MODEL,
+            decomposition_prompt,
+            marker,
+            open_swarm,
+            parse_swarm_goal,
+        )
+
+        try:
+            goal = parse_swarm_goal(message)
+        except SwarmError as exc:
+            raise BotUIError(str(exc)) from None
+        if goal is None:
+            return None
+        raw = ""
+        if self.api_key and home is not None and profile in self.directory.agents:
+            try:
+                produced = answer_agent(
+                    self.directory,
+                    home,
+                    self.directory.agents[profile],
+                    decomposition_prompt(goal),
+                    api_base=self.api_base,
+                    api_key=self.api_key,
+                    opener=getattr(self, "urlopen", urllib.request.urlopen),
+                    session_key=f"panel:{profile}",
+                    principal_model=WORKER_MODEL,
+                    record=False,
+                    include_history=False,
+                )
+                raw = str(produced.get("reply") or "")
+            except Exception:
+                raw = ""
+        if home is None:
+            raise BotUIError("profile home is not configured")
+        record = open_swarm(home, profile, goal, raw)
+        reply = (
+            f"Swarm started. {len(record.get('workers') or [])} workers, then a verifier, then the synthesis.\n\n"
+            f"{marker(record['id'])}"
+        )
+        from hermes_swarm.hermes_transcript import append_turn, bind_thread, db_for_profile, resolve_chat_target
+
+        agent = self.directory.agents[profile]
+        api_profile, session_id = resolve_chat_target(home, agent)
+        db = db_for_profile(home, api_profile)
+        bind_thread(db, session_id, agent.id, self.directory.chat_id, agent.topic_id)
+        append_turn(db, session_id, message.strip(), reply, home=home, agent_id=agent.id, run_id=progress or "", session_source="panel")
+        return {"model": WORKER_MODEL, "reply": reply, "run_id": progress or "", "swarm_id": record["id"]}
+
     def _chat(self) -> None:
         import time as time_mod
 
@@ -2177,6 +2255,12 @@ class BotHandler(BaseHTTPRequestHandler):
         try:
             if profile not in self.directory.agents or (not message and not files and not staged):
                 raise BotUIError("agent and message are required")
+            swarm_reply = self._swarm_turn(profile, message, progress, home)
+            if swarm_reply is not None:
+                ok = True
+                model = str(swarm_reply.get("model") or "")
+                self._json(200, swarm_reply)
+                return
             model = self._panel_chat_model(session_key, client_model, profile)
             catalog_rows: list = []
             try:

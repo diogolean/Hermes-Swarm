@@ -1101,6 +1101,98 @@ function connectServiceLabel(id) {
   return (saved && saved.title) || (preset && preset.title) || (id === "gmail" ? "Gmail" : id);
 }
 
+function splitSwarmMarkers(text) {
+  const ids = [];
+  const body = String(text || "").replace(/\[\[herdz-swarm:(s[a-f0-9]{10})\]\]/g, (_all, id) => {
+    ids.push(id);
+    return "";
+  });
+  return { body: body.trim(), ids: [...new Set(ids)] };
+}
+
+const swarmCache = {};
+let swarmList = [];
+let swarmPoll = 0;
+
+function swarmDotClass(status) {
+  if (status === "error") return "is-red";
+  if (status === "done") return "is-green";
+  return "is-yellow";
+}
+
+function swarmMeta(row) {
+  const bits = [row.model || "deepseek-flash", row.status || "thinking"];
+  if (row.cost) bits.push(String(row.cost).startsWith("$") ? row.cost : `$${row.cost}`);
+  else if (row.tokens && (row.tokens.prompt || row.tokens.completion)) bits.push(`${row.tokens.prompt || 0}+${row.tokens.completion || 0} tok`);
+  return bits.join(" · ");
+}
+
+function swarmRow(row, expanded) {
+  const thinking = row.status === "thinking";
+  const bars = thinking ? '<span class="think-bars" aria-hidden="true"><i></i><i></i><i></i></span>' : "";
+  const body = expanded
+    ? `<div class="swarm-log"><pre>${escapeHtml(row.log || "")}</pre>${row.output ? `<p>${escapeHtml(row.output)}</p>` : ""}</div>`
+    : `<div class="swarm-log" hidden><pre>${escapeHtml(row.log || "")}</pre>${row.output ? `<p>${escapeHtml(row.output)}</p>` : ""}</div>`;
+  return `<button type="button" class="swarm-worker" data-worker="${escapeHtml(row.id || "")}" aria-expanded="${expanded ? "true" : "false"}"><span class="swarm-dot ${swarmDotClass(row.status)}"></span><span class="swarm-worker-copy"><strong>${escapeHtml(row.title || row.id || "Worker")}</strong>${bars}<small>${escapeHtml(swarmMeta(row))}</small></span></button>${body}`;
+}
+
+function paintSwarm(node, swarm) {
+  if (!node) return;
+  if (!swarm || swarm.error) {
+    node.innerHTML = `<p class="hint">${escapeHtml((swarm && swarm.error) || "Swarm unavailable.")}</p>`;
+    return;
+  }
+  const open = node.dataset.collapsed !== "1";
+  const expanded = new Set((node.dataset.expanded || "").split(",").filter(Boolean));
+  const workers = (swarm.workers || []).map((row) => swarmRow(row, expanded.has(row.id))).join("");
+  const close = [swarm.verifier, swarm.synthesis].filter(Boolean).map((row) => swarmRow(row, expanded.has(row.id))).join("");
+  node.innerHTML = `<button type="button" class="swarm-summary" aria-expanded="${open ? "true" : "false"}"><strong>Swarm</strong><span>${escapeHtml(swarm.goal || "")}</span></button><div class="swarm-thread"${open ? "" : " hidden"}>${workers}<div class="swarm-close">${close}</div></div>`;
+  node.dataset.painted = "1";
+}
+
+function swarmThinking(swarm) {
+  if (!swarm || swarm.error) return false;
+  const rows = [...(swarm.workers || []), swarm.verifier, swarm.synthesis].filter(Boolean);
+  return rows.some((row) => row.status === "thinking") || swarm.status === "thinking";
+}
+
+async function hydrateSwarms() {
+  const nodes = [...document.querySelectorAll(".swarm-block[data-swarm]")];
+  if (!nodes.length) return;
+  await Promise.all(nodes.map(async (node) => {
+    const id = node.dataset.swarm || "";
+    if (!id || swarmCache[id]) return;
+    try {
+      const data = await api(`/api/swarm?id=${encodeURIComponent(id)}`);
+      swarmCache[id] = data.swarm;
+    } catch (error) {
+      swarmCache[id] = { error: error.message };
+    }
+  }));
+  for (const node of document.querySelectorAll(".swarm-block[data-swarm]")) {
+    paintSwarm(node, swarmCache[node.dataset.swarm]);
+  }
+  const pending = Object.values(swarmCache).some((swarm) => swarmThinking(swarm));
+  window.clearTimeout(swarmPoll);
+  if (pending) swarmPoll = window.setTimeout(refreshSwarms, 3000);
+}
+
+async function refreshSwarms() {
+  const ids = Object.keys(swarmCache).filter((id) => swarmThinking(swarmCache[id]));
+  await Promise.all(ids.map(async (id) => {
+    try {
+      const data = await api(`/api/swarm?id=${encodeURIComponent(id)}`);
+      swarmCache[id] = data.swarm;
+    } catch (error) {
+      swarmCache[id] = { error: error.message };
+    }
+  }));
+  for (const node of document.querySelectorAll(".swarm-block[data-swarm]")) {
+    if (swarmCache[node.dataset.swarm]) paintSwarm(node, swarmCache[node.dataset.swarm]);
+  }
+  if (Object.values(swarmCache).some((swarm) => swarmThinking(swarm))) swarmPoll = window.setTimeout(refreshSwarms, 3000);
+}
+
 function connectCardHtml(id) {
   const title = connectServiceLabel(id);
   return `<aside class="connect-card" data-connect-card="${escapeHtml(id)}">
@@ -1129,6 +1221,8 @@ function bubbleHtml(item, index, userItem = null) {
   if (item.role === "assistant") {
     const cleaned = stripDsml(text);
     const marked = splitConnectMarkers(cleaned);
+    const swarmSplit = splitSwarmMarkers(marked.body);
+    marked.body = swarmSplit.body;
     if (!marked.ids.length && userItem && /\bconnect\b/i.test(userItem.text || "")) {
       const asked = String(userItem.text || "").toLowerCase();
       if (/\bgmail\b/.test(asked)) marked.ids.push("gmail");
@@ -1147,8 +1241,9 @@ function bubbleHtml(item, index, userItem = null) {
     }
     const rendered = `<div class="bubble-body-wrap">${bubbleTopActions(item, index)}<div class="bubble-body">${renderMarkdown(split.body)}</div></div>`;
     const cards = marked.ids.map((id) => connectCardHtml(id)).join("");
+    const swarmHtml = swarmSplit.ids.map((id) => `<section class="swarm-block" data-swarm="${escapeHtml(id)}"><p class="hint">Loading swarm…</p></section>`).join("");
     const qa = split.qaTail ? `<aside class="qa-card"><strong>Judge</strong><pre>${escapeHtml(split.qaTail)}</pre></aside>` : "";
-    return rendered + cards + qa + turnMetaHtml(item, split.meta, userItem, copyKey);
+    return rendered + cards + swarmHtml + qa + turnMetaHtml(item, split.meta, userItem, copyKey);
   }
   if (item.role === "user") {
     const inner = userBubbleHtml(item, index);
@@ -1198,6 +1293,7 @@ function drawTranscript({ preserveScroll, prevHeight, prevTop } = {}) {
     ? groupTranscriptTurns(items).map((turn) => turnToHtml(turn)).join("")
     : `<p class="empty-chat">No messages yet.</p>`;
   $("transcript").innerHTML = head + body;
+  hydrateSwarms();
   syncChatTurnWidths();
   if (preserveScroll && prevHeight != null) {
     const box = $("transcript");
@@ -2320,9 +2416,15 @@ $("message").addEventListener("keydown", (event) => {
 });
 
 async function sendComposerMessage(text, files) {
-  const trimmed = (text || "").trim();
+  let trimmed = (text || "").trim();
+  const armed = $("swarm-arm")?.getAttribute("aria-pressed") === "true";
+  if (armed && trimmed && !trimmed.toLowerCase().startsWith("/swarm")) trimmed = `/swarm ${trimmed}`;
   const attachments = (files || []).slice();
   if ((!trimmed && !attachments.length) || $("send").disabled || activeChat) return;
+  if (armed && $("swarm-arm")) {
+    $("swarm-arm").setAttribute("aria-pressed", "false");
+    if ($("message")) $("message").placeholder = "Message";
+  }
   if (state.conversation) {
     state.conversation = "";
     const cached = state.transcriptCache[state.current];
@@ -2675,6 +2777,13 @@ function pulseSendArrow() {
   window.setTimeout(() => send.classList.remove("is-pressed"), 200);
 }
 
+$("swarm-arm")?.addEventListener("click", () => {
+  const button = $("swarm-arm");
+  const on = button.getAttribute("aria-pressed") !== "true";
+  button.setAttribute("aria-pressed", on ? "true" : "false");
+  if ($("message")) $("message").placeholder = on ? "Swarm goal" : "Message";
+  if (on) $("message")?.focus();
+});
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
   pulseSendArrow();
@@ -2711,6 +2820,32 @@ $("transcript").addEventListener("scroll", () => {
 }, { passive: true });
 
 $("transcript").addEventListener("click", async (event) => {
+  const summary = event.target.closest(".swarm-summary");
+  if (summary) {
+    const block = summary.closest(".swarm-block");
+    const thread = block && block.querySelector(".swarm-thread");
+    if (thread) {
+      const collapsed = !thread.hidden;
+      thread.hidden = collapsed;
+      block.dataset.collapsed = collapsed ? "1" : "";
+      summary.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    }
+    return;
+  }
+  const worker = event.target.closest(".swarm-worker");
+  if (worker) {
+    const log = worker.nextElementSibling;
+    if (log && log.classList.contains("swarm-log")) {
+      log.hidden = !log.hidden;
+      worker.setAttribute("aria-expanded", log.hidden ? "false" : "true");
+      const block = worker.closest(".swarm-block");
+      if (block) {
+        const open = [...block.querySelectorAll(".swarm-worker[aria-expanded='true']")].map((node) => node.dataset.worker || "");
+        block.dataset.expanded = open.filter(Boolean).join(",");
+      }
+    }
+    return;
+  }
   const connect = event.target.closest("[data-inline-connect]");
   if (connect) {
     const card = connect.closest(".connect-card");
@@ -3341,6 +3476,12 @@ $("restart-ack")?.addEventListener("click", () => {
   });
 });
 $("info-panel")?.addEventListener("change", async (event) => {
+  const swarmFilter = event.target.closest("#swarm-log-filter");
+  if (swarmFilter) {
+    infoState.swarmId = swarmFilter.value;
+    renderInfo();
+    return;
+  }
   const box = event.target.closest("[data-app-grant]");
   if (!box) return;
   try {
@@ -3651,6 +3792,7 @@ $("agent-icon").addEventListener("change", async () => {
 const infoKey = "cadu-info";
 const INFO_TABS = new Set(["dash", "session", "media", "runlog", "models", "cron", "mcp", "apps", "skills"]);
 const infoState = {
+  swarmId: "",
   tab: "dash",
   filter: "all",
   mediaBucket: "inbound",
@@ -4055,12 +4197,38 @@ async function openSkills() {
   }
 }
 
+async function loadSwarms() {
+  const data = await api(`/api/swarms?agent=${encodeURIComponent(state.current)}`);
+  swarmList = data.swarms || [];
+}
+
+function swarmLogColumn(row) {
+  const text = [row.log, row.output].filter(Boolean).join("\n\n");
+  return `<article class="swarm-log-col"><header><span class="swarm-dot ${swarmDotClass(row.status)}"></span><strong>${escapeHtml(row.title || "")}</strong><small>${escapeHtml(swarmMeta(row))}</small></header><pre>${escapeHtml(text || "No log yet.")}</pre></article>`;
+}
+
+function swarmLogGrid(swarm) {
+  const workers = (swarm.workers || []).map((row) => swarmLogColumn(row)).join("");
+  const close = [swarm.verifier, swarm.synthesis].filter(Boolean).map((row) => swarmLogColumn(row)).join("");
+  return `<div class="swarm-log-grid">${workers}</div><div class="swarm-log-grid swarm-log-close">${close}</div>`;
+}
+
+function swarmFilterHtml() {
+  const options = swarmList.map((swarm) => `<option value="${escapeHtml(swarm.id)}" ${infoState.swarmId === swarm.id ? "selected" : ""}>${escapeHtml((swarm.goal || swarm.id || "").slice(0, 64))}</option>`).join("");
+  return `<label class="hint swarm-filter">Swarm <select id="swarm-log-filter"><option value="">All runs</option>${options}</select></label>`;
+}
+
 function runLogHtml(data) {
+  const filter = swarmFilterHtml();
+  if (infoState.swarmId) {
+    const swarm = swarmList.find((item) => item.id === infoState.swarmId);
+    if (swarm) return `<section class="info-card run-log-card"><h3>Logs</h3>${filter}${swarmLogGrid(swarm)}</section>`;
+  }
   const runs = (data.run_logs || []).filter((run) => matchesQuery(`${run.status} ${run.model} ${run.id} ${run.error || ""}`));
   if (!runs.length) {
-    return `<section class="info-card run-log-card"><h3>Logs</h3><p class="hint">No runs yet. Send a message to start a timeline.</p></section>`;
+    return `<section class="info-card run-log-card"><h3>Logs</h3>${filter}<p class="hint">No runs yet. Send a message to start a timeline.</p></section>`;
   }
-  return `<section class="info-card run-log-card"><h3>Logs</h3><p class="hint">Full execution timeline with step duration, model, and token cost when recorded.</p>${runs.map((run) => {
+  return `<section class="info-card run-log-card"><h3>Logs</h3>${filter}<p class="hint">Full execution timeline with step duration, model, and token cost when recorded.</p>${runs.map((run) => {
     const steps = (run.steps || []).map((step) => {
       const tokens = step.tokens ? `tokens ${step.tokens.prompt || 0}+${step.tokens.completion || 0}` : "";
       const meta = [
@@ -4253,6 +4421,13 @@ $("info-tabs").addEventListener("click", async (event) => {
   if (infoState.tab === "session") {
     try {
       await loadSessionContext();
+    } catch (error) {
+      $("info-error").textContent = error.message;
+    }
+  }
+  if (infoState.tab === "runlog") {
+    try {
+      await loadSwarms();
     } catch (error) {
       $("info-error").textContent = error.message;
     }

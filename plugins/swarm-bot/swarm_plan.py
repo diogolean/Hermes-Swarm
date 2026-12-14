@@ -1,0 +1,467 @@
+"""Swarm plans for Hermes delegate_task. No hermes_swarm import.
+
+The gateway plugin and the panel load this file. A plan is one parallel
+batch (tasks, one group, an output schema), then a verifier task, then a
+synthesis the parent writes. Fan-out stays at or under three children.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+from pathlib import Path
+from typing import Any
+
+PROFILES = (
+    "general",
+    "research",
+    "developer",
+    "automation",
+    "media",
+    "ui-reverse",
+    "search-atlas-priority",
+)
+BLOCKED_ASSIGNEE = "captain-first-mate"
+WORKER_MODEL = "deepseek-flash"
+MAX_WORKERS = 3
+# Hermes 0.23.6 delegate_task has no per-task model field. auxiliary.review
+# pins the built-in reviewer, not this verifier child. Workers stay on the
+# parent model, which HERDZ keeps at deepseek-flash.
+VERIFIER_MODEL_GAP = (
+    "Hermes 0.23.6 cannot set a model on a delegate_task child. "
+    "The verifier runs on the parent model (deepseek-flash). "
+    "auxiliary.review.model is a different reviewer and is not used here."
+)
+
+_ASSIGNEE_KEYS = frozenset({"profile", "assignee", "assigned_to", "owner", "role"})
+_ID = re.compile(r"^s[a-f0-9]{10}$")
+_MARKER = re.compile(r"\[\[herdz-swarm:(s[a-f0-9]{10})\]\]")
+
+WORKER_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "summary": {"type": "string"},
+        "findings": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["summary"],
+}
+VERIFIER_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "accepted": {"type": "boolean"},
+        "issues": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["accepted"],
+}
+
+
+class SwarmError(ValueError):
+    pass
+
+
+def parse_swarm_goal(text: str) -> str | None:
+    """Return the goal after ``/swarm``, or None when this is not a swarm."""
+    raw = (text or "").strip()
+    if not raw.lower().startswith("/swarm"):
+        return None
+    rest = raw[6:].lstrip()
+    if rest.startswith("@"):
+        rest = rest.split(None, 1)[1] if " " in rest else ""
+    goal = rest.strip()
+    if not goal:
+        raise SwarmError("Usage: /swarm <goal>")
+    return goal
+
+
+def marker(swarm_id: str) -> str:
+    return f"[[herdz-swarm:{swarm_id}]]"
+
+
+def marker_ids(text: str) -> list[str]:
+    return _MARKER.findall(text or "")
+
+
+def _blocked(value: object) -> bool:
+    return str(value or "").strip().lower() == BLOCKED_ASSIGNEE
+
+
+def assignee_blocked(payload: object) -> bool:
+    """True when an assignee field names captain-first-mate."""
+    if isinstance(payload, dict):
+        for key, value in payload.items():
+            if key in _ASSIGNEE_KEYS and _blocked(value):
+                return True
+            if assignee_blocked(value):
+                return True
+        return False
+    if isinstance(payload, list):
+        return any(assignee_blocked(item) for item in payload)
+    return False
+
+
+def reject_blocked(payload: object) -> None:
+    if assignee_blocked(payload):
+        raise SwarmError("captain-first-mate cannot be assigned swarm work")
+
+
+def _profile(value: object, parent: str) -> str:
+    name = str(value or "").strip().lower()
+    if _blocked(name):
+        raise SwarmError("captain-first-mate cannot be assigned swarm work")
+    if name in PROFILES:
+        return name
+    return parent if parent in PROFILES else "general"
+
+
+def _clean_display(text: str) -> str:
+    raw = text or ""
+    if "DSML" not in raw and "dsml" not in raw.lower():
+        return raw.strip()
+    try:
+        path = Path(__file__).resolve().with_name("dsml.py")
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("swarm_bot_dsml_for_plan", path)
+        if spec is None or spec.loader is None:
+            raise ImportError(path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        visible, calls = module.split_dsml(raw)
+    except Exception:
+        visible, calls = raw, []
+    visible = str(visible or "").strip()
+    if visible and "DSML" not in visible.upper():
+        return visible
+    if calls or "DSML" in raw.upper():
+        return "Tool call"
+    return visible
+
+
+def _extract_json(text: str) -> dict[str, Any]:
+    raw = (text or "").strip()
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        start = raw.find("{")
+        end = raw.rfind("}")
+        if start < 0 or end <= start:
+            return {}
+        try:
+            parsed = json.loads(raw[start : end + 1])
+        except json.JSONDecodeError:
+            return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _worker(index: int, title: str, profile: str, goal: str, context: str) -> dict[str, Any]:
+    return {
+        "id": f"w{index}",
+        "title": title[:80] or goal[:60],
+        "profile": profile,
+        "goal": goal,
+        "context": context[:2000],
+        "model": WORKER_MODEL,
+        "status": "thinking",
+        "log": "Queued for Hermes delegate_task.",
+        "output": "",
+        "tokens": None,
+        "cost": "",
+    }
+
+
+def _default_workers(goal: str, parent: str) -> list[dict[str, Any]]:
+    parent = parent if parent in PROFILES else "general"
+    second = "research" if parent != "research" else "developer"
+    return [
+        _worker(1, "First slice", parent, goal, "Do this slice only. Do not ask questions. Do not delegate."),
+        _worker(2, "Second slice", second, goal, "Check the goal from this profile. Do not ask questions. Do not delegate."),
+    ]
+
+
+def plan_from_decomposition(goal: str, parent: str, raw: object, *, verifier_model: str = "") -> dict[str, Any]:
+    """Turn a model JSON object into a small delegate_task plan."""
+    parent_name = parent if parent in PROFILES else "general"
+    data = raw if isinstance(raw, dict) else _extract_json(str(raw or ""))
+    reject_blocked(data)
+    incoming = data.get("workers") if isinstance(data.get("workers"), list) else []
+    test_command = str(data.get("test_command") or "").strip()
+    try:
+        best = int(data.get("best_of_n") or 0)
+    except (TypeError, ValueError):
+        best = 0
+    if best not in (2, 3) or not test_command:
+        best = 0
+        test_command = ""
+    workers: list[dict[str, Any]] = []
+    for item in incoming:
+        if not isinstance(item, dict) or len(workers) >= MAX_WORKERS:
+            continue
+        reject_blocked(item)
+        piece = str(item.get("goal") or item.get("title") or "").strip()
+        if not piece:
+            continue
+        title = str(item.get("title") or piece).strip()
+        workers.append(
+            _worker(
+                len(workers) + 1,
+                title,
+                _profile(item.get("profile"), parent_name),
+                piece,
+                str(item.get("context") or ""),
+            )
+        )
+    if best and workers:
+        base = workers[0]
+        workers = []
+        for index in range(1, best + 1):
+            workers.append(
+                _worker(
+                    index,
+                    f"{base['title']} · try {index}",
+                    base["profile"],
+                    base["goal"],
+                    f"{base['context']}\nExecutable test: {test_command}\nCandidate {index} of {best}. Take a different approach.".strip(),
+                )
+            )
+    if not workers:
+        workers = _default_workers(goal, parent_name)
+    requested = str(verifier_model or "").strip()
+    return {
+        "goal": goal.strip(),
+        "parent": parent_name,
+        "group": "",
+        "workers": workers[:MAX_WORKERS],
+        "verifier": {
+            "id": "verifier",
+            "title": "Verifier",
+            "profile": parent_name,
+            "model": WORKER_MODEL,
+            "requested_model": requested,
+            "model_gap": True,
+            "status": "thinking",
+            "log": "Runs on deepseek-flash. This Hermes build cannot pick a different verifier model.",
+            "output": "",
+            "tokens": None,
+            "cost": "",
+        },
+        "synthesis": {
+            "id": "synthesis",
+            "title": "Synthesis",
+            "model": WORKER_MODEL,
+            "status": "thinking",
+            "log": "The parent writes the final answer after the verifier.",
+            "output": "",
+        },
+        "best_of_n": best,
+        "test_command": test_command,
+    }
+
+
+def new_swarm(agent: str, goal: str, plan: dict[str, Any]) -> dict[str, Any]:
+    swarm_id = "s" + secrets.token_hex(5)
+    plan = dict(plan)
+    plan["group"] = f"swarm-{swarm_id}"
+    plan["id"] = swarm_id
+    plan["agent"] = agent if agent in PROFILES else "general"
+    plan["status"] = "thinking"
+    return plan
+
+
+def fanout_call(plan: dict[str, Any]) -> dict[str, Any]:
+    """Hermes delegate_task arguments for the parallel workers."""
+    reject_blocked(plan)
+    group = str(plan.get("group") or "swarm")
+    tasks = []
+    for worker in plan.get("workers") or []:
+        if not isinstance(worker, dict):
+            continue
+        profile = _profile(worker.get("profile"), str(plan.get("parent") or "general"))
+        tasks.append(
+            {
+                "goal": str(worker.get("goal") or worker.get("title") or ""),
+                "context": (
+                    f"{worker.get('context') or ''}\n"
+                    f"Profile hint: {profile}. Model: {WORKER_MODEL}. "
+                    "Do not delegate. Do not ask clarifying questions."
+                ).strip(),
+                "output_schema": WORKER_SCHEMA,
+                "group": group,
+            }
+        )
+    if not tasks or len(tasks) > MAX_WORKERS:
+        raise SwarmError("a swarm fans out to between 1 and 3 workers")
+    return {"tasks": tasks}
+
+
+def verifier_call(plan: dict[str, Any], summaries: list[str]) -> dict[str, Any]:
+    joined = "\n".join(f"- {item}" for item in summaries if item) or "- (no worker summary yet)"
+    requested = str((plan.get("verifier") or {}).get("requested_model") or "").strip()
+    note = f"\nRequested verifier model: {requested}. {VERIFIER_MODEL_GAP}" if requested else f"\n{VERIFIER_MODEL_GAP}"
+    return {
+        "tasks": [
+            {
+                "goal": "Check the worker results. Accept only claims that follow from those results.",
+                "context": f"Worker results:\n{joined}{note}",
+                "output_schema": VERIFIER_SCHEMA,
+                "group": f"{plan.get('group') or 'swarm'}-verify",
+            }
+        ]
+    }
+
+
+def _usage(item: dict[str, Any]) -> tuple[dict[str, int] | None, str]:
+    usage = item.get("usage") if isinstance(item.get("usage"), dict) else item.get("tokens")
+    tokens = None
+    if isinstance(usage, dict):
+        prompt = usage.get("prompt") or usage.get("prompt_tokens") or usage.get("input")
+        completion = usage.get("completion") or usage.get("completion_tokens") or usage.get("output")
+        if isinstance(prompt, int) or isinstance(completion, int):
+            tokens = {"prompt": int(prompt or 0), "completion": int(completion or 0)}
+    cost = str(item.get("cost") or item.get("cost_usd") or "")
+    return tokens, cost
+
+
+def apply_delegate_result(plan: dict[str, Any], result: object, *, kind: str = "workers") -> dict[str, Any]:
+    """Fold a delegate_task result into worker, verifier, or synthesis rows."""
+    payload = result if isinstance(result, dict) else _extract_json(str(result or ""))
+    rows = payload.get("results") if isinstance(payload.get("results"), list) else payload.get("tasks")
+    if not isinstance(rows, list):
+        if kind == "workers":
+            for worker in plan.get("workers") or []:
+                worker["log"] = _clean_display(str(worker.get("log") or "") + "\nHermes accepted the batch.")
+        return plan
+    targets = plan.get("workers") if kind == "workers" else [plan.get("verifier") or {}]
+    for index, item in enumerate(rows):
+        if index >= len(targets) or not isinstance(item, dict):
+            continue
+        target = targets[index]
+        status = str(item.get("status") or "").lower()
+        if status in {"error", "failed", "timeout"}:
+            target["status"] = "error"
+        elif status in {"completed", "complete", "done", "success"}:
+            target["status"] = "done"
+        text = _clean_display(str(item.get("summary") or item.get("output") or item.get("error") or ""))
+        if target["status"] == "error":
+            target["log"] = text or "The worker failed."
+        elif text:
+            target["output"] = text
+            target["log"] = text
+        tokens, cost = _usage(item)
+        if tokens:
+            target["tokens"] = tokens
+        if cost:
+            target["cost"] = cost
+    _refresh_synthesis(plan)
+    return plan
+
+
+def _refresh_synthesis(plan: dict[str, Any]) -> None:
+    workers = [item for item in (plan.get("workers") or []) if isinstance(item, dict)]
+    verifier = plan.get("verifier") if isinstance(plan.get("verifier"), dict) else {}
+    synthesis = plan.get("synthesis") if isinstance(plan.get("synthesis"), dict) else {}
+    if any(item.get("status") == "error" for item in workers) or verifier.get("status") == "error":
+        plan["status"] = "error"
+    elif workers and all(item.get("status") == "done" for item in workers) and verifier.get("status") == "done":
+        lines = [str(item.get("output") or "").strip() for item in workers]
+        lines = [line for line in lines if line]
+        verdict = str(verifier.get("output") or "").strip()
+        synthesis["status"] = "done"
+        synthesis["output"] = _clean_display("\n".join(lines + ([f"Verifier: {verdict}"] if verdict else [])))
+        synthesis["log"] = synthesis["output"]
+        plan["status"] = "done"
+    elif any(item.get("status") == "error" for item in (*workers, verifier)):
+        plan["status"] = "error"
+    else:
+        plan["status"] = "thinking"
+
+
+def _swarm_dir(home: Path) -> Path:
+    return home / "swarm-bot" / "swarms"
+
+
+def save_swarm(home: Path, plan: dict[str, Any]) -> None:
+    swarm_id = str(plan.get("id") or "")
+    if not _ID.fullmatch(swarm_id):
+        raise SwarmError("invalid swarm id")
+    folder = _swarm_dir(home)
+    folder.mkdir(parents=True, exist_ok=True)
+    os.chmod(folder, 0o700)
+    target = folder / f"{swarm_id}.json"
+    blob = json.dumps(plan, indent=2).encode()
+    temporary = folder / f".{swarm_id}.json.tmp"
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, blob)
+    finally:
+        os.close(fd)
+    os.replace(temporary, target)
+    os.chmod(target, 0o600)
+
+
+def load_swarm(home: Path, swarm_id: str) -> dict[str, Any] | None:
+    if not _ID.fullmatch(swarm_id or ""):
+        return None
+    path = _swarm_dir(home) / f"{swarm_id}.json"
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def list_swarms(home: Path, agent: str = "") -> list[dict[str, Any]]:
+    folder = _swarm_dir(home)
+    if not folder.is_dir():
+        return []
+    rows = []
+    for path in sorted(folder.glob("s*.json")):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        if agent and str(payload.get("agent") or "") != agent:
+            continue
+        rows.append(payload)
+    rows.sort(key=lambda item: str(item.get("id") or ""), reverse=True)
+    return rows
+
+
+def public_swarm(plan: dict[str, Any]) -> dict[str, Any]:
+    """Client view. Logs and outputs never include raw DSML."""
+
+    def row(item: dict[str, Any]) -> dict[str, Any]:
+        cleaned = dict(item)
+        cleaned["log"] = _clean_display(str(item.get("log") or ""))
+        cleaned["output"] = _clean_display(str(item.get("output") or ""))
+        cleaned["title"] = _clean_display(str(item.get("title") or "")) or str(item.get("title") or "")
+        return cleaned
+
+    out = dict(plan)
+    out["goal"] = _clean_display(str(plan.get("goal") or ""))
+    out["workers"] = [row(item) for item in (plan.get("workers") or []) if isinstance(item, dict)]
+    if isinstance(plan.get("verifier"), dict):
+        out["verifier"] = row(plan["verifier"])
+    if isinstance(plan.get("synthesis"), dict):
+        out["synthesis"] = row(plan["synthesis"])
+    out.pop("delegate", None)
+    return out
+
+
+def decomposition_prompt(goal: str) -> str:
+    names = ", ".join(PROFILES)
+    return (
+        "Decompose this goal for a Hermes swarm. Do not ask questions. "
+        "Reply with JSON only, no prose and no tool markup.\n"
+        '{"workers":[{"title":"","profile":"","goal":"","context":""}],"best_of_n":0,"test_command":""}\n'
+        f"profile is one of: {names}. Never use {BLOCKED_ASSIGNEE}. "
+        "Use at most 3 workers. Set best_of_n to 2 or 3 only when test_command is an executable test; otherwise 0.\n"
+        f"Goal: {goal}"
+    )
