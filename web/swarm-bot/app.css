@@ -416,6 +416,7 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 .council-member { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; width: 100%; text-align: left; border: 0; background: transparent; color: inherit; padding: 6px 0; cursor: pointer; }
 .council-member small { flex: 1 0 100%; color: #8aa; font-size: 12px; }
 .roster-menu { width: min(360px, 80vw); overflow: auto; }
+.qa-menu.roster-menu { overflow: auto; }
 .roster-row, #roster-tail { display: flex; gap: 6px; align-items: center; margin: 6px 0; }
 .roster-row select, #roster-tail select { flex: 1 1 auto; min-width: 0; max-width: 46%; }
 .roster-row button, #roster-add, #roster-save { flex: 0 0 auto; }

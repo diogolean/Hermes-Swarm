@@ -2404,7 +2404,7 @@ class BotHandler(BaseHTTPRequestHandler):
 
         from hermes_swarm.council import panel_complete
         from hermes_swarm.roster import SelectionError, limits, picks_from, run_profile, run_queued
-        from hermes_swarm.swarm import WORKER_MODEL, marker, new_swarm, plan_from_decomposition, save_swarm
+        from hermes_swarm.swarm import WORKER_MODEL, finish_workers, marker, new_swarm, plan_from_decomposition, save_swarm
 
         body = getattr(self, "_swarm_pick", None) or {}
         swarm_body = {"workers": body.get("workers"), "verifier": body.get("verifier")} if isinstance(body, dict) else {}
@@ -2463,24 +2463,22 @@ class BotHandler(BaseHTTPRequestHandler):
             def agent_call(row: dict) -> dict:
                 return run_profile(str(row.get("profile") or row.get("title") or ""), goal)
 
-            run_queued(workers, model_call=model_call, agent_call=agent_call, parallel=caps["parallel"], kanban_processes=caps["kanban_processes"], on_update=on_update)
-            if os.environ.get("HERDZ_PROFILE_RUNNER") == "skip":
-                plan["verifier"]["status"] = "done"
-                record["status"] = "done"
+            try:
+                run_queued(workers, model_call=model_call, agent_call=agent_call, parallel=caps["parallel"], kanban_processes=caps["kanban_processes"], on_update=on_update)
+                if os.environ.get("HERDZ_PROFILE_RUNNER") != "skip":
+                    notes = "\n".join(f"- {row.get('title')}: {row.get('output') or row.get('error') or ''}" for row in workers)
+                    if plan["verifier"].get("kind") == "agent":
+                        checked = run_profile(str(plan["verifier"].get("profile") or plan["verifier"].get("title") or profile), "Check these results.\n" + notes)
+                    else:
+                        checked = panel_complete(home, str(plan["verifier"].get("provider") or "deepseek"), str(plan["verifier"].get("model") or WORKER_MODEL), [{"role": "user", "content": "Check these results.\n" + notes}])
+                    plan["verifier"]["output"] = str(checked.get("text") or "")
+                    plan["verifier"]["status"] = "done" if plan["verifier"]["output"] else "error"
+                    plan["verifier"]["log"] = plan["verifier"]["output"] or str(checked.get("error") or "")
+                    plan["synthesis"]["output"] = plan["verifier"]["output"]
+                    plan["synthesis"]["status"] = plan["verifier"]["status"]
+            finally:
+                finish_workers(record, workers)
                 save_swarm(home, record)
-                return
-            notes = "\n".join(f"- {row.get('title')}: {row.get('output') or row.get('error') or ''}" for row in workers)
-            if plan["verifier"].get("kind") == "agent":
-                checked = run_profile(str(plan["verifier"].get("profile") or plan["verifier"].get("title") or profile), "Check these results.\n" + notes)
-            else:
-                checked = panel_complete(home, str(plan["verifier"].get("provider") or "deepseek"), str(plan["verifier"].get("model") or WORKER_MODEL), [{"role": "user", "content": "Check these results.\n" + notes}])
-            plan["verifier"]["output"] = str(checked.get("text") or "")
-            plan["verifier"]["status"] = "done" if plan["verifier"]["output"] else "error"
-            plan["verifier"]["log"] = plan["verifier"]["output"] or str(checked.get("error") or "")
-            plan["synthesis"]["output"] = plan["verifier"]["output"]
-            plan["synthesis"]["status"] = plan["verifier"]["status"]
-            record["status"] = plan["verifier"]["status"]
-            save_swarm(home, record)
 
         threading.Thread(target=work, daemon=True).start()
         reply = (

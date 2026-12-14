@@ -50,6 +50,30 @@ def _grant_path(home: Path) -> Path:
     return home / "swarm-bot" / GRANT_NAME
 
 
+def connector_status(text: str) -> str:
+    """Map a Hermes status phrase. ``not connected`` is not ``connected``."""
+    folded = " ".join(str(text or "").lower().split())
+    if folded == "connected":
+        return "connected"
+    if folded in {"not connected", "disconnected"}:
+        return "disconnected"
+    return "unknown"
+
+
+def _split_status(parts: list[str]) -> tuple[str, str]:
+    lower = [part.lower() for part in parts]
+    if len(lower) >= 3 and lower[-2:] == ["not", "connected"]:
+        title = " ".join(parts[1:-2]).strip()
+        return "disconnected", title
+    if len(lower) >= 2 and lower[-1] == "connected" and lower[-2] != "not":
+        title = " ".join(parts[1:-1]).strip()
+        return "connected", title
+    if len(lower) >= 2 and lower[-1] == "disconnected":
+        title = " ".join(parts[1:-1]).strip()
+        return "disconnected", title
+    return "unknown", " ".join(parts[1:]).strip()
+
+
 def parse_list(text: str) -> list[dict[str, str]]:
     """Read ``hermes connectors list`` text or JSON. Secrets are not expected."""
     raw = (text or "").strip()
@@ -69,8 +93,8 @@ def parse_list(text: str) -> list[dict[str, str]]:
                 slug = str(item.get("slug") or item.get("id") or item.get("name") or "").strip().lower()
                 if not _SLUG.fullmatch(slug) or is_captain(slug):
                     continue
-                status = str(item.get("status") or item.get("state") or "disconnected").strip().lower()
-                found.append({"id": slug, "title": str(item.get("title") or item.get("name") or slug), "status": "connected" if status == "connected" else "disconnected"})
+                status = connector_status(str(item.get("status") or item.get("state") or ""))
+                found.append({"id": slug, "title": str(item.get("title") or item.get("name") or slug), "status": status})
         return found
     found = []
     for line in raw.splitlines():
@@ -80,9 +104,8 @@ def parse_list(text: str) -> list[dict[str, str]]:
         slug = parts[0].strip().lower()
         if not _SLUG.fullmatch(slug) or is_captain(slug):
             continue
-        status = parts[-1].strip().lower()
-        title = " ".join(parts[1:-1]) or slug
-        found.append({"id": slug, "title": title, "status": "connected" if status == "connected" else "disconnected"})
+        status, title = _split_status(parts)
+        found.append({"id": slug, "title": title or slug, "status": status})
     return found
 
 

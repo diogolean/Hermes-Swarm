@@ -289,6 +289,23 @@ def _council_command(raw_args: str = "", **kwargs):
     return f"Council finished.\n\n{plan.marker(record['id'])}"
 
 
+def _command_profile(kwargs: dict, allowed: tuple[str, ...]) -> str:
+    """Profile for a plain /swarm. Session keys look like agent:<profile>:..."""
+    session_key = str(kwargs.get("session_key") or "")
+    parts = session_key.split(":")
+    if len(parts) >= 2 and parts[0] == "agent":
+        name = "general" if parts[1] in {"main", "default", ""} else parts[1]
+        if name in allowed:
+            return name
+    for key in ("profile", "profile_name"):
+        name = str(kwargs.get(key) or "").strip().lower()
+        if name in allowed:
+            return name
+    if "general" in allowed:
+        return "general"
+    return allowed[0]
+
+
 def _swarm_command(ctx):
     def handler(raw_args: str = "", **kwargs):
         plan = _load_swarm_plan()
@@ -297,17 +314,22 @@ def _swarm_command(ctx):
             parsed = selection.parse_command("/swarm " + str(raw_args or "").strip(), "swarm")
         except selection.SelectionError as exc:
             return str(exc)
-        if not parsed or not parsed.get("picks"):
-            # No parent agent is available inside a slash-command handler, so
-            # delegate_task cannot be dispatched here. Return None so the
-            # gateway can continue this as a normal turn; pre_llm_call adds
-            # the playbook. Do not save a record that stays "thinking".
-            return None
+        if parsed is None:
+            return "Usage: /swarm <goal>"
         home = _hermes_home()
-        goal = str(parsed["prompt"])
+        goal = str(parsed.get("prompt") or "").strip()
+        if not goal:
+            return "Usage: /swarm <goal>"
         try:
             allowed = selection.allowlist(home)
-            picks = [selection.normalize_pick(item, allowed) for item in parsed["picks"]]
+            raw_picks = list(parsed.get("picks") or [])
+            if not raw_picks:
+                profile = _command_profile(kwargs, allowed)
+                raw_picks = [{"kind": "agent", "id": profile, "label": profile}]
+                goal_for_worker = plan.swarm_turn_text(goal)
+            else:
+                goal_for_worker = goal
+            picks = [selection.normalize_pick(item, allowed) for item in raw_picks]
         except selection.SelectionError as exc:
             return str(exc)
         workers = []
@@ -324,7 +346,7 @@ def _swarm_command(ctx):
                     "status": "queued",
                     "log": "Queued.",
                     "output": "",
-                    "goal": goal,
+                    "goal": goal_for_worker,
                     "context": "",
                     "tokens": None,
                     "cost": "",
@@ -338,10 +360,10 @@ def _swarm_command(ctx):
         caps = selection.limits(home)
 
         def model_call(row: dict) -> dict:
-            return _council_complete(str(row.get("provider") or ""), str(row.get("model") or ""), [{"role": "user", "content": goal}])
+            return _council_complete(str(row.get("provider") or ""), str(row.get("model") or ""), [{"role": "user", "content": goal_for_worker}])
 
         def agent_call(row: dict) -> dict:
-            return selection.run_profile(str(row.get("profile") or ""), goal, allowed=allowed)
+            return selection.run_profile(str(row.get("profile") or ""), goal_for_worker, allowed=allowed)
 
         selection.run_queued(
             workers,
@@ -350,10 +372,9 @@ def _swarm_command(ctx):
             parallel=caps["parallel"],
             kanban_processes=caps["kanban_processes"],
         )
-        if any(item.get("status") == "error" for item in workers):
-            record["status"] = "error"
+        plan.finish_workers(record, workers)
         plan.save_swarm(home, record)
-        return f"Swarm started. {len(workers)} selected. Profile runs use hermes -p. Bare models have no tools.\n\n{plan.marker(record['id'])}"
+        return f"Swarm finished ({record['status']}). {len(workers)} selected. Profile runs use hermes -p. Bare models have no tools.\n\n{plan.marker(record['id'])}"
 
     return handler
 

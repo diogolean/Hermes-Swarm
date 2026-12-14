@@ -1961,32 +1961,32 @@ function providerTag(provider) {
 function placeModelMenu() {
   const menu = $("model-menu");
   const pill = $("model-pill");
-  if (!menu || !pill) return;
-  const view = window.visualViewport;
-  const widthPx = view ? view.width : window.innerWidth;
-  const heightPx = view ? view.height : window.innerHeight;
-  const originTop = view ? view.offsetTop : 0;
-  const originLeft = view ? view.offsetLeft : 0;
-  const narrow = widthPx <= 720;
-  const gutter = narrow ? 8 : 10;
+  if (!menu || !pill || menu.hidden) return;
+  const frame = viewportFrame();
   const rect = pill.getBoundingClientRect();
-  const width = Math.min(narrow ? widthPx - gutter * 2 : 680, widthPx - gutter * 2);
-  let left = narrow ? gutter : rect.right - width;
-  left = Math.max(gutter, Math.min(left, widthPx - width - gutter));
-  const below = heightPx - (rect.bottom - originTop) - gutter;
-  let top = rect.bottom + 6;
-  let maxHeight = below;
-  if (maxHeight < 200) {
-    top = originTop + gutter;
-    maxHeight = heightPx - gutter * 2;
-  } else {
-    maxHeight = Math.min(maxHeight, heightPx - gutter * 2);
+  const spaceAbove = rect.top - frame.top;
+  const spaceBelow = frame.bottom - rect.bottom;
+  if (spaceAbove > spaceBelow && spaceBelow < 220) {
+    placeAboveButton(menu, pill);
+    return;
   }
+  liftPopover(menu);
+  const gutter = frame.width <= 720 ? 8 : 10;
+  const width = Math.min(frame.width <= 720 ? frame.width - gutter * 2 : 680, frame.width - gutter * 2);
+  let left = frame.width <= 720 ? frame.left + gutter : rect.right - width;
+  left = Math.max(frame.left + gutter, Math.min(left, frame.right - width - gutter));
+  const maxHeight = Math.max(120, Math.min(spaceBelow - gutter, frame.height - gutter * 2));
+  let top = rect.bottom + 6;
+  if (top + maxHeight > frame.bottom - gutter) top = Math.max(frame.top + gutter, frame.bottom - gutter - maxHeight);
   menu.style.position = "fixed";
+  menu.style.right = "auto";
+  menu.style.bottom = "auto";
+  menu.style.overflow = "auto";
+  menu.style.zIndex = "80";
   menu.style.top = `${Math.round(top)}px`;
-  menu.style.left = `${Math.round(originLeft + left)}px`;
+  menu.style.left = `${Math.round(left)}px`;
   menu.style.width = `${Math.round(width)}px`;
-  menu.style.maxHeight = `${Math.round(Math.max(160, maxHeight))}px`;
+  menu.style.maxHeight = `${Math.round(maxHeight)}px`;
 }
 
 function closeModelMenu() {
@@ -2748,29 +2748,7 @@ function drawQaArm() {
 }
 
 function placeQaMenu() {
-  const menu = $("qa-menu");
-  const button = $("qa-arm");
-  if (!menu || !button) return;
-  const view = window.visualViewport;
-  const widthPx = view ? view.width : window.innerWidth;
-  const heightPx = view ? view.height : window.innerHeight;
-  const originTop = view ? view.offsetTop : 0;
-  const originLeft = view ? view.offsetLeft : 0;
-  const gutter = 8;
-  const rect = button.getBoundingClientRect();
-  const width = Math.min(420, widthPx - gutter * 2);
-  let left = rect.right - width;
-  left = Math.max(gutter, Math.min(left, widthPx - width - gutter));
-  let top = rect.top - 8;
-  const menuHeight = Math.min(360, heightPx - gutter * 2);
-  top = top - menuHeight;
-  if (top < originTop + gutter) {
-    top = rect.bottom + 8;
-  }
-  menu.style.top = `${Math.round(originTop + top)}px`;
-  menu.style.left = `${Math.round(originLeft + left)}px`;
-  menu.style.width = `${Math.round(width)}px`;
-  menu.style.maxHeight = `${Math.round(menuHeight)}px`;
+  placeAboveButton($("qa-menu"), $("qa-arm"));
 }
 
 function closeQaMenu() {
@@ -3000,22 +2978,61 @@ function councilSelection() {
   return { members: pick.rows, judge: pick.tail };
 }
 
+function viewportFrame() {
+  const view = window.visualViewport;
+  const width = view ? view.width : window.innerWidth;
+  const height = view ? view.height : window.innerHeight;
+  return {
+    top: view ? view.offsetTop : 0,
+    left: view ? view.offsetLeft : 0,
+    width,
+    height,
+    bottom: (view ? view.offsetTop : 0) + height,
+    right: (view ? view.offsetLeft : 0) + width,
+  };
+}
+
+function liftPopover(menu) {
+  if (menu && menu.parentElement !== document.body) document.body.append(menu);
+}
+
+function placeAboveButton(menu, button) {
+  if (!menu || !button || menu.hidden) return;
+  liftPopover(menu);
+  const frame = viewportFrame();
+  const margin = 8;
+  const rect = button.getBoundingClientRect();
+  const sidebar = $("info-panel");
+  const rightEdge = sidebar && !sidebar.hidden
+    ? Math.min(sidebar.getBoundingClientRect().left - margin, frame.right - margin)
+    : frame.right - margin;
+  const width = Math.min(420, Math.max(240, rightEdge - frame.left - margin));
+  let left = rect.left;
+  if (left + width > rightEdge) left = rightEdge - width;
+  left = Math.max(frame.left + margin, Math.min(left, frame.right - width - margin));
+  const spaceAbove = Math.max(0, rect.top - frame.top - margin * 2);
+  const cap = Math.max(0, Math.min(spaceAbove, frame.height - margin * 2));
+  menu.style.position = "fixed";
+  menu.style.right = "auto";
+  menu.style.bottom = "auto";
+  menu.style.margin = "0";
+  menu.style.zIndex = "80";
+  menu.style.overflow = "auto";
+  menu.style.maxHeight = `${Math.floor(cap)}px`;
+  menu.style.width = `${Math.round(width)}px`;
+  menu.style.left = `${Math.round(left)}px`;
+  const used = Math.min(menu.scrollHeight || cap, cap);
+  let top = rect.top - margin - used;
+  const minTop = frame.top + margin;
+  if (top < minTop) top = minTop;
+  if (top + used > rect.top - margin) top = Math.max(minTop, rect.top - margin - used);
+  menu.style.top = `${Math.round(top)}px`;
+}
+
 function placeRosterMenu() {
   const menu = $("council-menu");
   const button = rosterMode === "swarm" ? $("swarm-arm") : $("council-arm");
-  if (!menu || !button || menu.hidden) return;
-  const rect = button.getBoundingClientRect();
-  const sidebar = $("info-panel");
-  const rightLimit = sidebar && !sidebar.hidden ? sidebar.getBoundingClientRect().left - 12 : window.innerWidth - 12;
-  const width = Math.min(420, Math.max(280, rightLimit - 12));
-  const left = Math.max(8, Math.min(rect.left, rightLimit - width));
-  menu.style.left = `${Math.round(left)}px`;
-  menu.style.width = `${Math.round(width)}px`;
-  menu.style.maxHeight = `${Math.max(220, rect.top - 16)}px`;
-  menu.style.overflow = "auto";
-  menu.style.zIndex = "80";
-  const height = Math.min(menu.scrollHeight, rect.top - 16);
-  menu.style.top = `${Math.round(Math.max(8, rect.top - height - 8))}px`;
+  placeAboveButton(menu, button);
 }
 
 async function openRoster(mode) {
@@ -4052,14 +4069,14 @@ document.addEventListener("click", (event) => {
   const inQa = $("qa-menu")?.contains(event.target) || event.target === $("qa-arm") || event.target.closest?.(".qa-arm-wrap");
   if (!inQa) closeQaMenu();
 });
-window.addEventListener("resize", () => {
+function placeOpenComposerMenus() {
   if (!$("model-menu")?.hidden) placeModelMenu();
   if (!$("qa-menu")?.hidden) placeQaMenu();
-});
-window.visualViewport?.addEventListener("resize", () => {
-  if (!$("model-menu")?.hidden) placeModelMenu();
-  if (!$("qa-menu")?.hidden) placeQaMenu();
-});
+  if (!$("council-menu")?.hidden) placeRosterMenu();
+}
+window.addEventListener("resize", placeOpenComposerMenus);
+window.visualViewport?.addEventListener("resize", placeOpenComposerMenus);
+window.visualViewport?.addEventListener("scroll", placeOpenComposerMenus);
 $("sidebar-collapse").addEventListener("click", () => {
   const saved = readBox(sidebarKey);
   saved.rail = !$("app").classList.contains("is-rail");

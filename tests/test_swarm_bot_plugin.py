@@ -142,8 +142,11 @@ def test_swarm_command_handler_runs(tmp_path, monkeypatch):
     monkeypatch.setenv("HERDZ_PROFILE_RUNNER", "skip")
     plugin = _load(PLUGIN / "__init__.py", "swarm_bot_plugin_swarm_cmd")
     handler = plugin._swarm_command(object())
-    assert handler("compare the notes") is None
+    plain = handler("compare the notes", session_key="agent:automation:telegram:1")
+    assert isinstance(plain, str) and plain.strip()
+    assert "Swarm finished (done)" in plain
+    assert "[[herdz-swarm:" in plain
     started = handler("@research compare the notes", session_id="sess-1", turn_id="turn-1")
     assert isinstance(started, str)
-    assert "Swarm started" in started
+    assert "Swarm finished (done)" in started
     assert "[[herdz-swarm:" in started

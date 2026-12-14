@@ -460,6 +460,16 @@ def _swarm_plugin():
     return module
 
 
+def test_finish_workers_is_done_unless_every_worker_failed():
+    from hermes_swarm.swarm import finish_workers
+
+    record = {"status": "thinking"}
+    assert finish_workers(record, [{"status": "done"}, {"status": "error"}]) == "done"
+    assert record["status"] == "done"
+    assert finish_workers(record, [{"status": "error"}, {"status": "error"}]) == "error"
+    assert record["status"] == "error"
+
+
 def test_delegate_error_is_not_treated_as_success():
     from hermes_swarm.swarm import apply_delegate_result, plan_from_decomposition
 

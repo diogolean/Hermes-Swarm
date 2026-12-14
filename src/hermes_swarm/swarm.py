@@ -33,6 +33,7 @@ apply_delegate_result = _planner.apply_delegate_result
 assignee_blocked = _planner.assignee_blocked
 decomposition_prompt = _planner.decomposition_prompt
 fanout_call = _planner.fanout_call
+finish_workers = _planner.finish_workers
 list_swarms = _planner.list_swarms
 load_swarm = _planner.load_swarm
 marker = _planner.marker

@@ -71,6 +71,18 @@ def test_panel_wires_the_connector_runner():
     assert server.RequestHandlerClass.nous_runner is run_command
 
 
+def test_parse_list_reads_not_connected_as_disconnected():
+    text = "notion  not connected\ngmail  connected\nslack  auth required\ngoogledrive  Google Drive  not connected\n"
+    rows = {item["id"]: item for item in parse_list(text)}
+    assert rows["notion"] == {"id": "notion", "title": "notion", "status": "disconnected"}
+    assert rows["gmail"]["status"] == "connected"
+    assert rows["gmail"]["title"] == "gmail"
+    assert rows["slack"]["status"] == "unknown"
+    assert rows["slack"]["title"] == "auth required"
+    assert rows["googledrive"]["title"] == "Google Drive"
+    assert rows["googledrive"]["status"] == "disconnected"
+
+
 def test_parse_list_reads_a_table_and_json_and_drops_captain():
     table = parse_list("slug name status\ngmail Gmail connected\ngoogledrive Google Drive disconnected\ncaptain-first-mate Captain connected\n")
     assert table[0] == {"id": "gmail", "title": "Gmail", "status": "connected"}

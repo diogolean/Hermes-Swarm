@@ -503,6 +503,16 @@ def _usage(item: dict[str, Any]) -> tuple[dict[str, int] | None, str]:
     return tokens, cost
 
 
+def finish_workers(record: dict[str, Any], workers: list) -> str:
+    """Close a swarm after its queue. Error only when every worker failed."""
+    rows = [item for item in workers if isinstance(item, dict)]
+    succeeded = any(item.get("status") == "done" for item in rows)
+    failed = any(item.get("status") == "error" for item in rows)
+    status = "error" if rows and failed and not succeeded else "done"
+    record["status"] = status
+    return status
+
+
 def apply_delegate_result(plan: dict[str, Any], result: object, *, kind: str = "workers") -> dict[str, Any]:
     """Fold a delegate_task result into worker, verifier, or synthesis rows."""
     payload = result if isinstance(result, dict) else _extract_json(str(result or ""))
