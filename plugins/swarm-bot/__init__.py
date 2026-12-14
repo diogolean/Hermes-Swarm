@@ -6,9 +6,13 @@ stays deepseek-flash. /novoagente is limited to the allowlisted user.
 
 from __future__ import annotations
 
+import importlib.util
+import logging
 import os
 import sys
 from pathlib import Path
+
+log = logging.getLogger("swarm_bot")
 
 ROOT = Path("/opt/data/swarm-bot/src")
 if ROOT.is_dir():
@@ -177,38 +181,76 @@ def _request_connection(service: str = "gmail", **kwargs):
     )
 
 
+_dsml_warned = False
+_tool_warned = False
+
+
+def _load_bundled_dsml():
+    """Load dsml.py beside this file. The gateway cannot import hermes_swarm."""
+    path = Path(__file__).resolve().parent / "dsml.py"
+    if not path.is_file():
+        raise ImportError(f"swarm-bot DSML parser is missing at {path}")
+    spec = importlib.util.spec_from_file_location("swarm_bot_dsml", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _warn_dsml(message: str) -> None:
+    global _dsml_warned
+    if _dsml_warned:
+        return
+    _dsml_warned = True
+    log.warning("%s", message)
+
+
 def _install_dsml() -> None:
     try:
-        from hermes_swarm.dsml import install_transport_hook
-
-        install_transport_hook()
-    except Exception:
+        module = _load_bundled_dsml()
+        installed = bool(module.install_transport_hook())
+    except Exception as exc:
+        _warn_dsml(f"swarm-bot DSML recovery did not load ({type(exc).__name__}): {exc}")
         return
+    if not installed:
+        _warn_dsml("swarm-bot DSML recovery did not install: Hermes chat completions transport was not found")
+
+
+def _register_connection_tool(ctx) -> None:
+    global _tool_warned
+    register_tool = getattr(ctx, "register_tool", None)
+    if not callable(register_tool):
+        if not _tool_warned:
+            _tool_warned = True
+            log.warning("swarm-bot request_connection was not registered: this Hermes build has no register_tool")
+        return
+    schema = {
+        "name": "request_connection",
+        "description": "Show a HERDZ Connect card so the operator can connect an account. It is saved globally and enabled for this agent.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "service": {"type": "string", "description": "Connection id, for example gmail"},
+            },
+            "required": ["service"],
+        },
+    }
+    try:
+        register_tool(name="request_connection", toolset="herdz", schema=schema, handler=_request_connection)
+    except Exception as exc:
+        if not _tool_warned:
+            _tool_warned = True
+            log.warning("swarm-bot request_connection was not registered (%s): %s", type(exc).__name__, exc)
 
 
 def register(ctx) -> None:
     _install_dsml()
     try:
         ctx.register_hook("pre_llm_call", _connect_hint)
-    except Exception:
-        pass
-    register_tool = getattr(ctx, "register_tool", None)
-    if callable(register_tool):
-        try:
-            register_tool(
-                name="request_connection",
-                description="Show a HERDZ Connect card so the operator can connect an account. It is saved globally and enabled for this agent.",
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "service": {"type": "string", "description": "Connection id, for example gmail"},
-                    },
-                    "required": ["service"],
-                },
-                handler=_request_connection,
-            )
-        except Exception:
-            pass
+    except Exception as exc:
+        log.warning("swarm-bot pre_llm_call hook was not registered (%s): %s", type(exc).__name__, exc)
+    _register_connection_tool(ctx)
     ctx.register_command("v4", handler=_switch(PRO), description="Use deepseek-v4-pro for this topic")
     ctx.register_command("flash", handler=_switch(FLASH), description="Use deepseek-flash for this topic")
     ctx.register_command("novoagente", handler=_novoagente, description="Create an agent: /novoagente Nome — description")
