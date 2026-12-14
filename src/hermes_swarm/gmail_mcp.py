@@ -331,13 +331,14 @@ def _serve_connection(conn: socket.socket, tools: GmailTools) -> None:
         profile = str(hello.get("profile") or "") if isinstance(hello, dict) else ""
         if not _SLUG.fullmatch(profile):
             return
+        framing = ""
         while True:
-            message = _read_frame(stream)
+            message, framing = _read_frame(stream, framing)
             if message is None:
                 break
             response = tools.dispatch(message, profile)
             if response is not None:
-                _write_frame(stream, response)
+                _write_frame(stream, response, content_length=framing == "length")
                 stream.flush()
     except (OSError, json.JSONDecodeError, ConnectionError, ValueError):
         return
@@ -632,36 +633,87 @@ def _b64(data: str) -> str:
         return ""
 
 
-def _read_frame(stream):
+def _read_frame(stream, framing: str = "") -> tuple[dict | None, str]:
+    """Read one MCP message. Hermes stdio is newline JSON. Content-Length still works."""
+    line = stream.readline(1_000_000)
+    if not line:
+        return None, framing
+    stripped = line.strip()
+    if stripped.startswith(b"{") or stripped.startswith(b"["):
+        try:
+            payload = json.loads(stripped.decode("utf-8", "replace"))
+        except json.JSONDecodeError:
+            return None, framing or "newline"
+        return (payload if isinstance(payload, dict) else None), "newline"
     headers: dict[str, str] = {}
     while True:
-        line = stream.readline(8192)
         if not line:
-            return None
+            return None, "length"
         if line in (b"\r\n", b"\n"):
             break
         if b":" in line:
             key, value = line.split(b":", 1)
             headers[key.decode("ascii", "replace").lower().strip()] = value.decode("ascii", "replace").strip()
+        line = stream.readline(8192)
     try:
         length = int(headers.get("content-length") or "0")
     except ValueError:
-        return None
+        return None, "length"
     if length <= 0 or length > 1_000_000:
-        return None
+        return None, "length"
     raw = stream.read(length)
     if len(raw) != length:
-        return None
+        return None, "length"
     try:
         payload = json.loads(raw.decode("utf-8", "replace"))
     except json.JSONDecodeError:
-        return None
-    return payload if isinstance(payload, dict) else None
+        return None, "length"
+    return (payload if isinstance(payload, dict) else None), "length"
 
 
-def _write_frame(stream, payload: dict) -> None:
+def _write_frame(stream, payload: dict, *, content_length: bool = False) -> None:
     body = json.dumps(payload).encode()
-    stream.write(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+    if content_length:
+        stream.write(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+        return
+    stream.write(body + b"\n")
+
+
+def probe_gmail_bridge(sock_path: Path, timeout: float = 2) -> bool:
+    """True when initialize and tools/list both answer on the newline MCP socket."""
+    if not sock_path.is_file() and not sock_path.exists():
+        return False
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.settimeout(timeout)
+    try:
+        client.connect(str(sock_path))
+        client.sendall(b'{"profile":"general"}\n')
+        client.sendall(b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n')
+        first = _read_socket_line(client)
+        if b"herdz-gmail" not in first:
+            return False
+        client.sendall(b'{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n')
+        second = _read_socket_line(client)
+        return b"gmail_search" in second
+    except OSError:
+        return False
+    finally:
+        try:
+            client.close()
+        except OSError:
+            pass
+
+
+def _read_socket_line(client: socket.socket) -> bytes:
+    data = b""
+    while b"\n" not in data:
+        chunk = client.recv(65536)
+        if not chunk:
+            break
+        data += chunk
+        if len(data) > 1_000_000:
+            break
+    return data
 
 
 def _rpc_error(request_id, code: int, message: str) -> dict:

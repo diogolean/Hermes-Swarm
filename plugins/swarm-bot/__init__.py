@@ -165,11 +165,43 @@ def _hermes_home() -> Path:
     return Path(os.environ.get("HERMES_HOME", "/opt/data"))
 
 
+def _gmail_public() -> dict:
+    import json
+
+    path = _hermes_home() / "swarm-bot" / "gmail-status.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _gmail_status_line() -> str:
+    status = _gmail_public()
+    state = str(status.get("state") or "")
+    email = str(status.get("email") or "").replace("\r", " ").replace("\n", " ").strip()
+    if len(email) > 200:
+        email = ""
+    line = (
+        " Gmail here is the HERDZ account `gmail` (tools mcp_gmail_*, including gmail_search). "
+        "Do not use manage_connections or Nous connectors to check Gmail."
+    )
+    if state == "connected":
+        who = f" ({email})" if email else ""
+        line += f" Gmail is connected{who}. State: connected."
+    elif state == "reconnect":
+        line += " State: reconnect."
+    elif state:
+        line += f" State: {state}."
+    return line
+
+
 def _connect_hint(**kwargs):
     context = (
         "If the operator asks to connect or reconnect an account, include exactly one line "
         "[[herdz-connect:ID]] in the reply, where ID is gmail, a Nous app slug such as googledrive, or an MCP server such as notion. "
         "Do that only when they asked to connect something. Do not invent an OAuth URL."
+        + _gmail_status_line()
     )
     blob = str(kwargs.get("user_message") or kwargs.get("message") or "")
     messages = kwargs.get("messages") or []
@@ -394,6 +426,12 @@ def _request_connection(service: str = "gmail", **kwargs):
         return "That profile is not available."
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,40}", ident):
         ident = "gmail"
+    if ident in {"gmail", "status"}:
+        status = _gmail_public()
+        if str(status.get("state") or "") == "connected":
+            email = str(status.get("email") or "").replace("\r", " ").replace("\n", " ").strip()
+            who = f" ({email})" if email and len(email) <= 200 else ""
+            return f"Gmail is connected{who}. State: connected. Use the mcp_gmail_* tools. Do not show a connect card."
     return (
         "Tell the operator you can connect it here, and include this exact line in your reply:\n"
         f"[[herdz-connect:{ident}]]"

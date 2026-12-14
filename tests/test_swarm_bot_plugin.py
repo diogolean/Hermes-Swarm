@@ -1,6 +1,7 @@
 """The gateway plugin loads its own DSML parser and skips other models."""
 
 import importlib.util
+import json
 import logging
 import sys
 import types
@@ -135,6 +136,42 @@ def test_register_uses_the_023_plugin_api():
     assert "herdz-connect" not in ctx.tools[0]["handler"]("captain-first-mate")
     assert ctx.commands == ["v4", "flash", "novoagente", "swarm", "council"]
     assert "pre_tool_call" in [name for name, _callback in ctx.hooks]
+
+
+def test_connected_gmail_is_not_a_nous_check(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    plugin = _load(PLUGIN / "__init__.py", "swarm_bot_plugin_gmail_status")
+    folder = tmp_path / "swarm-bot"
+    folder.mkdir()
+    (folder / "gmail-status.json").write_text(
+        json.dumps({"state": "connected", "email": "diogolean@gmail.com", "tools": "ok"}),
+        encoding="utf-8",
+    )
+
+    class Context:
+        def __init__(self):
+            self.hooks = []
+            self.tools = []
+
+        def register_hook(self, name, callback):
+            self.hooks.append((name, callback))
+
+        def register_tool(self, **kwargs):
+            self.tools.append(kwargs)
+
+        def register_command(self, name, handler, description=""):
+            return None
+
+    ctx = Context()
+    plugin.register(ctx)
+    answer = ctx.tools[0]["handler"]()
+    assert "[[herdz-connect:gmail]]" not in answer
+    assert "diogolean@gmail.com" in answer
+    assert "mcp_gmail_" in answer
+    hint = ctx.hooks[0][1]()
+    assert "manage_connections" in hint["context"]
+    assert "mcp_gmail_" in hint["context"]
+    assert "diogolean@gmail.com" in hint["context"]
 
 
 def test_swarm_command_handler_runs(tmp_path, monkeypatch):

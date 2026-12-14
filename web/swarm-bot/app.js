@@ -1247,8 +1247,30 @@ async function hydrateCouncils() {
   for (const node of nodes) paintCouncil(node, councilCache[node.dataset.council]);
 }
 
+function connectCardState(id) {
+  if (id === "gmail") {
+    const gmail = (state.connections && state.connections.gmail) || {};
+    if (gmail.state === "connected") {
+      if (gmail.tools === "not_loading") return "Connected, but agent tools not loading";
+      return gmail.email ? `Connected as ${gmail.email}` : "Connected";
+    }
+  }
+  const nous = ((state.nous && state.nous.apps) || []).find((item) => item.id === id);
+  if (nous && nous.status === "connected") return "Connected";
+  const saved = ((state.connections && state.connections.connections) || []).find((item) => item.id === id);
+  if (saved && saved.enabled) return "Connected";
+  return "";
+}
+
 function connectCardHtml(id) {
   const title = connectServiceLabel(id);
+  const connected = connectCardState(id);
+  if (connected) {
+    return `<aside class="connect-card is-connected" data-connect-card="${escapeHtml(id)}">
+    <header><strong>${escapeHtml(title)}</strong></header>
+    <p>${escapeHtml(connected)}</p>
+  </aside>`;
+  }
   return `<aside class="connect-card" data-connect-card="${escapeHtml(id)}">
     <header><strong>Connect ${escapeHtml(title)}</strong></header>
     <p>The account is saved once for HERDZ and turned on for this agent.</p>
@@ -1537,8 +1559,8 @@ function gmailCard(preset, saved, data) {
   let detail = preset.note;
   let buttons = `<button type="button" class="is-primary" data-gmail-connect>Connect Gmail</button>`;
   if (gmail.state === "connected") {
-    status = "Connected";
-    detail = email ? `Connected as ${email}` : "Connected";
+    status = gmail.tools === "not_loading" ? "Connected, but agent tools not loading" : "Connected";
+    detail = gmail.tools === "not_loading" ? "Connected, but agent tools not loading" : email ? `Connected as ${email}` : "Connected";
     buttons = `<button type="button" data-gmail-disconnect>Disconnect</button>`;
   } else if (gmail.state === "reconnect") {
     status = "Reconnect";
@@ -1606,9 +1628,12 @@ async function toggleAgentGrant(id, turnOn) {
   await loadConnectionGrants();
 }
 
-async function startNousConnect(app) {
-  const started = await api("/api/nous/connect", { method: "POST", body: JSON.stringify({ app }) });
-  state.nousLink = { app, url: started.url || "", expires: Date.now() + (started.expires_in || 600) * 1000 };
+async function startNousConnect(app, fromChat = false) {
+  const started = await api("/api/nous/connect", {
+    method: "POST",
+    body: JSON.stringify({ app, agent: state.current, return_to: { agent: state.current, session: state.hermesSession || "" } }),
+  });
+  state.nousLink = { app, url: started.url || "", fromChat, expires: Date.now() + (started.expires_in || 600) * 1000 };
   if (infoState.tab === "apps") renderInfo();
   if (started.url) window.open(started.url, "_blank", "noopener");
   const tick = async () => {
@@ -1621,7 +1646,16 @@ async function startNousConnect(app) {
     try {
       const status = await api(`/api/nous/status?app=${encodeURIComponent(app)}`);
       if (status.status === "connected") {
+        const fromChat = Boolean(state.nousLink && state.nousLink.fromChat);
         state.nousLink = null;
+        if (fromChat) {
+          await api("/api/chat/connected-note", {
+            method: "POST",
+            body: JSON.stringify({ service: app, agent: state.current, session: state.hermesSession || "" }),
+          });
+          await loadTranscript();
+          drawTranscript();
+        }
         await loadConnectionGrants();
         return;
       }
@@ -1639,14 +1673,15 @@ async function startNousConnect(app) {
 }
 
 async function startAgentConnect(id) {
+  const back = { agent: state.current, session: state.hermesSession || "" };
   if (id !== "gmail" && !MCP_SERVERS.includes(id)) {
-    await startNousConnect(id);
+    await startNousConnect(id, true);
     return;
   }
   if (id === "gmail") {
     const started = await api("/api/connections/gmail/connect", {
       method: "POST",
-      body: JSON.stringify({ agent: state.current, only: true }),
+      body: JSON.stringify({ agent: state.current, only: true, return_to: back }),
     });
     if (started.authorize_url) {
       window.location.href = started.authorize_url;
@@ -1662,7 +1697,7 @@ async function startAgentConnect(id) {
   try {
     const data = await api(`/api/connections/${id}/connect`, {
       method: "POST",
-      body: JSON.stringify({ agent: state.current, only: true }),
+      body: JSON.stringify({ agent: state.current, only: true, return_to: back }),
     });
     if (data.authorize_url || data.connect_url) {
       window.location.href = data.authorize_url || data.connect_url;
@@ -2347,7 +2382,8 @@ async function restoreSession() {
   const openApps = params.get("apps");
   const gmailFailed = params.get("gmail") === "failed";
   const oauthFailed = params.get("oauth") === "failed";
-  if (flag === "ok" || flag === "failed" || flag === "required" || openConnections || openApps) {
+  const backChat = params.get("chat") === "1" ? params.get("agent") || "" : "";
+  if (flag === "ok" || flag === "failed" || flag === "required" || openConnections || openApps || backChat) {
     history.replaceState(null, "", window.location.pathname);
   }
   if (flag === "required") {
@@ -2375,6 +2411,8 @@ async function restoreSession() {
     } else if (openApps) {
       await openInfo("apps");
       if (oauthFailed) $("info-error").textContent = "Could not finish that connection.";
+    } else if (backChat) {
+      await selectAgent(backChat);
     }
   } catch (error) {
     if (epoch !== sessionEpoch) return;
@@ -4418,7 +4456,10 @@ function appsHtml() {
   const gmailOn = Boolean(gmailSaved && (gmailSaved.agents || []).includes(agent));
   const gmailRows = [];
   if (matchesQuery(`gmail ${gmail.email || ""}`)) {
-    if (gmail.state === "connected") gmailRows.push(appAccountRow("gmail", "HERDZ Gmail", gmail.email || "Connected", gmailOn));
+    if (gmail.state === "connected") {
+      const gmailLabel = gmail.tools === "not_loading" ? "Connected, but agent tools not loading" : gmail.email || "Connected";
+      gmailRows.push(appAccountRow("gmail", "HERDZ Gmail", gmailLabel, gmailOn));
+    }
     else gmailRows.push(`<div class="lib-row"><span class="skill-copy"><strong>HERDZ Gmail</strong><small>Not connected</small></span><button type="button" data-sidebar-connect="gmail">Connect</button></div>`);
   }
   const nous = (state.nous && state.nous.apps) || [];

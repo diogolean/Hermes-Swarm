@@ -1218,6 +1218,9 @@ class BotHandler(BaseHTTPRequestHandler):
             if path == "/api/nous/connect":
                 self._nous_connect()
                 return
+            if path == "/api/chat/connected-note":
+                self._connected_note()
+                return
             if path == "/api/nous/disconnect":
                 self._nous_disconnect()
                 return
@@ -3340,7 +3343,16 @@ class BotHandler(BaseHTTPRequestHandler):
                 if ident == "gmail":
                     agent = str(body.get("agent") or "")
                     only = bool(body.get("only"))
-                    self._json(200, {"authorize_url": self._gmail_authorize(grant_agent=agent, grant_only=only)})
+                    self._json(
+                        200,
+                        {
+                            "authorize_url": self._gmail_authorize(
+                                grant_agent=agent,
+                                grant_only=only,
+                                return_to=self._clean_return(body),
+                            )
+                        },
+                    )
                     return True
                 self._connect(ident, body)
                 return True
@@ -3597,7 +3609,8 @@ class BotHandler(BaseHTTPRequestHandler):
             "/?apps=1",
             "/?apps=1&oauth=failed",
         }
-        allowed = location in allowed_pages or location.startswith("https://accounts.google.com/o/oauth2/v2/auth?")
+        chat_return = bool(re.fullmatch(r"/\?chat=1&agent=[a-z][a-z0-9-]{0,40}", location or ""))
+        allowed = location in allowed_pages or chat_return or location.startswith("https://accounts.google.com/o/oauth2/v2/auth?")
         if not allowed:
             location = "/?login=failed"
         headers = {"Location": location}
@@ -3621,7 +3634,7 @@ class BotHandler(BaseHTTPRequestHandler):
             return {"state": "disconnected", "email": "", "gateway": GATEWAY_NOTE}
         pair = self._google_login_pair() or ("", "")
         try:
-            return public_status(
+            status = public_status(
                 self._tokens(),
                 pair[0],
                 pair[1],
@@ -3629,7 +3642,22 @@ class BotHandler(BaseHTTPRequestHandler):
                 refresh=True,
             )
         except Exception:
-            return {"state": "disconnected", "email": "", "gateway": GATEWAY_NOTE}
+            status = {"state": "disconnected", "email": "", "gateway": GATEWAY_NOTE}
+        return self._with_gmail_tools(status)
+
+    def _with_gmail_tools(self, status: dict) -> dict:
+        home = getattr(self, "hermes_home", None) or getattr(self.directory, "hermes_home", None)
+        if home is None:
+            return status
+        path = Path(home) / "swarm-bot" / "gmail-status.json"
+        try:
+            saved = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return status
+        if isinstance(saved, dict) and saved.get("tools") and status.get("state") == "connected":
+            status = dict(status)
+            status["tools"] = str(saved.get("tools") or "")
+        return status
 
     def _agent_status(self) -> None:
         from hermes_swarm.agent_status import summarize
@@ -3648,13 +3676,62 @@ class BotHandler(BaseHTTPRequestHandler):
         if home is not None:
             clear_restart(Path(home))
 
+    def _clean_return(self, body: dict) -> dict:
+        from hermes_swarm.gmail_connect import clean_return
+        from hermes_swarm.hermes_skills import is_captain
+
+        raw = (body or {}).get("return_to")
+        if not isinstance(raw, dict):
+            raw = {"agent": (body or {}).get("agent") or "", "session": (body or {}).get("session") or ""}
+        back = clean_return(raw)
+        agent = str(back.get("agent") or "")
+        if agent and (is_captain(agent) or agent not in self.directory.agents):
+            back["agent"] = ""
+        if not back.get("agent") and not back.get("session"):
+            return {}
+        return back
+
+    def _chat_return(self, back: dict) -> str:
+        agent = str((back or {}).get("agent") or "")
+        if not re.fullmatch(r"[a-z][a-z0-9-]{0,40}", agent) or agent not in self.directory.agents:
+            return ""
+        return f"/?chat=1&agent={agent}"
+
+    def _post_session_note(self, agent_id: str, session_id: str, text: str) -> None:
+        from hermes_swarm.hermes_transcript import append_turn, db_for_profile, resolve_chat_target
+
+        if not re.fullmatch(r"[a-z][a-z0-9-]{0,40}", agent_id or ""):
+            return
+        agent = self.directory.agents.get(agent_id)
+        if agent is None:
+            return
+        home = self._home()
+        profile, resolved = resolve_chat_target(home, agent)
+        session = session_id if re.fullmatch(r"[A-Za-z0-9._:-]{1,160}", session_id or "") else resolved
+        append_turn(
+            db_for_profile(home, profile),
+            session,
+            "",
+            text,
+            home=home,
+            agent_id=agent.id,
+            platform_message_id=f"herdz-connect-note:{agent_id}:{text[:80]}",
+            profile_name="" if profile == "default" else profile,
+        )
+
     def _grant_fields(self, body: dict) -> dict[str, object]:
         from hermes_swarm.hermes_skills import is_captain
 
-        agent = str((body or {}).get("agent") or "").strip()
+        fields: dict[str, object] = {}
+        back = self._clean_return(body or {})
+        if back:
+            fields["return_to"] = back
+        agent = str((body or {}).get("agent") or (back.get("agent") if back else "") or "").strip()
         if not agent or is_captain(agent) or agent not in self.directory.agents:
-            return {}
-        return {"grant_agent": agent, "grant_only": bool((body or {}).get("only"))}
+            return fields
+        fields["grant_agent"] = agent
+        fields["grant_only"] = bool((body or {}).get("only"))
+        return fields
 
     def _finish_exclusive_grant(self, connection_id: str, pending: dict) -> None:
         agent = str((pending or {}).get("grant_agent") or "").strip()
@@ -3700,7 +3777,7 @@ class BotHandler(BaseHTTPRequestHandler):
         if changed:
             mark_restart(home)
 
-    def _gmail_authorize(self, grant_agent: str = "", grant_only: bool = False) -> str:
+    def _gmail_authorize(self, grant_agent: str = "", grant_only: bool = False, return_to: dict | None = None) -> str:
         from hermes_swarm.gmail_connect import begin_gmail
         from hermes_swarm.herdz_google import HerdzLoginError, login_redirect_uri
 
@@ -3729,6 +3806,7 @@ class BotHandler(BaseHTTPRequestHandler):
             redirect_uri,
             grant_agent=agent,
             grant_only=bool(grant_only and agent),
+            return_to=return_to,
         )
         if secret in url:
             raise ConnectionError("Gmail connect failed")
@@ -3765,7 +3843,7 @@ class BotHandler(BaseHTTPRequestHandler):
             self._redirect("/?conexoes=gmail&gmail=failed")
             return
         try:
-            finish_gmail(
+            email = finish_gmail(
                 self._tokens(),
                 pair[0],
                 pair[1],
@@ -3779,7 +3857,17 @@ class BotHandler(BaseHTTPRequestHandler):
         except Exception:
             self._redirect("/?conexoes=gmail&gmail=failed")
             return
-        self._redirect("/?conexoes=gmail")
+        from hermes_swarm.gmail_connect import consume_return
+
+        back = consume_return(self._tokens())
+        if back.get("agent"):
+            shown = email if email and "\n" not in email and len(email) < 200 else "your account"
+            self._post_session_note(
+                str(back.get("agent") or ""),
+                str(back.get("session") or ""),
+                f"Gmail connected ({shown}). You can ask about your email now.",
+            )
+        self._redirect(self._chat_return(back) or "/?conexoes=gmail")
 
     def _activate_gmail(self) -> None:
         from hermes_swarm.gmail_mcp import sync_gmail_profiles
@@ -3809,16 +3897,39 @@ class BotHandler(BaseHTTPRequestHandler):
         sync_gmail_profiles(home, agents)
         if _profile_snapshot(home) != before:
             mark_restart(home)
+        self._probe_gmail_tools(home)
+
+    def _probe_gmail_tools(self, home: Path) -> None:
+        from hermes_swarm.gmail_connect import write_gmail_public
+        from hermes_swarm.gmail_mcp import SOCKET_NAME, probe_gmail_bridge
+
+        status = self._gmail_status()
+        try:
+            loaded = probe_gmail_bridge(Path(home) / "swarm-bot" / SOCKET_NAME)
+        except Exception:
+            loaded = False
+        status["tools"] = "ok" if loaded else "not_loading"
+        try:
+            write_gmail_public(Path(home), status)
+        except OSError:
+            return
 
     def _disconnect_gmail(self) -> None:
         from hermes_swarm.gmail_connect import disconnect_gmail
 
-        disconnect_gmail(self._tokens(), getattr(self, "urlopen", urllib.request.urlopen), self._home())
+        home = self._home()
+        disconnect_gmail(self._tokens(), getattr(self, "urlopen", urllib.request.urlopen), home)
         catalog = self._catalog()
         if "gmail" in catalog.connections:
             conn = catalog._get("gmail")
             conn.enabled = False
             catalog.save()
+        from hermes_swarm.gmail_connect import write_gmail_public
+
+        try:
+            write_gmail_public(home, {"state": "disconnected", "email": "", "tools": ""})
+        except OSError:
+            pass
         self._json(200, {"ok": True, "gmail": self._gmail_status()})
 
     def _gmail_owner_id(self) -> str:
@@ -3885,7 +3996,15 @@ class BotHandler(BaseHTTPRequestHandler):
         if code and code in "/?conexoes=1":
             self._redirect(failed)
             return
-        self._redirect("/?conexoes=1")
+        back = pending.get("return_to") if isinstance(pending.get("return_to"), dict) else {}
+        label = connection[:1].upper() + connection[1:] if connection else "Account"
+        if back.get("agent"):
+            self._post_session_note(
+                str(back.get("agent") or ""),
+                str(back.get("session") or ""),
+                f"{label} connected. You can ask about it now.",
+            )
+        self._redirect(self._chat_return(back) or "/?conexoes=1")
 
     def _mcp_oauth_callback(self, server_id: str) -> None:
         from hermes_swarm.oauth_dcr import AuthServer, exchange_code
@@ -3925,7 +4044,15 @@ class BotHandler(BaseHTTPRequestHandler):
         except Exception:
             self._redirect(failed)
             return
-        self._redirect("/?apps=1")
+        back = pending.get("return_to") if isinstance(pending.get("return_to"), dict) else {}
+        label = connection[:1].upper() + connection[1:] if connection else "Account"
+        if back.get("agent"):
+            self._post_session_note(
+                str(back.get("agent") or ""),
+                str(back.get("session") or ""),
+                f"{label} connected. You can ask about it now.",
+            )
+        self._redirect(self._chat_return(back) or "/?apps=1")
 
     def _nous_apps(self) -> None:
         from hermes_swarm.nous_connectors import NousError, list_apps, public_apps
@@ -3947,6 +4074,17 @@ class BotHandler(BaseHTTPRequestHandler):
             self._json(200, connect_status(self._home(), app, getattr(self, "nous_runner", None)))
         except NousError as exc:
             raise BotUIError(str(exc)) from exc
+
+    def _connected_note(self) -> None:
+        body = self._read_json()
+        service = str(body.get("service") or "").strip().lower()
+        if not re.fullmatch(r"[a-z][a-z0-9-]{1,40}", service):
+            raise BotUIError("unknown connection")
+        agent = str(body.get("agent") or "").strip()
+        session = str(body.get("session") or "").strip()
+        label = "Gmail" if service == "gmail" else service[:1].upper() + service[1:]
+        self._post_session_note(agent, session, f"{label} connected. You can ask about it now.")
+        self._json(200, {"ok": True})
 
     def _nous_connect(self) -> None:
         from hermes_swarm.nous_connectors import NousError, begin_connect

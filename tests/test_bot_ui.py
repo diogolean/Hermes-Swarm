@@ -787,6 +787,6 @@ def test_owner_session_lasts_thirty_days_and_sign_out_revokes_it(tmp_path: Path)
         assert "Hermes skills" not in script
         assert '"Custom"' in script
         assert '"Native"' in script
-        assert 'const CACHE = "swarm-bot-41"' in worker
+        assert 'const CACHE = "swarm-bot-42"' in worker
     finally:
         server.shutdown()

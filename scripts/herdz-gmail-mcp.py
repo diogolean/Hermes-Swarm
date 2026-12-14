@@ -35,9 +35,12 @@ def main() -> int:
         return 1
 
     def outbound() -> None:
+        # os.read returns as soon as a line is available. A buffered read(65536)
+        # waits for 64 KiB or EOF, so a newline initialize never reaches the socket.
+        fd = sys.stdin.buffer.fileno()
         try:
             while True:
-                chunk = sys.stdin.buffer.read(65536)
+                chunk = os.read(fd, 65536)
                 if not chunk:
                     break
                 sock.sendall(chunk)

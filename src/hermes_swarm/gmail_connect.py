@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -70,6 +72,42 @@ def consume_grant(store: TokenStore) -> tuple[str, bool]:
     return str(raw.get("agent") or "").strip(), bool(raw.get("only"))
 
 
+def consume_return(store: TokenStore) -> dict:
+    """Return and clear the chat the operator should land in after Gmail connects."""
+    raw = store.get("gmail:return") or {}
+    store.delete("gmail:return")
+    return clean_return(raw)
+
+
+def clean_return(value: object) -> dict:
+    """Keep only a profile id and a session id. Nothing else rides in OAuth state."""
+    if not isinstance(value, dict):
+        return {}
+    agent = str(value.get("agent") or "").strip()
+    session = str(value.get("session") or "").strip()
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,40}", agent):
+        agent = ""
+    if not session or len(session) > 160 or not re.fullmatch(r"[A-Za-z0-9._:-]+", session):
+        session = ""
+    if not agent and not session:
+        return {}
+    return {"agent": agent, "session": session}
+
+
+def write_gmail_public(home: Path, status: dict) -> None:
+    """Publish connection state the gateway plugin can read. Tokens stay in the store."""
+    folder = Path(home) / "swarm-bot"
+    folder.mkdir(parents=True, exist_ok=True)
+    public = {
+        "state": str(status.get("state") or "disconnected"),
+        "email": str(status.get("email") or "")[:200],
+        "tools": str(status.get("tools") or ""),
+    }
+    path = folder / "gmail-status.json"
+    path.write_text(json.dumps(public) + "\n", encoding="utf-8")
+    os.chmod(path, 0o644)
+
+
 def account_is_connected(path: Path) -> bool:
     """True when a refresh token is stored and Google has not revoked it."""
     file_path = Path(path)
@@ -90,6 +128,7 @@ def begin_gmail(
     *,
     grant_agent: str = "",
     grant_only: bool = False,
+    return_to: dict | None = None,
 ) -> str:
     """Store PKCE state and return the Google consent URL. The secret stays out of the URL."""
     client_id = (client_id or "").strip()
@@ -116,6 +155,7 @@ def begin_gmail(
             "connection": "gmail",
             "grant_agent": (grant_agent or "").strip(),
             "grant_only": bool(grant_only and grant_agent),
+            "return_to": clean_return(return_to),
         },
     )
     return url
@@ -178,6 +218,11 @@ def finish_gmail(
         store.put("gmail:grant", {"agent": grant, "only": bool(pending.get("grant_only"))})
     else:
         store.delete("gmail:grant")
+    back = clean_return(pending.get("return_to"))
+    if back:
+        store.put("gmail:return", back)
+    else:
+        store.delete("gmail:return")
     if home is not None:
         remove_plaintext_google_token(home)
     return email

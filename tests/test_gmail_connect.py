@@ -6,6 +6,7 @@ import base64
 import hashlib
 import io
 import json
+import os
 import socket
 import threading
 import time
@@ -560,6 +561,174 @@ def test_socket_lists_tools_without_tokens(tmp_path: Path):
     assert b"gmail_send" in data
     assert REFRESH.encode() not in data
     assert b"web-secret" not in data
+    from hermes_swarm.gmail_mcp import probe_gmail_bridge
+
+    assert probe_gmail_bridge(sock_path) is True
+
+
+def test_socket_speaks_newline_json(tmp_path: Path):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.yaml").write_text("mcp_servers: {}\n", encoding="utf-8")
+    start_gmail_mcp(home, tmp_path / "tokens.bin", tmp_path / "connections.json", lambda: None, lambda *args, **kwargs: None)
+    sock_path = home / "swarm-bot" / "gmail-mcp.sock"
+    for _ in range(50):
+        if sock_path.exists():
+            break
+        time.sleep(0.02)
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.settimeout(2)
+    client.connect(str(sock_path))
+    client.sendall(b'{"profile":"general"}\n')
+    client.sendall(b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n')
+    line = b""
+    while b"\n" not in line:
+        chunk = client.recv(65536)
+        assert chunk
+        line += chunk
+    assert b"Content-Length:" not in line
+    assert b"herdz-gmail" in line
+    client.sendall(b'{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n')
+    listed = b""
+    while b"gmail_search" not in listed:
+        chunk = client.recv(65536)
+        assert chunk
+        listed += chunk
+    client.close()
+    assert listed.strip().startswith(b"{")
+    assert b"\n" in listed
+    assert REFRESH.encode() not in listed
+
+
+def test_missing_bridge_is_not_loaded(tmp_path: Path):
+    from hermes_swarm.gmail_mcp import probe_gmail_bridge
+
+    assert probe_gmail_bridge(tmp_path / "missing.sock") is False
+
+
+def test_stdio_client_lists_gmail_tools(tmp_path: Path):
+    import subprocess
+    import sys
+
+    pkg = Path("/tmp/mcp-pkg")
+    if not (pkg / "mcp" / "client" / "stdio.py").is_file():
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "--quiet", "mcp>=1.0", "-t", str(pkg)])
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.yaml").write_text("mcp_servers: {}\n", encoding="utf-8")
+    start_gmail_mcp(home, tmp_path / "tokens.bin", tmp_path / "connections.json", lambda: None, lambda *args, **kwargs: None)
+    sock_path = home / "swarm-bot" / "gmail-mcp.sock"
+    for _ in range(50):
+        if sock_path.exists():
+            break
+        time.sleep(0.02)
+    script = Path(__file__).resolve().parents[1] / "scripts" / "herdz-gmail-mcp.py"
+    code = """
+import asyncio, os, sys
+from mcp.client.stdio import StdioServerParameters, stdio_client
+from mcp import ClientSession
+
+async def main():
+    params = StdioServerParameters(
+        command=sys.argv[1],
+        args=[sys.argv[2], "--profile", "general"],
+        env={**os.environ, "HERDZ_GMAIL_SOCK": sys.argv[3]},
+    )
+    async with stdio_client(params) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            listed = await session.list_tools()
+            print("\\n".join(sorted(tool.name for tool in listed.tools)))
+
+asyncio.run(main())
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code, sys.executable, str(script), str(sock_path)],
+        cwd="/tmp",
+        env={"PYTHONPATH": str(pkg), "PATH": os.environ.get("PATH", "")},
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "gmail_search" in result.stdout
+    assert "gmail_send" in result.stdout
+    assert REFRESH not in result.stdout + result.stderr
+
+
+def test_gmail_oauth_returns_to_the_chat(tmp_path: Path):
+    import sqlite3
+
+    def opener(request, timeout=20):
+        del timeout
+        url = request.full_url
+        if url.startswith("https://oauth2.googleapis.com/token"):
+            return _Response(
+                json.dumps(
+                    {
+                        "access_token": ACCESS,
+                        "refresh_token": REFRESH,
+                        "expires_in": 3600,
+                        "scope": "openid email https://www.googleapis.com/auth/gmail.readonly",
+                    }
+                ).encode()
+            )
+        if url.startswith("https://www.googleapis.com/oauth2/v3/userinfo"):
+            return _Response(json.dumps({"email": EMAIL, "email_verified": True}).encode())
+        raise AssertionError(url)
+
+    home = _home(tmp_path)
+    connection = sqlite3.connect(home / "state.db")
+    connection.execute("create table messages (id integer primary key autoincrement, session_id text, role text, content text, timestamp real, active integer)")
+    connection.execute("create table sessions (id text primary key, source text, profile_name text)")
+    connection.commit()
+    connection.close()
+    server = make_server(
+        "127.0.0.1",
+        0,
+        AgentDirectory(tmp_path / "agents.json", tmp_path / "sessions.json"),
+        "ui-pass",
+        b"session-secret",
+        "http://127.0.0.1:9",
+        "",
+        Catalog(tmp_path / "connections.json"),
+        hermes_home=home,
+        token_store=tmp_path / "tokens.bin",
+        secret_values=_values,
+        urlopen=opener,
+    )
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    try:
+        cookie = _login(port)
+        body = json.dumps({"agent": "general", "return_to": {"agent": "general", "session": "swarm-general"}}).encode()
+        status, payload, _headers = _http(
+            port,
+            "POST",
+            "/api/connections/gmail/connect",
+            body,
+            {"Content-Type": "application/json", "Cookie": cookie, **PUBLIC_HEADERS},
+        )
+        assert status == 200
+        state = parse_qs(urlparse(json.loads(payload.decode())["authorize_url"]).query)["state"][0]
+        status, _body, headers = _http(
+            port,
+            "GET",
+            "/oauth/google/callback?code=" + CODE + "&state=" + state,
+            headers=PUBLIC_HEADERS,
+        )
+        assert status == 302
+        assert headers["location"] == "/?chat=1&agent=general"
+        rows = sqlite3.connect(home / "state.db").execute("select role, content from messages").fetchall()
+        text = " ".join(item[1] for item in rows)
+        assert f"Gmail connected ({EMAIL}). You can ask about your email now." in text
+        status_file = json.loads((home / "swarm-bot" / "gmail-status.json").read_text(encoding="utf-8"))
+        assert status_file["state"] == "connected"
+        assert status_file["email"] == EMAIL
+        assert status_file["tools"] == "ok"
+        assert "Connected, but agent tools not loading" in (Path(__file__).resolve().parents[1] / "web" / "swarm-bot" / "app.js").read_text(encoding="utf-8")
+    finally:
+        server.shutdown()
 
 
 def test_callback_refuses_a_reused_state(tmp_path: Path):
