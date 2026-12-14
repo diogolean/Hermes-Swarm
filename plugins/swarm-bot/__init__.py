@@ -255,51 +255,92 @@ def _council_complete(provider: str, model: str, messages: list) -> dict:
 def _council_command(raw_args: str = "", **kwargs):
     del kwargs
     plan = _load_named("council.py", "swarm_bot_council_cmd")
+    selection = _load_named("selection.py", "swarm_bot_selection_council")
     try:
-        prompt = plan.parse_council_prompt("/council " + str(raw_args or "").strip())
-    except plan.CouncilError as exc:
+        parsed = selection.parse_command("/council " + str(raw_args or "").strip(), "council")
+    except selection.SelectionError as exc:
         return str(exc)
-    connected = {name for name in ("deepseek", "gemini", "openai", "openrouter", "deepinfra", "together") if _provider_key(name)}
-    models = plan.usable_models(connected)
-    members = plan.default_members(models)
+    if parsed is None:
+        return "Usage: /council <prompt>"
+    home = _hermes_home()
+    members = list(parsed["picks"])
     if not members:
-        return "No connected models for a council."
-    record = plan.run_council(prompt, members, plan.default_judge(models), _council_complete)
+        remembered = selection.load_last(home, "council")
+        if isinstance(remembered, dict) and isinstance(remembered.get("picks"), list):
+            members = remembered["picks"]
+    if not members:
+        return "Add members, for example /council @research model:deepseek-flash <prompt>"
+    judge = {"provider": "deepseek", "id": "deepseek-flash", "label": "DeepSeek V4 Flash"}
+    if isinstance(selection.load_last(home, "council").get("tail"), dict):
+        judge = selection.load_last(home, "council")["tail"] or judge
+    record = plan.run_council(str(parsed["prompt"]), members, judge, _council_complete)
     plan.save_council(_hermes_home(), record)
     return f"Council finished.\n\n{plan.marker(record['id'])}"
 
 
 def _swarm_command(ctx):
     def handler(raw_args: str = "", **kwargs):
-        del kwargs
+        del ctx, kwargs
         plan = _load_swarm_plan()
+        selection = _load_named("selection.py", "swarm_bot_selection_cmd")
         try:
-            goal = plan.parse_swarm_goal("/swarm " + str(raw_args or "").strip())
-        except plan.SwarmError as exc:
+            parsed = selection.parse_command("/swarm " + str(raw_args or "").strip(), "swarm")
+        except selection.SelectionError as exc:
             return str(exc)
-        parent = "general"
+        if not parsed or not parsed.get("picks"):
+            # No parent agent is available inside a slash-command handler, so
+            # delegate_task cannot be dispatched here. Return None so the
+            # gateway can continue this as a normal turn; pre_llm_call adds
+            # the playbook. Do not save a record that stays "thinking".
+            return None
         home = _hermes_home()
-        requested = os.environ.get("HERDZ_SWARM_VERIFIER_MODEL", "").strip()
-        record = plan.new_swarm(parent, goal, plan.plan_from_decomposition(goal, parent, {}, verifier_model=requested))
-        plan.reject_blocked(record)
-        call = plan.fanout_call(record)
-        dispatch = getattr(ctx, "dispatch_tool", None)
-        if call.get("tasks") and callable(dispatch):
-            try:
-                plan.apply_delegate_result(record, dispatch("delegate_task", call), kind="workers")
-                workers = record.get("workers") or []
-                if workers and all(item.get("status") == "done" for item in workers):
-                    summaries = [str(item.get("output") or "") for item in workers]
-                    plan.apply_delegate_result(record, dispatch("delegate_task", plan.verifier_call(record, summaries)), kind="verifier")
-            except Exception as exc:
-                record["status"] = "error"
-                for worker in record.get("workers") or []:
-                    if worker.get("status") == "thinking":
-                        worker["status"] = "error"
-                        worker["log"] = f"delegate_task failed ({type(exc).__name__})"
+        goal = str(parsed["prompt"])
+        try:
+            allowed = selection.allowlist(home)
+            picks = [selection.normalize_pick(item, allowed) for item in parsed["picks"]]
+        except selection.SelectionError as exc:
+            return str(exc)
+        workers = []
+        for index, item in enumerate(picks, start=1):
+            workers.append(
+                {
+                    "id": f"w{index}",
+                    "kind": item["kind"],
+                    "title": item.get("label") or item["id"],
+                    "profile": item["id"] if item["kind"] == "agent" else "",
+                    "model": item["id"],
+                    "provider": item.get("provider") or "",
+                    "tools": item["kind"] == "agent",
+                    "status": "queued",
+                    "log": "Queued.",
+                    "output": "",
+                    "goal": goal,
+                    "context": "",
+                    "tokens": None,
+                    "cost": "",
+                }
+            )
+        record = plan.new_swarm("general", goal, plan.plan_from_decomposition(goal, "general", {"workers": []}))
+        record["workers"] = workers
+        caps = selection.limits(home)
+
+        def model_call(row: dict) -> dict:
+            return _council_complete(str(row.get("provider") or ""), str(row.get("model") or ""), [{"role": "user", "content": goal}])
+
+        def agent_call(row: dict) -> dict:
+            return selection.run_profile(str(row.get("profile") or ""), goal, allowed=allowed)
+
+        selection.run_queued(
+            workers,
+            model_call=model_call,
+            agent_call=agent_call,
+            parallel=caps["parallel"],
+            kanban_processes=caps["kanban_processes"],
+        )
+        if any(item.get("status") == "error" for item in workers):
+            record["status"] = "error"
         plan.save_swarm(home, record)
-        count = len(record.get("workers") or [])
-        return f"Swarm started. {count} workers, then a verifier, then the synthesis.\n\n{plan.marker(record['id'])}"
+        return f"Swarm started. {len(workers)} selected. Profile runs use hermes -p. Bare models have no tools.\n\n{plan.marker(record['id'])}"
 
     return handler
 

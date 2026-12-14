@@ -159,12 +159,14 @@
                 <button id="swarm-arm" class="qa-arm" type="button" aria-pressed="false" title="Next message starts a swarm">Swarm</button>
                 <div class="qa-arm-wrap">
                   <button id="council-arm" class="qa-arm" type="button" aria-pressed="false" aria-expanded="false" title="Next message asks several models">Council</button>
-                  <div id="council-menu" class="qa-menu" hidden>
-                    <p class="qa-menu-hint">Up to 5 models. They answer separately.</p>
-                    <div id="council-models"></div>
-                    <label>Judge <select id="council-judge"></select></label>
-                    <label>Preset <select id="council-presets"><option value="">Current selection</option></select></label>
-                    <button id="council-save" type="button">Save preset</button>
+                  <div id="council-menu" class="qa-menu roster-menu" hidden>
+                    <p id="roster-hint" class="qa-menu-hint"></p>
+                    <div id="roster-rows"></div>
+                    <button id="roster-add" type="button">Add</button>
+                    <p id="roster-tail-label" class="qa-menu-hint">Judge</p>
+                    <div id="roster-tail"></div>
+                    <label>Preset <select id="roster-presets"><option value="">Current selection</option></select></label>
+                    <button id="roster-save" type="button">Save preset</button>
                   </div>
                 </div>
                 <div class="qa-arm-wrap">

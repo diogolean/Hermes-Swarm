@@ -7,6 +7,7 @@ synthesis the parent writes. Fan-out stays at or under three children.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -62,18 +63,37 @@ class SwarmError(ValueError):
     pass
 
 
+def _selection():
+    path = Path(__file__).resolve().with_name("selection.py")
+    spec = importlib.util.spec_from_file_location("swarm_bot_selection", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def swarm_turn_text(goal: str) -> str:
+    """Normal user turn. The profile agent calls delegate_task itself."""
+    return (
+        "Follow the swarm-playbook skill. Do not ask clarifying questions. "
+        "Decompose this goal and call delegate_task yourself with tasks, one shared group, "
+        "and an output_schema. Then check the results and write the synthesis.\n\n"
+        f"Goal: {goal}"
+    )
+
+
 def parse_swarm_goal(text: str) -> str | None:
     """Return the goal after ``/swarm``, or None when this is not a swarm."""
-    raw = (text or "").strip()
-    if not raw.lower().startswith("/swarm"):
+    if not (text or "").strip().lower().startswith("/swarm"):
         return None
-    rest = raw[6:].lstrip()
-    if rest.startswith("@"):
-        rest = rest.split(None, 1)[1] if " " in rest else ""
-    goal = rest.strip()
-    if not goal:
-        raise SwarmError("Usage: /swarm <goal>")
-    return goal
+    try:
+        parsed = _selection().parse_command(text, "swarm")
+    except Exception as exc:
+        raise SwarmError(str(exc)) from None
+    if parsed is None:
+        return None
+    return str(parsed["prompt"])
 
 
 def marker(swarm_id: str) -> str:
@@ -227,7 +247,7 @@ def plan_from_decomposition(goal: str, parent: str, raw: object, *, verifier_mod
         test_command = ""
     workers: list[dict[str, Any]] = []
     for item in incoming:
-        if not isinstance(item, dict) or len(workers) >= MAX_WORKERS:
+        if not isinstance(item, dict):
             continue
         reject_blocked(item)
         piece = str(item.get("goal") or item.get("title") or "").strip()
@@ -275,7 +295,7 @@ def plan_from_decomposition(goal: str, parent: str, raw: object, *, verifier_mod
         "goal": goal.strip(),
         "parent": parent_name,
         "group": "",
-        "workers": workers[:MAX_WORKERS],
+        "workers": workers,
         "verifier": {
             "id": "verifier",
             "title": "Verifier",
@@ -380,8 +400,6 @@ def fanout_call(plan: dict[str, Any]) -> dict[str, Any]:
                 "group": group,
             }
         )
-    if len(tasks) > MAX_WORKERS:
-        raise SwarmError("a swarm fans out to between 1 and 3 workers")
     return {"tasks": tasks}
 
 
@@ -416,11 +434,20 @@ def _usage(item: dict[str, Any]) -> tuple[dict[str, int] | None, str]:
 def apply_delegate_result(plan: dict[str, Any], result: object, *, kind: str = "workers") -> dict[str, Any]:
     """Fold a delegate_task result into worker, verifier, or synthesis rows."""
     payload = result if isinstance(result, dict) else _extract_json(str(result or ""))
-    rows = payload.get("results") if isinstance(payload.get("results"), list) else payload.get("tasks")
-    if not isinstance(rows, list):
-        if kind == "workers":
-            for worker in plan.get("workers") or []:
-                worker["log"] = _clean_display(str(worker.get("log") or "") + "\nHermes accepted the batch.")
+    error = ""
+    if isinstance(payload, dict) and payload.get("error"):
+        error = str(payload.get("error"))
+    rows = payload.get("results") if isinstance(payload, dict) and isinstance(payload.get("results"), list) else None
+    if rows is None and isinstance(payload, dict) and isinstance(payload.get("tasks"), list) and not error:
+        rows = payload.get("tasks")
+    if error or not isinstance(rows, list):
+        message = _clean_display(error or "delegate_task did not return worker results")
+        targets = plan.get("workers") if kind == "workers" else [plan.get("verifier") or {}]
+        for target in targets:
+            if isinstance(target, dict):
+                target["status"] = "error"
+                target["log"] = message
+        plan["status"] = "error"
         return plan
     targets = plan.get("workers") if kind == "workers" else [plan.get("verifier") or {}]
     for index, item in enumerate(rows):

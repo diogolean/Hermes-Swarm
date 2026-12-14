@@ -9,11 +9,11 @@ runs the calls here with keys the install already has.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import secrets
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
 
@@ -41,17 +41,26 @@ class CouncilError(ValueError):
     pass
 
 
+def _selection():
+    path = Path(__file__).resolve().with_name("selection.py")
+    spec = importlib.util.spec_from_file_location("swarm_bot_selection_for_council", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def parse_council_prompt(text: str) -> str | None:
-    raw = (text or "").strip()
-    if not raw.lower().startswith("/council"):
+    if not (text or "").strip().lower().startswith("/council"):
         return None
-    rest = raw[8:].lstrip()
-    if rest.startswith("@"):
-        rest = rest.split(None, 1)[1] if " " in rest else ""
-    prompt = rest.strip()
-    if not prompt:
-        raise CouncilError("Usage: /council <prompt>")
-    return prompt
+    try:
+        parsed = _selection().parse_command(text, "council")
+    except Exception as exc:
+        raise CouncilError(str(exc)) from None
+    if parsed is None:
+        return None
+    return str(parsed["prompt"])
 
 
 def marker(council_id: str) -> str:
@@ -63,7 +72,7 @@ def usable_models(connected: set[str]) -> list[dict[str, Any]]:
     return [dict(row) for row in CANDIDATES if row["provider"] in names]
 
 
-def default_members(models: list[dict[str, Any]], count: int = MAX_MEMBERS) -> list[dict[str, Any]]:
+def default_members(models: list[dict[str, Any]], count: int | None = None) -> list[dict[str, Any]]:
     picked = []
     seen = set()
     for row in models:
@@ -72,7 +81,7 @@ def default_members(models: list[dict[str, Any]], count: int = MAX_MEMBERS) -> l
             continue
         seen.add(key)
         picked.append({"provider": row["provider"], "id": row["id"], "label": row["label"]})
-        if len(picked) >= count:
+        if count is not None and len(picked) >= count:
             break
     return picked
 
@@ -158,11 +167,20 @@ def run_council(
     complete: Callable[[str, str, list[dict[str, str]]], dict[str, Any]],
 ) -> dict[str, Any]:
     """Run members with at most three calls in flight, then one judge."""
-    chosen = [_slot(item) for item in members if _slot(item)["provider"] and _slot(item)["id"]]
-    if not chosen:
-        raise CouncilError("choose at least one model")
-    if len(chosen) > MAX_MEMBERS:
-        chosen = chosen[:MAX_MEMBERS]
+    rows: list[dict[str, Any]] = []
+    for item in members:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("kind") or "") == "agent" or item.get("agent"):
+            name = str(item.get("id") or item.get("agent") or "").strip().lower()
+            if name:
+                rows.append({"kind": "agent", "id": name, "provider": "", "label": str(item.get("label") or name), "status": "queued", "output": "", "error": "", "log": "Queued.", "tokens": None, "cost": ""})
+            continue
+        slot = _slot(item)
+        if slot["id"]:
+            rows.append({**slot, "kind": "model", "status": "queued", "output": "", "error": "", "log": "Queued.", "tokens": None, "cost": ""})
+    if not rows:
+        raise CouncilError("choose at least one model or agent")
     judge_slot = _slot(judge) if judge else {}
     if not judge_slot.get("id"):
         judge_slot = {"provider": "deepseek", "id": "deepseek-flash", "label": "DeepSeek V4 Flash"}
@@ -188,8 +206,22 @@ def run_council(
             "cost": str(result.get("cost") or ""),
         }
 
-    with ThreadPoolExecutor(max_workers=CONCURRENCY) as pool:
-        finished = list(pool.map(one, chosen))
+    selection = _selection()
+
+    def model_call(row: dict[str, Any]) -> dict[str, Any]:
+        return one(row)
+
+    def agent_call(row: dict[str, Any]) -> dict[str, Any]:
+        return selection.run_profile(str(row.get("id") or ""), prompt, allowed=selection.allowlist(None))
+
+    selection.run_queued(
+        rows,
+        model_call=model_call,
+        agent_call=agent_call,
+        parallel=CONCURRENCY,
+        kanban_processes=selection.DEFAULT_KANBAN,
+    )
+    finished = rows
     try:
         judged = complete(judge_slot["provider"], judge_slot["id"], _judge_prompt(prompt, finished)) or {}
     except Exception as exc:
@@ -349,7 +381,7 @@ def save_preset(home: Path, name: str, members: list[dict[str, Any]], judge: dic
     if not clean:
         raise CouncilError("name the preset")
     rows = [item for item in load_presets(home) if str(item.get("name") or "") != clean]
-    rows.insert(0, {"name": clean, "members": [_slot(item) for item in members][:MAX_MEMBERS], "judge": _slot(judge)})
+    rows.insert(0, {"name": clean, "members": members, "judge": judge if isinstance(judge, dict) else _slot(judge)})
     path = presets_path(home)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"presets": rows[:12]}, indent=2) + "\n", encoding="utf-8")

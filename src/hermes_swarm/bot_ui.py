@@ -1800,6 +1800,7 @@ class BotHandler(BaseHTTPRequestHandler):
         body = self._read_json()
         self._qa_this_turn = bool(body.get("qa"))
         self._council_pick = body.get("council") if isinstance(body.get("council"), dict) else None
+        self._swarm_pick = body.get("swarm") if isinstance(body.get("swarm"), dict) else None
         return (
             str(body.get("agent") or ""),
             str(body.get("message") or "").strip(),
@@ -2188,7 +2189,8 @@ class BotHandler(BaseHTTPRequestHandler):
         self._json(200, {"council": record})
 
     def _council_models(self) -> None:
-        from hermes_swarm.council import default_judge, default_members, load_presets, models_for
+        from hermes_swarm.council import load_presets, models_for
+        from hermes_swarm.roster import allowlist, limits, load_last
 
         home = getattr(self, "hermes_home", None)
         models = models_for(home) if home is not None else []
@@ -2196,8 +2198,9 @@ class BotHandler(BaseHTTPRequestHandler):
             200,
             {
                 "models": models,
-                "defaults": default_members(models),
-                "judge": default_judge(models),
+                "agents": [{"id": name, "label": name} for name in (allowlist(home) if home is not None else ())],
+                "limits": limits(home),
+                "last": {"council": load_last(home, "council") if home is not None else {}, "swarm": load_last(home, "swarm") if home is not None else {}},
                 "presets": load_presets(home) if home is not None else [],
             },
         )
@@ -2227,44 +2230,92 @@ class BotHandler(BaseHTTPRequestHandler):
         self._json(200, {"presets": rows})
 
     def _council_turn(self, profile: str, message: str, progress: str, home) -> dict | None:
-        from hermes_swarm.council import (
-            CouncilError,
-            default_judge,
-            default_members,
-            marker,
-            models_for,
-            panel_complete,
-            parse_council_prompt,
-            run_council,
-            save_council,
-        )
+        import threading
 
+        from hermes_swarm.council import marker, panel_complete, save_council
+        from hermes_swarm.roster import SelectionError, limits, picks_from, run_profile, run_queued
+
+        pick = getattr(self, "_council_pick", None) or {}
         try:
-            prompt = parse_council_prompt(message)
-        except CouncilError as exc:
+            prompt, members = picks_from(message, "council", pick, home, "council")
+        except SelectionError as exc:
             raise BotUIError(str(exc)) from None
         if prompt is None:
             return None
         if home is None:
             raise BotUIError("profile home is not configured")
-        models = models_for(home)
-        pick = getattr(self, "_council_pick", None) or {}
-        members = pick.get("members") if isinstance(pick.get("members"), list) else []
+        if not members:
+            members = [{"kind": "agent", "id": profile if profile != "captain-first-mate" else "general", "label": profile}]
+        rows = []
+        for index, item in enumerate(members, start=1):
+            kind = item.get("kind") or "model"
+            rows.append(
+                {
+                    "id": item.get("id") or f"m{index}",
+                    "kind": kind,
+                    "provider": item.get("provider") or "",
+                    "label": item.get("label") or item.get("id"),
+                    "status": "queued",
+                    "output": "",
+                    "error": "",
+                    "log": "Queued.",
+                    "tokens": None,
+                    "cost": "",
+                }
+            )
         judge = pick.get("judge") if isinstance(pick.get("judge"), dict) else {}
-        if not members:
-            members = default_members(models)
-        if not judge:
-            judge = default_judge(models)
-        if not members:
-            raise BotUIError("No connected models for a council. Connect a provider key first.")
-
-        def complete(provider: str, model: str, messages: list) -> dict:
-            return panel_complete(home, provider, model, messages)
-
-        record = run_council(prompt, members, judge, complete)
-        record["agent"] = profile
+        record = {
+            "id": "c" + __import__("secrets").token_hex(5),
+            "agent": profile,
+            "prompt": prompt,
+            "status": "queued",
+            "members": rows,
+            "judge": {"id": judge.get("id") or "", "provider": judge.get("provider") or "", "label": judge.get("label") or judge.get("id") or "Judge", "kind": judge.get("kind") or "model", "status": "queued", "output": "", "agreements": [], "disagreements": [], "tokens": None, "cost": "", "error": ""},
+        }
         save_council(home, record)
-        reply = f"Council finished.\n\n{marker(record['id'])}"
+        caps = limits(home)
+
+        def work() -> None:
+            def on_update() -> None:
+                save_council(home, record)
+
+            def model_call(row: dict) -> dict:
+                return panel_complete(home, str(row.get("provider") or ""), str(row.get("id") or ""), [{"role": "user", "content": prompt}])
+
+            def agent_call(row: dict) -> dict:
+                return run_profile(str(row.get("id") or ""), prompt)
+
+            run_queued(rows, model_call=model_call, agent_call=agent_call, parallel=caps["parallel"], kanban_processes=caps["kanban_processes"], on_update=on_update)
+            if os.environ.get("HERDZ_PROFILE_RUNNER") == "skip":
+                record["status"] = "done"
+                record["judge"]["status"] = "done"
+                save_council(home, record)
+                return
+            lines = [f"{row.get('label')}: {row.get('output') or row.get('error') or ''}" for row in rows]
+            judged = panel_complete(
+                home,
+                str(judge.get("provider") or "deepseek"),
+                str(judge.get("id") or "deepseek-flash"),
+                [{"role": "user", "content": "Reply with JSON only: {\"agreements\":[],\"disagreements\":[],\"answer\":\"\"}\n\n" + "\n".join(lines)}],
+            )
+            import json as _json
+
+            try:
+                parsed = _json.loads(str(judged.get("text") or "").strip())
+            except _json.JSONDecodeError:
+                parsed = {}
+            if not isinstance(parsed, dict):
+                parsed = {}
+            record["judge"]["agreements"] = parsed.get("agreements") if isinstance(parsed.get("agreements"), list) else []
+            record["judge"]["disagreements"] = parsed.get("disagreements") if isinstance(parsed.get("disagreements"), list) else []
+            record["judge"]["output"] = str(parsed.get("answer") or judged.get("text") or "")
+            record["judge"]["status"] = "done" if record["judge"]["output"] else "error"
+            record["judge"]["cost"] = str(judged.get("cost") or "")
+            record["status"] = record["judge"]["status"]
+            save_council(home, record)
+
+        threading.Thread(target=work, daemon=True).start()
+        reply = f"Council started. {len(rows)} members, then a judge. Extra rows wait their turn.\n\n{marker(record['id'])}"
         from hermes_swarm.hermes_transcript import append_turn, bind_thread, db_for_profile, resolve_chat_target
 
         agent = self.directory.agents[profile]
@@ -2294,55 +2345,112 @@ class BotHandler(BaseHTTPRequestHandler):
             raise BotUIError("swarm not found")
         self._json(200, {"swarm": public_swarm(record)})
 
-    def _swarm_turn(self, profile: str, message: str, progress: str, home) -> dict | None:
-        """Start a swarm from ``/swarm``. Returns None for an ordinary chat."""
-        from hermes_swarm.swarm import (
-            SwarmError,
-            WORKER_MODEL,
-            decomposition_prompt,
-            marker,
-            open_swarm,
-            parse_swarm_goal,
-        )
+    def _swarm_handoff(self, message: str, home) -> str | None:
+        """Plain ``/swarm`` becomes a normal turn so the agent calls delegate_task."""
+        from hermes_swarm.roster import SelectionError, load_last, parse_command
+        from hermes_swarm.swarm import swarm_turn_text
 
         try:
-            goal = parse_swarm_goal(message)
-        except SwarmError as exc:
+            parsed = parse_command(message, "swarm")
+        except SelectionError as exc:
+            raise BotUIError(str(exc)) from None
+        if parsed is None or parsed.get("picks"):
+            return None
+        posted = getattr(self, "_swarm_pick", None) or {}
+        if isinstance(posted, dict) and (posted.get("workers") or posted.get("verifier")):
+            return None
+        remembered = load_last(home, "swarm") if home is not None else {}
+        if isinstance(remembered, dict) and remembered.get("picks"):
+            return None
+        return swarm_turn_text(str(parsed["prompt"]))
+
+    def _swarm_turn(self, profile: str, message: str, progress: str, home) -> dict | None:
+        """Start a swarm from ``/swarm``. Returns None for an ordinary chat."""
+        import threading
+
+        from hermes_swarm.council import panel_complete
+        from hermes_swarm.roster import SelectionError, limits, picks_from, run_profile, run_queued
+        from hermes_swarm.swarm import WORKER_MODEL, marker, new_swarm, plan_from_decomposition, save_swarm
+
+        body = getattr(self, "_swarm_pick", None) or {}
+        swarm_body = {"workers": body.get("workers"), "verifier": body.get("verifier")} if isinstance(body, dict) else {}
+        try:
+            goal, picks = picks_from(message, "swarm", swarm_body, home, "swarm")
+        except SelectionError as exc:
             raise BotUIError(str(exc)) from None
         if goal is None:
             return None
-        raw = ""
-        if self.api_key and home is not None and profile in self.directory.agents:
-            try:
-                produced = answer_agent(
-                    self.directory,
-                    home,
-                    self.directory.agents[profile],
-                    decomposition_prompt(goal),
-                    api_base=self.api_base,
-                    api_key=self.api_key,
-                    opener=getattr(self, "urlopen", urllib.request.urlopen),
-                    session_key=f"panel:{profile}",
-                    principal_model=WORKER_MODEL,
-                    record=False,
-                    include_history=False,
-                )
-                raw = str(produced.get("reply") or "")
-            except Exception:
-                raw = ""
         if home is None:
             raise BotUIError("profile home is not configured")
-        record = open_swarm(home, profile, goal, raw)
-        from hermes_swarm.council import panel_complete
-        from hermes_swarm.swarm import run_analysis, save_swarm
-
-        def complete(provider: str, model_name: str, messages: list) -> dict:
-            return panel_complete(home, provider, model_name, messages)
-
-        run_analysis(record, complete)
+        if not picks:
+            picks = [{"kind": "agent", "id": profile if profile != "captain-first-mate" else "general", "label": profile}]
+        plan = plan_from_decomposition(goal, profile, {"workers": []})
+        workers = []
+        for index, item in enumerate(picks, start=1):
+            kind = item.get("kind") or "model"
+            workers.append(
+                {
+                    "id": f"w{index}",
+                    "kind": kind,
+                    "title": item.get("label") or item.get("id"),
+                    "profile": item.get("id") if kind == "agent" else "",
+                    "goal": goal,
+                    "context": "Use this profile's tools and SOUL." if kind == "agent" else "Answer with no tools.",
+                    "model": item.get("id"),
+                    "provider": item.get("provider") or "",
+                    "tools": kind == "agent",
+                    "status": "queued",
+                    "log": "Queued.",
+                    "output": "",
+                    "tokens": None,
+                    "cost": "",
+                }
+            )
+        plan["workers"] = workers
+        verifier = body.get("verifier") if isinstance(body.get("verifier"), dict) else {}
+        if verifier.get("id"):
+            plan["verifier"]["model"] = verifier.get("id")
+            plan["verifier"]["provider"] = verifier.get("provider") or ""
+            plan["verifier"]["kind"] = verifier.get("kind") or "model"
+            plan["verifier"]["title"] = verifier.get("label") or verifier.get("id")
+        plan["verifier"]["status"] = "queued"
+        plan["verifier"]["log"] = "Queued until the workers finish."
+        record = new_swarm(profile, goal, plan)
         save_swarm(home, record)
+        caps = limits(home)
+
+        def work() -> None:
+            def on_update() -> None:
+                save_swarm(home, record)
+
+            def model_call(row: dict) -> dict:
+                return panel_complete(home, str(row.get("provider") or ""), str(row.get("model") or ""), [{"role": "user", "content": goal}])
+
+            def agent_call(row: dict) -> dict:
+                return run_profile(str(row.get("profile") or row.get("title") or ""), goal)
+
+            run_queued(workers, model_call=model_call, agent_call=agent_call, parallel=caps["parallel"], kanban_processes=caps["kanban_processes"], on_update=on_update)
+            if os.environ.get("HERDZ_PROFILE_RUNNER") == "skip":
+                plan["verifier"]["status"] = "done"
+                record["status"] = "done"
+                save_swarm(home, record)
+                return
+            notes = "\n".join(f"- {row.get('title')}: {row.get('output') or row.get('error') or ''}" for row in workers)
+            if plan["verifier"].get("kind") == "agent":
+                checked = run_profile(str(plan["verifier"].get("profile") or plan["verifier"].get("title") or profile), "Check these results.\n" + notes)
+            else:
+                checked = panel_complete(home, str(plan["verifier"].get("provider") or "deepseek"), str(plan["verifier"].get("model") or WORKER_MODEL), [{"role": "user", "content": "Check these results.\n" + notes}])
+            plan["verifier"]["output"] = str(checked.get("text") or "")
+            plan["verifier"]["status"] = "done" if plan["verifier"]["output"] else "error"
+            plan["verifier"]["log"] = plan["verifier"]["output"] or str(checked.get("error") or "")
+            plan["synthesis"]["output"] = plan["verifier"]["output"]
+            plan["synthesis"]["status"] = plan["verifier"]["status"]
+            record["status"] = plan["verifier"]["status"]
+            save_swarm(home, record)
+
+        threading.Thread(target=work, daemon=True).start()
         reply = (
-            f"Swarm started. {len(record.get('workers') or [])} workers, then a verifier, then the synthesis.\n\n"
+            f"Swarm started. {len(workers)} workers, then a verifier, then the synthesis. Extra rows wait their turn.\n\n"
             f"{marker(record['id'])}"
         )
         from hermes_swarm.hermes_transcript import append_turn, bind_thread, db_for_profile, resolve_chat_target
@@ -2375,7 +2483,11 @@ class BotHandler(BaseHTTPRequestHandler):
         try:
             if profile not in self.directory.agents or (not message and not files and not staged):
                 raise BotUIError("agent and message are required")
-            council_reply = self._council_turn(profile, message, progress, home)
+            handoff = self._swarm_handoff(message, home)
+            if handoff:
+                message = handoff
+                operator_message = handoff
+            council_reply = None if handoff else self._council_turn(profile, message, progress, home)
             if council_reply is not None:
                 ok = True
                 model = str(council_reply.get("model") or "")

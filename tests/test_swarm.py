@@ -178,6 +178,89 @@ def test_config_script_is_idempotent_and_skips_captain(tmp_path: Path, monkeypat
     assert captain.read_bytes() == before
     backup = home / "config.yaml.herdz-swarm.bak"
     assert backup.is_file()
+    assert not (home / "profiles" / "captain-first-mate" / "config.yaml.herdz-swarm.bak").exists()
+    marked = home / "config.yaml"
+    marked.write_text(
+        "# keep this comment\n# hermes-swarm-provider: begin\nmodel:\n  provider: deepseek\n# hermes-swarm-provider: end\n\ndelegation:\n  max_concurrent_children: 1\n",
+        encoding="utf-8",
+    )
+    apply_home(home, verifier_model="deepseek-v4-pro")
+    kept = marked.read_text(encoding="utf-8")
+    assert "# keep this comment" in kept
+    assert "# hermes-swarm-provider: begin" in kept
+    assert "# hermes-swarm-provider: end" in kept
+    assert "max_concurrent_children: 3" in kept
+    assert captain.read_bytes() == before
+
+
+def test_delegate_error_is_not_treated_as_success():
+    from hermes_swarm.swarm import apply_delegate_result, plan_from_decomposition
+
+    plan = plan_from_decomposition("compare", "general", {})
+    apply_delegate_result(plan, {"error": "delegate_task requires a parent agent context."})
+    assert plan["status"] == "error"
+    assert all(worker["status"] == "error" for worker in plan["workers"])
+    assert "accepted" not in plan["workers"][0]["log"]
+    assert "parent agent context" in plan["workers"][0]["log"]
+
+
+def test_commented_gemini_key_is_not_usable(tmp_path: Path, monkeypatch):
+    from hermes_swarm.council import connected_providers
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "present-but-not-printed")
+    (tmp_path / ".env").write_text(
+        "DEEPSEEK_API_KEY=from-file\n# GEMINI_API_KEY=commented\n# GOOGLE_API_KEY=commented\n",
+        encoding="utf-8",
+    )
+    names = connected_providers(tmp_path)
+    assert "deepseek" in names
+    assert "gemini" not in names
+
+
+def test_plain_swarm_is_a_normal_turn():
+    from hermes_swarm.swarm import swarm_turn_text
+
+    text = swarm_turn_text("compare the notes")
+    assert "swarm-playbook" in text
+    assert "delegate_task" in text
+    assert "compare the notes" in text
+    assert "captain-first-mate" not in text
+
+
+def test_selection_accepts_agents_and_models_and_rejects_captain():
+    from hermes_swarm.roster import SelectionError, parse_command, run_queued
+
+    parsed = parse_command("/council @research @developer model:gemini-2.5-flash Which rollout is safer?", "council")
+    assert parsed["prompt"] == "Which rollout is safer?"
+    assert [item["id"] for item in parsed["picks"]] == ["research", "developer", "gemini-2.5-flash"]
+    assert parsed["picks"][0]["kind"] == "agent"
+    assert parsed["picks"][2]["kind"] == "model"
+    try:
+        parse_command("/swarm @captain-first-mate do it", "swarm")
+    except SelectionError as exc:
+        assert "captain-first-mate" in str(exc)
+    else:
+        raise AssertionError("captain should be rejected")
+    current = {"n": 0, "max": 0}
+    lock = __import__("threading").Lock()
+
+    def agent_call(row):
+        import time
+
+        with lock:
+            current["n"] += 1
+            current["max"] = max(current["max"], current["n"])
+        time.sleep(0.05)
+        with lock:
+            current["n"] -= 1
+        return {"text": row["id"], "error": ""}
+
+    rows = [{"kind": "agent", "id": name, "status": "queued", "log": "", "output": ""} for name in ("research", "developer", "media", "automation")]
+    run_queued(rows, model_call=lambda row: {}, agent_call=agent_call, parallel=3, kanban_processes=2)
+    assert current["max"] <= 2
+    assert all(row["status"] == "done" for row in rows)
 
 
 def test_council_members_do_not_see_each_other_and_stay_capped():
@@ -254,7 +337,7 @@ def test_panel_swarm_round_trip(tmp_path: Path):
     token = cookie.split(";", 1)[0]
     status, body, _cookie = call(
         "/api/chat",
-        {"agent": "research", "message": "/swarm compare the notes", "session": "panel:research"},
+        {"agent": "research", "message": "/swarm @research compare the notes", "session": "panel:research"},
         cookie=token,
         method="POST",
     )

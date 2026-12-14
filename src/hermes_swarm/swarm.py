@@ -39,6 +39,7 @@ marker = _planner.marker
 new_swarm = _planner.new_swarm
 parse_swarm_goal = _planner.parse_swarm_goal
 plan_from_decomposition = _planner.plan_from_decomposition
+swarm_turn_text = _planner.swarm_turn_text
 run_analysis = _planner.run_analysis
 public_swarm = _planner.public_swarm
 reject_blocked = _planner.reject_blocked

@@ -397,6 +397,7 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 .swarm-dot.is-yellow { background: #c9a227; }
 .swarm-dot.is-green { background: #2f7d4f; }
 .swarm-dot.is-red { background: #8d3b3b; }
+.swarm-dot.is-queued { background: transparent; border-color: #8a8a8a; }
 .swarm-log, .swarm-log-col pre {
   margin: 0 0 8px 16px; white-space: pre-wrap; color: #d5e4e2; font-size: 12px;
 }
@@ -414,7 +415,10 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 .council-block ul { margin: 0 0 8px; padding-left: 18px; }
 .council-member { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; width: 100%; text-align: left; border: 0; background: transparent; color: inherit; padding: 6px 0; cursor: pointer; }
 .council-member small { flex: 1 0 100%; color: #8aa; font-size: 12px; }
-.council-models label { display: flex; gap: 8px; align-items: center; margin: 4px 0; font-size: 12px; }
+.roster-menu { width: min(360px, 80vw); overflow: auto; }
+.roster-row, #roster-tail { display: flex; gap: 6px; align-items: center; margin: 6px 0; }
+.roster-row select, #roster-tail select { flex: 1 1 auto; min-width: 0; max-width: 46%; }
+.roster-row button, #roster-add, #roster-save { flex: 0 0 auto; }
 .connect-card header { margin-bottom: 6px; }
 .connect-card p { margin: 0 0 8px; color: #c9d7d6; }
 .restart-needed button { margin-left: 8px; }

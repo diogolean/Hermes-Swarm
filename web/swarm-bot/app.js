@@ -1126,6 +1126,7 @@ let swarmPoll = 0;
 function swarmDotClass(status) {
   if (status === "error") return "is-red";
   if (status === "done") return "is-green";
+  if (status === "queued") return "is-queued";
   return "is-yellow";
 }
 
@@ -1162,7 +1163,7 @@ function paintSwarm(node, swarm) {
 function swarmThinking(swarm) {
   if (!swarm || swarm.error) return false;
   const rows = [...(swarm.workers || []), swarm.verifier, swarm.synthesis].filter(Boolean);
-  return rows.some((row) => row.status === "thinking") || swarm.status === "thinking";
+  return rows.some((row) => row.status === "thinking" || row.status === "queued") || swarm.status === "thinking" || swarm.status === "queued";
 }
 
 async function hydrateSwarms() {
@@ -1229,7 +1230,10 @@ async function hydrateCouncils() {
   const nodes = [...document.querySelectorAll(".council-block[data-council]")];
   await Promise.all(nodes.map(async (node) => {
     const id = node.dataset.council || "";
-    if (!id || councilCache[id]) return;
+    if (!id) return;
+    const cached = councilCache[id];
+    const pending = cached && ((cached.members || []).some((row) => row.status === "queued" || row.status === "thinking") || cached.status === "queued" || cached.status === "thinking");
+    if (cached && !pending) return;
     try {
       const data = await api(`/api/council?id=${encodeURIComponent(id)}`);
       councilCache[id] = data.council;
@@ -2477,7 +2481,9 @@ async function sendComposerMessage(text, files) {
     $("swarm-arm").setAttribute("aria-pressed", "false");
     if ($("message")) $("message").placeholder = "Message";
   }
-  const councilPick = councilOn ? councilSelection() : null;
+  const rosterPick = (armed || councilOn) ? rosterSelection() : null;
+  const councilPick = councilOn ? { members: rosterPick.rows, judge: rosterPick.tail } : null;
+  const swarmPick = armed ? { workers: rosterPick.rows, verifier: rosterPick.tail } : null;
   if (councilOn && $("council-arm")) {
     $("council-arm").setAttribute("aria-pressed", "false");
     const menu = $("council-menu");
@@ -2572,6 +2578,7 @@ async function sendComposerMessage(text, files) {
         progress,
         qa: Boolean(state.agentModels.qa_enabled),
         council: councilPick,
+        swarm: swarmPick,
       }),
     });
     stop.done = true;
@@ -2836,88 +2843,193 @@ function pulseSendArrow() {
   window.setTimeout(() => send.classList.remove("is-pressed"), 200);
 }
 
-function councilSelection() {
-  const members = [...document.querySelectorAll("#council-models input:checked")].map((box) => ({
-    provider: box.dataset.provider,
-    id: box.dataset.model,
-    label: box.dataset.label,
-  }));
-  const judge = $("council-judge");
-  const option = judge && judge.selectedOptions ? judge.selectedOptions[0] : null;
-  return {
-    members: members.slice(0, 5),
-    judge: option ? { provider: option.dataset.provider, id: option.value, label: option.textContent } : null,
-  };
+let rosterCatalog = null;
+let rosterMode = "council";
+
+function rosterKey() {
+  return rosterMode === "swarm" ? "herdz-roster-swarm" : "herdz-roster-council";
 }
 
-async function loadCouncilModels() {
-  const host = $("council-models");
-  if (!host || host.dataset.ready === "1") return;
-  const data = await api("/api/council/models");
-  const models = data.models || [];
-  const defaults = new Set((data.defaults || []).map((row) => `${row.provider}:${row.id}`));
-  host.innerHTML = models.map((row) => {
-    const key = `${row.provider}:${row.id}`;
+function rosterChoices(kind) {
+  const rows = kind === "agent" ? (rosterCatalog.agents || []) : (rosterCatalog.models || []);
+  return rows.map((row) => {
+    const value = kind === "agent" ? row.id : `${row.provider}:${row.id}`;
     const note = row.free ? " · free" : "";
-    return `<label><input type="checkbox" data-provider="${escapeHtml(row.provider)}" data-model="${escapeHtml(row.id)}" data-label="${escapeHtml(row.label)}" ${defaults.has(key) ? "checked" : ""}>${escapeHtml(row.label + note)}</label>`;
-  }).join("") || `<p class="hint">No connected models.</p>`;
-  const judge = $("council-judge");
-  if (judge) {
-    judge.innerHTML = models.map((row) => `<option value="${escapeHtml(row.id)}" data-provider="${escapeHtml(row.provider)}" ${data.judge && data.judge.id === row.id ? "selected" : ""}>${escapeHtml(row.label)}</option>`).join("");
-  }
-  const presets = $("council-presets");
-  if (presets) {
-    presets.innerHTML = `<option value="">Current selection</option>` + (data.presets || []).map((row) => `<option value="${escapeHtml(row.name)}">${escapeHtml(row.name)}</option>`).join("");
-    presets.onchange = () => {
-      const preset = (data.presets || []).find((row) => row.name === presets.value);
-      if (!preset) return;
-      for (const box of host.querySelectorAll("input")) {
-        box.checked = (preset.members || []).some((item) => item.provider === box.dataset.provider && item.id === box.dataset.model);
-      }
-      if (judge && preset.judge) judge.value = preset.judge.id;
-    };
-  }
-  host.dataset.ready = "1";
+    return `<option value="${escapeHtml(value)}">${escapeHtml((row.label || row.id) + note)}</option>`;
+  }).join("");
 }
 
-$("council-arm")?.addEventListener("click", async () => {
-  const button = $("council-arm");
+function rosterPickFrom(kindSelect, choiceSelect) {
+  const kind = kindSelect.value;
+  const value = choiceSelect.value || "";
+  if (kind === "agent") return { kind, id: value, label: value };
+  const [provider, ...rest] = value.split(":");
+  return { kind, provider, id: rest.join(":"), label: choiceSelect.selectedOptions[0] ? choiceSelect.selectedOptions[0].textContent : value };
+}
+
+function fillRosterChoice(select, kind, pick) {
+  select.innerHTML = `<option value="">Choose</option>${rosterChoices(kind)}`;
+  if (!pick) return;
+  const value = kind === "agent" ? pick.id : `${pick.provider}:${pick.id}`;
+  if ([...select.options].some((option) => option.value === value)) select.value = value;
+}
+
+function rosterRow(pick) {
+  const kind = pick && pick.kind === "model" ? "model" : "agent";
+  const row = document.createElement("div");
+  row.className = "roster-row";
+  row.innerHTML = `<select class="roster-kind"><option value="agent">Agent</option><option value="model">Model</option></select><select class="roster-choice"></select><button type="button" data-roster-remove>Remove</button>`;
+  const kindSelect = row.querySelector(".roster-kind");
+  const choice = row.querySelector(".roster-choice");
+  kindSelect.value = kind;
+  fillRosterChoice(choice, kind, pick);
+  kindSelect.addEventListener("change", () => {
+    fillRosterChoice(choice, kindSelect.value, null);
+    rememberRoster();
+  });
+  choice.addEventListener("change", rememberRoster);
+  return row;
+}
+
+function rememberRoster() {
+  const pick = rosterSelection();
+  localStorage.setItem(rosterKey(), JSON.stringify(pick));
+}
+
+function rosterSelection() {
+  const rows = [...document.querySelectorAll("#roster-rows .roster-row")].map((row) => rosterPickFrom(row.querySelector(".roster-kind"), row.querySelector(".roster-choice"))).filter((row) => row.id);
+  const tailHost = $("roster-tail");
+  const tail = tailHost ? rosterPickFrom(tailHost.querySelector(".roster-kind"), tailHost.querySelector(".roster-choice")) : null;
+  return { rows, tail };
+}
+
+function paintRoster(saved) {
+  const host = $("roster-rows");
+  const tail = $("roster-tail");
+  if (!host || !tail || !rosterCatalog) return;
+  host.innerHTML = "";
+  const picks = (saved && saved.rows) || [];
+  (picks.length ? picks : [null]).forEach((pick) => host.append(rosterRow(pick)));
+  tail.innerHTML = `<select class="roster-kind"><option value="agent">Agent</option><option value="model">Model</option></select><select class="roster-choice"></select>`;
+  const kindSelect = tail.querySelector(".roster-kind");
+  const choice = tail.querySelector(".roster-choice");
+  const tailPick = (saved && saved.tail) || { kind: "model", provider: "deepseek", id: "deepseek-flash" };
+  kindSelect.value = tailPick.kind === "agent" ? "agent" : "model";
+  fillRosterChoice(choice, kindSelect.value, tailPick);
+  kindSelect.addEventListener("change", () => {
+    fillRosterChoice(choice, kindSelect.value, null);
+    rememberRoster();
+  });
+  choice.addEventListener("change", rememberRoster);
+}
+
+async function loadRoster() {
+  if (!rosterCatalog) rosterCatalog = await api("/api/council/models");
+  const caps = rosterCatalog.limits || { parallel: 3, kanban_processes: 2 };
+  const hint = $("roster-hint");
+  if (hint) hint.textContent = rosterMode === "swarm"
+    ? `Each row is an agent or a bare model. ${caps.kanban_processes} agents and ${caps.parallel} models run at once. The rest wait.`
+    : `Members answer separately. ${caps.kanban_processes} agents and ${caps.parallel} models run at once. The rest wait.`;
+  const label = $("roster-tail-label");
+  if (label) label.textContent = rosterMode === "swarm" ? "Verifier" : "Judge";
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(rosterKey()) || "null"); } catch (error) { saved = null; }
+  if (!saved || !saved.rows) saved = (rosterCatalog.last && rosterCatalog.last[rosterMode]) || null;
+  if (saved && saved.picks && !saved.rows) saved = { rows: saved.picks, tail: saved.tail };
+  paintRoster(saved);
+  const presets = $("roster-presets");
+  if (presets) {
+    presets.innerHTML = `<option value="">Current selection</option>` + (rosterCatalog.presets || []).map((row) => `<option value="${escapeHtml(row.name)}">${escapeHtml(row.name)}</option>`).join("");
+  }
+}
+
+function councilSelection() {
+  const pick = rosterSelection();
+  return { members: pick.rows, judge: pick.tail };
+}
+
+function placeRosterMenu() {
   const menu = $("council-menu");
-  const on = button.getAttribute("aria-pressed") !== "true";
-  button.setAttribute("aria-pressed", on ? "true" : "false");
-  button.setAttribute("aria-expanded", on ? "true" : "false");
-  if (menu) menu.hidden = !on;
-  if ($("swarm-arm") && on) $("swarm-arm").setAttribute("aria-pressed", "false");
-  if ($("message")) $("message").placeholder = on ? "Council prompt" : "Message";
-  if (on) {
-    try { await loadCouncilModels(); } catch (error) { $("info-error").textContent = error.message; }
-    $("message")?.focus();
-  }
-});
-$("council-save")?.addEventListener("click", async () => {
-  const name = window.prompt("Preset name");
-  if (!name) return;
-  const pick = councilSelection();
-  try {
-    await api("/api/council/presets", { method: "POST", body: JSON.stringify({ name, members: pick.members, judge: pick.judge }) });
-    const host = $("council-models");
-    if (host) host.dataset.ready = "";
-    await loadCouncilModels();
-  } catch (error) {
-    $("info-error").textContent = error.message;
-  }
-});
-$("swarm-arm")?.addEventListener("click", () => {
-  const button = $("swarm-arm");
-  const on = button.getAttribute("aria-pressed") !== "true";
-  button.setAttribute("aria-pressed", on ? "true" : "false");
-  if (on && $("council-arm")) {
+  const button = rosterMode === "swarm" ? $("swarm-arm") : $("council-arm");
+  if (!menu || !button || menu.hidden) return;
+  const rect = button.getBoundingClientRect();
+  const sidebar = $("info-panel");
+  const rightLimit = sidebar && !sidebar.hidden ? sidebar.getBoundingClientRect().left - 12 : window.innerWidth - 12;
+  const width = Math.min(420, Math.max(280, rightLimit - 12));
+  const left = Math.max(8, Math.min(rect.left, rightLimit - width));
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.width = `${Math.round(width)}px`;
+  menu.style.maxHeight = `${Math.max(220, rect.top - 16)}px`;
+  menu.style.overflow = "auto";
+  menu.style.zIndex = "80";
+  const height = Math.min(menu.scrollHeight, rect.top - 16);
+  menu.style.top = `${Math.round(Math.max(8, rect.top - height - 8))}px`;
+}
+
+async function openRoster(mode) {
+  rosterMode = mode;
+  const menu = $("council-menu");
+  const council = $("council-arm");
+  const swarm = $("swarm-arm");
+  if (council) council.setAttribute("aria-pressed", mode === "council" ? "true" : "false");
+  if (swarm) swarm.setAttribute("aria-pressed", mode === "swarm" ? "true" : "false");
+  if (menu) menu.hidden = false;
+  placeRosterMenu();
+  if ($("message")) $("message").placeholder = mode === "swarm" ? "Swarm goal" : "Council prompt";
+  try { await loadRoster(); } catch (error) { if ($("info-error")) $("info-error").textContent = error.message; }
+  $("message")?.focus();
+}
+$("council-arm")?.addEventListener("click", async () => {
+  const on = $("council-arm").getAttribute("aria-pressed") !== "true";
+  if (!on) {
     $("council-arm").setAttribute("aria-pressed", "false");
     const menu = $("council-menu");
     if (menu) menu.hidden = true;
+    if ($("message")) $("message").placeholder = "Message";
+    return;
   }
-  if ($("message")) $("message").placeholder = on ? "Swarm goal" : "Message";
-  if (on) $("message")?.focus();
+  await openRoster("council");
+});
+$("roster-add")?.addEventListener("click", () => {
+  const host = $("roster-rows");
+  if (host) host.append(rosterRow(null));
+  rememberRoster();
+});
+$("roster-rows")?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-roster-remove]");
+  if (!button) return;
+  button.closest(".roster-row")?.remove();
+  rememberRoster();
+});
+$("roster-save")?.addEventListener("click", async () => {
+  const name = window.prompt("Preset name");
+  if (!name) return;
+  const pick = rosterSelection();
+  try {
+    await api("/api/council/presets", { method: "POST", body: JSON.stringify({ name, members: pick.rows, judge: pick.tail }) });
+    rosterCatalog = null;
+    await loadRoster();
+  } catch (error) {
+    if ($("info-error")) $("info-error").textContent = error.message;
+  }
+});
+$("roster-presets")?.addEventListener("change", () => {
+  const name = $("roster-presets").value;
+  const preset = ((rosterCatalog && rosterCatalog.presets) || []).find((row) => row.name === name);
+  if (!preset) return;
+  paintRoster({ rows: preset.members || [], tail: preset.judge });
+  rememberRoster();
+});
+$("swarm-arm")?.addEventListener("click", async () => {
+  const on = $("swarm-arm").getAttribute("aria-pressed") !== "true";
+  if (!on) {
+    $("swarm-arm").setAttribute("aria-pressed", "false");
+    const menu = $("council-menu");
+    if (menu) menu.hidden = true;
+    if ($("message")) $("message").placeholder = "Message";
+    return;
+  }
+  await openRoster("swarm");
 });
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();

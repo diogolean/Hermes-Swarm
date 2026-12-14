@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import urllib.request
+from pathlib import Path
 
 from hermes_swarm.dsml import plugin_dsml_path
 
@@ -33,14 +34,75 @@ save_preset = _council.save_preset
 usable_models = _council.usable_models
 
 
-def connected_providers(home) -> list[str]:
-    from hermes_swarm.model_catalog import PROVIDERS, read_provider_key
+_PROVIDER_ENV = {
+    "deepseek": ("DEEPSEEK_API_KEY",),
+    "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+    "openai": ("OPENAI_API_KEY",),
+    "openrouter": ("OPENROUTER_API_KEY", "OPEN_ROUTER_API_KEY"),
+    "deepinfra": ("DEEPINFRA_API_KEY",),
+    "together": ("TOGETHER_API_KEY",),
+}
 
+
+def _env_file_status(home) -> dict[str, str]:
+    """Uncommented assignments win. A commented name stays off even if the process has it."""
+    import os
+    import re
+
+    status: dict[str, str] = {}
+    files: list[Path] = []
+    if home is not None:
+        for candidate in (home / ".env", home / "secrets" / "hermes.env"):
+            if candidate.is_file():
+                files.append(candidate)
+        secrets = home / "secrets"
+        if secrets.is_dir():
+            files.extend(sorted(path for path in secrets.glob("*.env") if path.is_file()))
+        profiles = home / "profiles"
+        if profiles.is_dir():
+            files.extend(sorted(path for path in profiles.glob("*/.env") if path.is_file()))
+    name_re = re.compile(r"^[A-Z][A-Z0-9_]*$")
+    for path in files:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            raw = line.strip()
+            commented = raw.startswith("#")
+            if commented:
+                raw = raw.lstrip("#").strip()
+            if "=" not in raw:
+                continue
+            name, value = raw.split("=", 1)
+            name = name.strip()
+            if not name_re.fullmatch(name):
+                continue
+            if commented:
+                status.setdefault(name, "commented")
+            elif value.strip().strip("'\""):
+                status[name] = "set"
+            else:
+                status.setdefault(name, "empty")
+    for names in _PROVIDER_ENV.values():
+        for name in names:
+            if name in status:
+                continue
+            if os.environ.get(name, "").strip():
+                status[name] = "set"
+    return status
+
+
+def connected_providers(home) -> list[str]:
+    from hermes_swarm.model_catalog import PROVIDERS
+
+    status = _env_file_status(home)
     found = []
     for name, spec in PROVIDERS.items():
         if spec.get("kind") != "chat":
             continue
-        if read_provider_key(home, name):
+        keys = _PROVIDER_ENV.get(name, (str(spec.get("env") or ""),))
+        if any(status.get(key) == "set" for key in keys if key):
             found.append(name)
     return found
 
