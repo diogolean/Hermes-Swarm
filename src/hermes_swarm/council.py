@@ -45,7 +45,12 @@ _PROVIDER_ENV = {
 
 
 def _env_file_status(home) -> dict[str, str]:
-    """Uncommented assignments win. A commented name stays off even if the process has it."""
+    """Presence only. Values are never stored.
+
+    The panel runs as root and reads ``<home>/.env`` (on the host,
+    ``/srv/hermes/.env``, often mode 0600). An uncommented assignment wins.
+    A commented name stays off even if the process environment has it.
+    """
     import os
     import re
 
@@ -72,6 +77,8 @@ def _env_file_status(home) -> dict[str, str]:
             commented = raw.startswith("#")
             if commented:
                 raw = raw.lstrip("#").strip()
+            if raw.lower().startswith("export "):
+                raw = raw[7:].strip()
             if "=" not in raw:
                 continue
             name, value = raw.split("=", 1)

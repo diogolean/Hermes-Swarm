@@ -193,6 +193,151 @@ def test_config_script_is_idempotent_and_skips_captain(tmp_path: Path, monkeypat
     assert captain.read_bytes() == before
 
 
+def test_config_script_accepts_live_indent_and_edits_general(tmp_path: Path):
+    """Root lists may use the key's own indent. general/ has its own file."""
+    import yaml
+
+    apply_home = _config_script().apply_home
+    home = tmp_path / "hermes"
+    (home / "profiles" / "general").mkdir(parents=True)
+    (home / "profiles" / "captain-first-mate").mkdir(parents=True)
+    root = home / "config.yaml"
+    root.write_text(
+        "# keep this comment\n"
+        "# hermes-swarm-provider: begin\n"
+        "model:\n"
+        "  provider: deepseek\n"
+        "# hermes-swarm-provider: end\n"
+        "kanban:\n"
+        "  dispatch_in_gateway: true\n"
+        "  dispatch_profiles:\n"
+        "  - general\n"
+        "  - research\n"
+        "  max_in_progress: 9\n",
+        encoding="utf-8",
+    )
+    general = home / "profiles" / "general" / "config.yaml"
+    general.write_text(
+        "delegation:\n"
+        "  orchestrator_enabled: false\n"
+        "  max_spawn_depth: 4\n",
+        encoding="utf-8",
+    )
+    captain = home / "profiles" / "captain-first-mate" / "config.yaml"
+    captain.write_text("delegation:\n  max_spawn_depth: 9\n", encoding="utf-8")
+    before = captain.read_bytes()
+    cli_home = tmp_path / "with-cli"
+    (cli_home / "profiles").mkdir(parents=True)
+    cli = cli_home / "config.yaml"
+    cli.write_text(
+        "platform_toolsets:\n"
+        "  cli:\n"
+        "  - web\n"
+        "  - file\n"
+        "  - memory\n"
+        "  - terminal\n",
+        encoding="utf-8",
+    )
+    kept = cli_home / "profiles" / "research"
+    kept.mkdir()
+    (kept / "config.yaml").write_text(
+        "platform_toolsets:\n"
+        "  api_server:\n"
+        "  - web\n"
+        "  - spotify\n",
+        encoding="utf-8",
+    )
+    notes = apply_home(home)
+    assert captain.read_bytes() == before
+    assert not (home / "profiles" / "captain-first-mate" / "config.yaml.herdz-swarm.bak").exists()
+    assert (home / "config.yaml.herdz-swarm.bak").is_file()
+    text = root.read_text(encoding="utf-8")
+    assert "# keep this comment" in text
+    assert "# hermes-swarm-provider: begin" in text
+    assert "# hermes-swarm-provider: end" in text
+    loaded = yaml.safe_load(text)
+    assert loaded["kanban"]["dispatch_profiles"] == [
+        "general",
+        "research",
+        "developer",
+        "automation",
+        "media",
+        "ui-reverse",
+        "search-atlas-priority",
+    ]
+    assert loaded["kanban"]["dispatch_in_gateway"] is True
+    api = loaded["platform_toolsets"]["api_server"]
+    assert "delegation" in api
+    assert {"web", "file", "memory"} <= set(api)
+    assert api != ["delegation"]
+    profile = yaml.safe_load(general.read_text(encoding="utf-8"))
+    assert profile["delegation"]["orchestrator_enabled"] is False
+    assert profile["delegation"]["max_spawn_depth"] == 1
+    assert "delegation" in profile["platform_toolsets"]["api_server"]
+    assert "web" in profile["platform_toolsets"]["api_server"]
+    assert "kanban" not in profile
+    again = apply_home(home)
+    assert any(line.startswith("unchanged") for line in again)
+    assert captain.read_bytes() == before
+    apply_home(cli_home)
+    copied = yaml.safe_load(cli.read_text(encoding="utf-8"))
+    assert copied["platform_toolsets"]["cli"] == ["web", "file", "memory", "terminal"]
+    assert copied["platform_toolsets"]["api_server"][:4] == ["web", "file", "memory", "terminal"]
+    assert copied["platform_toolsets"]["api_server"][-1] == "delegation"
+    research = yaml.safe_load((kept / "config.yaml").read_text(encoding="utf-8"))
+    assert research["platform_toolsets"]["api_server"] == ["web", "spotify", "delegation"]
+    assert any(str(home / "config.yaml") in line for line in notes)
+
+
+def test_config_script_does_not_write_invalid_yaml(tmp_path: Path, monkeypatch):
+    module = _config_script()
+    home = tmp_path / "hermes"
+    home.mkdir()
+    path = home / "config.yaml"
+    original = "delegation:\n  max_concurrent_children: 1\n"
+    path.write_text(original, encoding="utf-8")
+    monkeypatch.setattr(
+        module,
+        "edit_config_text",
+        lambda *args, **kwargs: "kanban:\n  dispatch_profiles:\n    - general\n  - general\n  max_in_progress: 2\n",
+    )
+    try:
+        module.apply_home(home)
+    except SystemExit as exc:
+        assert "did not parse" in str(exc)
+    else:
+        raise AssertionError("invalid YAML was written")
+    assert path.read_text(encoding="utf-8") == original
+    assert not path.with_name("config.yaml.herdz-swarm.bak").exists()
+
+
+def test_catalog_reads_root_env_presence_only(tmp_path: Path, monkeypatch):
+    from hermes_swarm.council import _env_file_status, connected_providers, models_for
+
+    marker = "sk-herdz-root-env-9f3a"
+    monkeypatch.setenv("GEMINI_API_KEY", marker)
+    monkeypatch.setenv("GOOGLE_API_KEY", marker)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    env = tmp_path / ".env"
+    env.write_text(
+        f"export DEEPSEEK_API_KEY={marker}\n# GEMINI_API_KEY={marker}\n# GOOGLE_API_KEY={marker}\n",
+        encoding="utf-8",
+    )
+    env.chmod(0o600)
+    assert env.stat().st_mode & 0o777 == 0o600
+    status = _env_file_status(tmp_path)
+    assert set(status.values()) <= {"set", "commented", "empty"}
+    assert marker not in status.values()
+    assert status["DEEPSEEK_API_KEY"] == "set"
+    assert status["GEMINI_API_KEY"] == "commented"
+    names = connected_providers(tmp_path)
+    assert "deepseek" in names
+    assert "gemini" not in names
+    public = json.dumps(models_for(tmp_path))
+    assert marker not in public
+    assert "deepseek-flash" in public
+
+
 def test_delegate_error_is_not_treated_as_success():
     from hermes_swarm.swarm import apply_delegate_result, plan_from_decomposition
 

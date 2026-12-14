@@ -21,6 +21,18 @@ parent model (deepseek-flash). A verifier model set with
 ``HERDZ_SWARM_VERIFIER_MODEL`` is stored at ``herdz.swarm.verifier_model``
 for the panel label only. ``auxiliary.review.model`` is a different reviewer
 and is not set here.
+
+``profiles/general/config.yaml`` is a real profile file, separate from the
+root ``config.yaml``. Both are edited. ``delegation.orchestrator_enabled``
+is left as the file has it: in 0.23.6 that flag only forces every child to
+be a leaf. ``delegate_task`` still runs. ``False`` does not have to be
+flipped for the swarm.
+
+When ``platform_toolsets.api_server`` is missing, the script copies the
+``cli`` list if that key exists. Otherwise it writes the Hermes 0.23.6
+``hermes-api-server`` default (core tools except text-to-speech, clarify,
+computer use, and kanban) and then ensures ``delegation`` is present. An
+existing list is never shortened.
 """
 
 from __future__ import annotations
@@ -50,6 +62,27 @@ KANBAN = {
     "max_in_progress_per_profile": 1,
     "dispatch_profiles": list(PROFILES),
 }
+# Configurable names inside Hermes 0.23.6 ``hermes-api-server``.
+# That composite is the api_server default: core tools minus text_to_speech,
+# clarify, computer_use, and every kanban_* tool. Default-off names (video,
+# kanban, discord, x_search) are not included. ``delegation`` is already in
+# the composite because ``delegate_task`` is a core tool.
+API_SERVER_DEFAULTS = (
+    "web",
+    "browser",
+    "terminal",
+    "file",
+    "code_execution",
+    "vision",
+    "image_gen",
+    "skills",
+    "todo",
+    "memory",
+    "session_search",
+    "connections",
+    "delegation",
+    "cronjob",
+)
 
 
 def _refuse_captain(path: Path) -> None:
@@ -94,43 +127,167 @@ def _ensure_block(lines: list[str], name: str) -> tuple[int, int]:
     return len(lines) - 1, len(lines)
 
 
+def _key_indent(line: str, key: str) -> int | None:
+    """Indent of a mapping key, or None when the line is not that key."""
+    if not line.strip() or line.lstrip().startswith("#"):
+        return None
+    stripped = line.lstrip(" ")
+    if line[: len(line) - len(stripped)] != " " * (len(line) - len(stripped)):
+        return None
+    if not stripped.startswith(key + ":"):
+        return None
+    return len(line) - len(stripped)
+
+
+def _item_value(line: str) -> str:
+    stripped = line.lstrip(" ")
+    body = stripped[1:].strip() if stripped.startswith("-") else stripped
+    if body.startswith("-"):
+        body = body[1:].strip()
+    return body.split("#", 1)[0].strip().strip("'\"")
+
+
+def _is_sequence_item(line: str, key_indent: int) -> bool:
+    if not line.strip() or line.lstrip().startswith("#"):
+        return False
+    stripped = line.lstrip(" ")
+    indent = len(line) - len(stripped)
+    return stripped.startswith("-") and indent >= key_indent
+
+
+def _sequence_items(lines: list[str], key_index: int, key_indent: int) -> tuple[list[int], list[str]]:
+    """Item line indexes and values at the key's indent or deeper."""
+    indexes: list[int] = []
+    values: list[str] = []
+    cursor = key_index + 1
+    while cursor < len(lines):
+        line = lines[cursor]
+        if not line.strip():
+            nxt = cursor + 1
+            while nxt < len(lines) and not lines[nxt].strip():
+                nxt += 1
+            if nxt < len(lines) and _is_sequence_item(lines[nxt], key_indent):
+                cursor += 1
+                continue
+            break
+        if line.lstrip().startswith("#"):
+            nxt = cursor + 1
+            while nxt < len(lines) and (not lines[nxt].strip() or lines[nxt].lstrip().startswith("#")):
+                nxt += 1
+            if nxt < len(lines) and _is_sequence_item(lines[nxt], key_indent):
+                cursor += 1
+                continue
+            break
+        if _is_sequence_item(line, key_indent):
+            indexes.append(cursor)
+            values.append(_item_value(line))
+            cursor += 1
+            continue
+        break
+    return indexes, values
+
+
+def _flow_values(rest: str) -> list[str] | None:
+    if "[" not in rest or "]" not in rest:
+        return None
+    body = rest.split("[", 1)[1].split("]", 1)[0]
+    return [part.strip().strip("'\"") for part in body.split(",") if part.strip()]
+
+
+def _write_items(indent: int, names: list[str]) -> list[str]:
+    pad = " " * indent
+    return [f"{pad}- {name}\n" for name in names]
+
+
+def _replace_sequence(lines: list[str], key_index: int, names: list[str]) -> None:
+    """Rewrite one sequence. Item indent may equal the key indent."""
+    line = lines[key_index]
+    indent = len(line) - len(line.lstrip(" "))
+    rest = line.split(":", 1)[1]
+    flow = _flow_values(rest)
+    if flow is not None:
+        if flow == names:
+            return
+        before, after = rest.split("[", 1)
+        after = after.split("]", 1)[1]
+        lines[key_index] = line.split(":", 1)[0] + ":" + before + "[" + ", ".join(names) + "]" + after
+        if not lines[key_index].endswith("\n"):
+            lines[key_index] += "\n"
+        return
+    indexes, values = _sequence_items(lines, key_index, indent)
+    if values == names:
+        return
+    item_indent = indent
+    if indexes:
+        sample = lines[indexes[0]]
+        item_indent = len(sample) - len(sample.lstrip(" "))
+        del lines[indexes[0] : indexes[-1] + 1]
+    for offset, rendered in enumerate(_write_items(item_indent, names)):
+        lines.insert(key_index + 1 + offset, rendered)
+
+
+def _find_key(lines: list[str], start: int, end: int, key: str) -> int | None:
+    for index in range(start + 1, end):
+        if _key_indent(lines[index], key) is not None:
+            return index
+    return None
+
+
+def _append_name(lines: list[str], key_index: int, name: str) -> None:
+    """Add one sequence entry. Existing entries stay, including a shorter list."""
+    line = lines[key_index]
+    indent = len(line) - len(line.lstrip(" "))
+    rest = line.split(":", 1)[1]
+    flow = _flow_values(rest)
+    if flow is not None:
+        if name in flow:
+            return
+        _replace_sequence(lines, key_index, [*flow, name])
+        return
+    indexes, values = _sequence_items(lines, key_index, indent)
+    if name in values:
+        return
+    item_indent = indent
+    if indexes:
+        sample = lines[indexes[-1]]
+        item_indent = len(sample) - len(sample.lstrip(" "))
+        lines.insert(indexes[-1] + 1, f"{' ' * item_indent}- {name}\n")
+        return
+    lines.insert(key_index + 1, f"{' ' * indent}- {name}\n")
+
+
 def _ensure_api_server_delegation(lines: list[str]) -> None:
     found = _find_block(lines, "platform_toolsets")
     if not found:
-        lines.extend(["\n", "platform_toolsets:\n", "  api_server:\n", "    - delegation\n"])
+        chunk = ["platform_toolsets:\n", "  api_server:\n", *_write_items(2, list(API_SERVER_DEFAULTS))]
+        if lines and lines[-1].strip():
+            lines.append("\n")
+        lines.extend(chunk)
         return
     start, end = found
-    for index in range(start + 1, end):
-        if not lines[index].startswith("  api_server:"):
-            continue
-        inline = lines[index].split(":", 1)[1]
-        if "[" in inline:
-            if "delegation" not in inline:
-                lines[index] = lines[index].replace("]", ", delegation]", 1)
-            return
-        insert_at = index + 1
-        while insert_at < end and (lines[insert_at].startswith("    - ") or not lines[insert_at].strip()):
-            if "delegation" in lines[insert_at]:
-                return
-            insert_at += 1
-        lines.insert(insert_at, "    - delegation\n")
+    api_at = _find_key(lines, start, end, "api_server")
+    if api_at is not None:
+        _append_name(lines, api_at, "delegation")
         return
-    cli_items: list[str] = []
-    for index in range(start + 1, end):
-        if lines[index].startswith("  cli:"):
-            cursor = index + 1
-            while cursor < end and lines[cursor].startswith("    - "):
-                cli_items.append(lines[cursor].strip()[2:].strip())
-                cursor += 1
-            break
-    if "delegation" not in cli_items:
-        cli_items.append("delegation")
-    chunk = ["  api_server:\n", *[f"    - {item}\n" for item in cli_items or ["delegation"]]]
-    lines[end:end] = chunk
+    cli_at = _find_key(lines, start, end, "cli")
+    if cli_at is not None:
+        _, cli_items = _sequence_items(lines, cli_at, _key_indent(lines[cli_at], "cli") or 0)
+        flow = _flow_values(lines[cli_at].split(":", 1)[1])
+        names = list(flow if flow is not None else cli_items)
+    else:
+        names = list(API_SERVER_DEFAULTS)
+    if "delegation" not in names:
+        names.append("delegation")
+    # Insert before the block ends. Re-find the end because nothing above inserts past it
+    # when api_server was missing.
+    end = _block_end(lines, start)
+    lines[end:end] = ["  api_server:\n", *_write_items(2, names)]
 
 
 def edit_config_text(text: str, profile: str, *, root: bool, verifier_model: str = "") -> str:
     """Change only the swarm keys. Comments and unrelated lines stay put."""
+    if text.strip() in {"{}", "---", "null", "~"}:
+        text = ""
     lines = text.splitlines(keepends=True)
     start, end = _ensure_block(lines, "delegation")
     depth = DEVELOPER_DEPTH if profile == "developer" else OTHER_DEPTH
@@ -145,20 +302,13 @@ def edit_config_text(text: str, profile: str, *, root: bool, verifier_model: str
         end = _set_scalar(lines, start, end, "max_in_progress", "2")
         end = _set_scalar(lines, start, end, "max_in_progress_per_profile", "1")
         # Replace a dispatch_profiles list in place, or add one. Never include captain.
-        replaced = False
-        for index in range(start + 1, end):
-            if lines[index].startswith("  dispatch_profiles:"):
-                # Drop following indented list items, then write the allowlist.
-                cursor = index + 1
-                while cursor < len(lines) and (lines[cursor].startswith("    - ") or lines[cursor].startswith("    ")):
-                    del lines[cursor]
-                    end -= 1
-                for offset, name in enumerate(PROFILES):
-                    lines.insert(index + 1 + offset, f"    - {name}\n")
-                replaced = True
-                break
-        if not replaced:
-            lines.insert(end, "  dispatch_profiles:\n" + "".join(f"    - {name}\n" for name in PROFILES))
+        # Sequence items may sit at the key's own indent (valid YAML) or deeper.
+        profile_key = _find_key(lines, start, _block_end(lines, start), "dispatch_profiles")
+        if profile_key is None:
+            end = _block_end(lines, start)
+            lines.insert(end, "  dispatch_profiles:\n" + "".join(_write_items(2, list(PROFILES))))
+        else:
+            _replace_sequence(lines, profile_key, list(PROFILES))
         if verifier_model or True:
             start, end = _ensure_block(lines, "herdz")
             # swarm: sub-block
@@ -189,13 +339,31 @@ def edit_config_text(text: str, profile: str, *, root: bool, verifier_model: str
     return "".join(lines)
 
 
-def _targets(home: Path) -> list[tuple[str, Path]]:
-    rows = [("general", home / "config.yaml")]
+def _targets(home: Path) -> list[tuple[str, Path, bool]]:
+    """(profile, path, root). Root kanban lives only on ``<home>/config.yaml``.
+
+    ``profiles/general/config.yaml`` is its own file and gets the same
+    delegation and api_server edits as the other profiles.
+    """
+    rows = [("general", home / "config.yaml", True)]
+    general_profile = home / "profiles" / "general" / "config.yaml"
+    if general_profile.is_file():
+        rows.append(("general", general_profile, False))
     for name in PROFILES:
         if name == "general":
             continue
-        rows.append((name, home / "profiles" / name / "config.yaml"))
+        rows.append((name, home / "profiles" / name / "config.yaml", False))
     return rows
+
+
+def require_yaml(text: str, path: Path) -> None:
+    """Refuse a write when the edited text is not YAML."""
+    import yaml
+
+    try:
+        yaml.safe_load(text)
+    except Exception as exc:
+        raise SystemExit(f"refusing to write {path}: edited YAML did not parse ({exc})") from exc
 
 
 def apply_home(home: Path, *, verifier_model: str = "", dry_run: bool = False) -> list[str]:
@@ -205,14 +373,17 @@ def apply_home(home: Path, *, verifier_model: str = "", dry_run: bool = False) -
         raise SystemExit("refusing to configure captain-first-mate")
     captain = home / "profiles" / "captain-first-mate" / "config.yaml"
     captain_before = captain.read_bytes() if captain.is_file() else None
-    for profile, path in _targets(home):
+    for profile, path, root in _targets(home):
         if profile == "captain-first-mate":
             continue
-        if profile != "general" and not path.parent.is_dir():
+        if not root and profile != "general" and not path.parent.is_dir():
             notes.append(f"skip {profile}: profile directory is missing")
             continue
-        if not path.is_file() and profile == "general":
+        if not path.is_file() and root:
             notes.append(f"skip {path}: root config is missing")
+            continue
+        if not path.is_file():
+            notes.append(f"skip {path}: config is missing")
             continue
         _refuse_captain(path)
         try:
@@ -220,7 +391,9 @@ def apply_home(home: Path, *, verifier_model: str = "", dry_run: bool = False) -
         except OSError as exc:
             notes.append(f"skip {path}: {exc.strerror or exc}")
             continue
-        updated = edit_config_text(original, profile, root=profile == "general", verifier_model=verifier_model if profile == "general" else "")
+        updated = edit_config_text(original, profile, root=root, verifier_model=verifier_model if root else "")
+        if updated != original:
+            require_yaml(updated, path)
         if updated == original:
             notes.append(f"unchanged {path}")
             continue
