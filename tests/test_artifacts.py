@@ -6,6 +6,7 @@ import json
 import stat
 import subprocess
 import threading
+import zipfile
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -179,6 +180,7 @@ def test_gmail_search_pages_and_returns_headers(tmp_path: Path):
     assert body["messages"][0]["from"] == "Ada"
     assert body["messages"][0]["subject"] == "Hello"
     assert body["messages"][1]["date"].startswith("Tue")
+    assert body["truncated"] is False
 
 
 def test_gmail_export_uses_the_given_chromium(tmp_path: Path, monkeypatch):
@@ -232,6 +234,11 @@ def test_gmail_export_uses_the_given_chromium(tmp_path: Path, monkeypatch):
     assert "Message-ID: &lt;abc@example.com&gt;" in text
     assert "Hello" in text
     assert "remote-debugging" not in text
+    meta = json.loads((html_path.parent / "m1.html.meta.json").read_text(encoding="utf-8"))
+    assert meta["message_id"] == "m1"
+    assert meta["from"] == "Ada"
+    assert meta["subject"] == "Proof"
+    assert meta["date"] == "Mon"
 
 
 def test_gmail_export_uses_docker_exec_when_the_host_has_no_chromium(tmp_path: Path, monkeypatch):
@@ -282,23 +289,210 @@ def test_gmail_export_uses_docker_exec_when_the_host_has_no_chromium(tmp_path: P
     assert height > 1000
 
 
+def _cdp_chrome(path: Path) -> None:
+    path.write_text(
+        """#!/usr/bin/env python3
+import base64, json, sys
+from pathlib import Path
+png = base64.b64encode(b"\\x89PNG\\r\\n").decode()
+pdf = base64.b64encode(b"%PDF-1.4\\n").decode()
+log = None
+for arg in sys.argv[1:]:
+    if arg.startswith("--user-data-dir="):
+        folder = Path(arg.split("=", 1)[1])
+        folder.mkdir(parents=True, exist_ok=True)
+        log = folder / "seen.json"
+seen = []
+def read_msg():
+    buf = b""
+    while True:
+        ch = sys.stdin.buffer.read(1)
+        if not ch:
+            return None
+        if ch == b"\\0":
+            break
+        buf += ch
+    return json.loads(buf) if buf else None
+def send(obj):
+    sys.stdout.buffer.write(json.dumps(obj).encode() + b"\\0")
+    sys.stdout.buffer.flush()
+while True:
+    msg = read_msg()
+    if msg is None:
+        break
+    seen.append(msg)
+    if log:
+        log.write_text(json.dumps(seen))
+    method = msg.get("method")
+    mid = msg.get("id")
+    session = msg.get("sessionId")
+    if method == "Target.getTargets":
+        send({"id": mid, "result": {"targetInfos": [{"targetId": "t1", "type": "page"}]}})
+    elif method == "Target.attachToTarget":
+        send({"id": mid, "result": {"sessionId": "s1"}})
+    elif method == "Page.navigate":
+        send({"id": mid, "result": {"frameId": "f1"}})
+        send({"method": "Page.loadEventFired", "sessionId": session, "params": {}})
+    elif method == "Runtime.evaluate":
+        send({"id": mid, "result": {"result": {"type": "number", "value": 624}}})
+    elif method == "Page.captureScreenshot":
+        send({"id": mid, "result": {"data": png}})
+    elif method == "Page.printToPDF":
+        send({"id": mid, "result": {"data": pdf}})
+    elif method == "Browser.close":
+        send({"id": mid, "result": {}})
+        break
+    elif mid is not None:
+        send({"id": mid, "result": {}})
+""",
+        encoding="utf-8",
+    )
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+
+
+def test_search_pages_past_two_hundred_and_flags_a_short_read(tmp_path: Path):
+    from urllib.parse import parse_qs, urlparse
+
+    def opener(request, timeout=20):
+        del timeout
+        url = request.full_url
+        if "format=metadata" in url:
+            raise AssertionError(url)
+        if "/messages?" not in url:
+            raise AssertionError(url)
+        query = parse_qs(urlparse(url).query)
+        token = (query.get("pageToken") or [""])[0]
+        count = int((query.get("maxResults") or ["100"])[0])
+        start = {"p2": 100, "p3": 200}.get(token, 0)
+        if token == "stop":
+            messages = [{"id": f"m{start + n}", "threadId": "t"} for n in range(count)]
+            return _Response(json.dumps({"messages": messages, "nextPageToken": "stop", "resultSizeEstimate": 201}).encode())
+        if start >= 200:
+            messages = [{"id": f"m{200 + n}", "threadId": "t"} for n in range(50)]
+            return _Response(json.dumps({"messages": messages, "resultSizeEstimate": 201}).encode())
+        nxt = "p3" if start == 100 else "p2"
+        messages = [{"id": f"m{start + n}", "threadId": "t"} for n in range(count)]
+        return _Response(json.dumps({"messages": messages, "nextPageToken": nxt, "resultSizeEstimate": 201}).encode())
+
+    tools = _tools(tmp_path, opener)
+    full = json.loads(tools.call("automation", "gmail_search", {"query": "after:2019/08/01 before:2019/08/03"})["content"][0]["text"])
+    assert len(full["messages"]) == 250
+    assert full["truncated"] is False
+    assert full["resultSizeEstimate"] == 201
+    short = json.loads(tools.call("automation", "gmail_search", {"query": "in:inbox", "limit": 150})["content"][0]["text"])
+    assert len(short["messages"]) == 150
+    assert short["truncated"] is True
+
+
+def test_bundle_groups_read_sidecars_and_mark_missing_items(tmp_path: Path, monkeypatch):
+    from hermes_swarm.artifacts import bundle_run, write_bytes, write_meta
+
+    home = tmp_path / "home"
+
+    def render(html_path, pdf_path, png_path, **kwargs):
+        del png_path, kwargs
+        text = html_path.read_text(encoding="utf-8")
+        assert "NOT FOUND" in text
+        assert "Corte sistema" in text
+        assert "nearby" not in text
+        pdf_path.write_bytes(b"%PDF-1.4\n")
+
+    monkeypatch.setattr("hermes_swarm.chromium_render.render_documents", render)
+    write_bytes(home, "automation", "run1", "corte.pdf", b"%PDF")
+    write_meta(
+        home,
+        "automation",
+        "run1",
+        "corte.pdf",
+        {
+            "message_id": "m9",
+            "thread_id": "t9",
+            "from": "Ada",
+            "to": "Bea",
+            "date": "02 Aug 2019",
+            "subject": "Corte sistema",
+            "attachment_filename": "corte.pdf",
+            "source_url": "",
+        },
+    )
+    write_bytes(home, "automation", "run1", "nearby.txt", b"related")
+    saved = bundle_run(
+        home,
+        "automation",
+        "run1",
+        None,
+        [
+            {"name": "01-corte-sistema-02-08-2019", "note": "proves the cutoff", "files": ["corte.pdf"]},
+            {"name": "02-missing-notice", "note": "the notice was requested", "files": []},
+        ],
+    )
+    folder = home / "artifacts" / "automation" / "run1"
+    index = (folder / "index.md").read_text(encoding="utf-8")
+    assert "m9" in index
+    assert "02 Aug 2019" in index
+    assert "Ada" in index
+    assert "NOT FOUND" in index
+    assert "proves the cutoff" in index
+    assert "nearby.txt" not in index
+    csv_text = (folder / "index.csv").read_text(encoding="utf-8")
+    assert "Corte sistema" in csv_text
+    assert "NOT FOUND" in csv_text
+    assert (folder / "index.pdf").read_bytes().startswith(b"%PDF")
+    with zipfile.ZipFile(folder / "bundle.zip") as zipped:
+        names = set(zipped.namelist())
+    assert "01-corte-sistema-02-08-2019/corte.pdf" in names
+    assert "index.pdf" in names
+    assert "nearby.txt" not in names
+    assert saved["missing"] == "02-missing-notice"
+
+
+def test_capture_uses_the_measured_document_height(tmp_path: Path, monkeypatch):
+    from hermes_swarm.chromium_render import RenderError, fit_capture_height, render_url
+
+    assert fit_capture_height(624) == 624
+    assert fit_capture_height(12000) == 8000
+    assert fit_capture_height(0) == 800
+    binary = tmp_path / "chrome"
+    _cdp_chrome(binary)
+    monkeypatch.setenv("HERMES_BROWSER_EXECUTABLE", str(binary))
+    png = tmp_path / "shot.png"
+    pdf = tmp_path / "shot.pdf"
+    render_url("https://example.com/pricing", png, pdf, home=tmp_path)
+    assert png.read_bytes().startswith(b"\x89PNG")
+    assert pdf.read_bytes().startswith(b"%PDF")
+    seen = json.loads((png.parent / ".chrome-pipe" / "seen.json").read_text(encoding="utf-8"))
+    clip = next(item["params"]["clip"] for item in seen if item.get("method") == "Page.captureScreenshot")
+    assert clip["height"] == 624
+    assert clip["width"] == 1280
+    expr = next(item["params"]["expression"] for item in seen if item.get("method") == "Runtime.evaluate")
+    assert "documentElement" in expr and "scrollHeight" in expr and "body" in expr
+    assert not any("12000" in json.dumps(item) for item in seen)
+    monkeypatch.delenv("HERMES_BROWSER_EXECUTABLE", raising=False)
+    recorded = []
+
+    def popen(argv, **kwargs):
+        del kwargs
+        recorded.append(list(argv))
+        raise OSError("no docker in this test")
+
+    monkeypatch.setattr("hermes_swarm.chromium_render.subprocess.Popen", popen)
+    try:
+        render_url("https://example.com/pricing", png, None, home=tmp_path)
+    except RenderError:
+        pass
+    else:
+        raise AssertionError("docker")
+    assert recorded[0][:5] == ["docker", "exec", "-i", "-u", "10000"]
+    assert "--remote-debugging-pipe" in recorded[0]
+    assert not any("12000" in part for part in recorded[0])
+
+
 def test_web_screenshot_saves_a_public_page(tmp_path: Path, monkeypatch):
     import socket
     from hermes_swarm.chromium_render import RenderError, public_http_url
 
     binary = tmp_path / "chrome"
-    binary.write_text(
-        "#!/usr/bin/env python3\n"
-        "import sys\n"
-        "from pathlib import Path\n"
-        "for arg in sys.argv[1:]:\n"
-        "    if arg.startswith('--screenshot='):\n"
-        "        Path(arg.split('=', 1)[1]).write_bytes(b'\\x89PNG\\r\\n')\n"
-        "    if arg.startswith('--print-to-pdf='):\n"
-        "        Path(arg.split('=', 1)[1]).write_bytes(b'%PDF-1.4\\n')\n",
-        encoding="utf-8",
-    )
-    binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
+    _cdp_chrome(binary)
     monkeypatch.setenv("HERMES_BROWSER_EXECUTABLE", str(binary))
     monkeypatch.setattr(
         "hermes_swarm.chromium_render.socket.getaddrinfo",
@@ -309,6 +503,8 @@ def test_web_screenshot_saves_a_public_page(tmp_path: Path, monkeypatch):
     names = {item["name"] for item in ok["files"]}
     assert any(name.endswith(".png") for name in names)
     assert any(name.endswith(".pdf") for name in names)
+    metas = list((tmp_path / "home" / "artifacts" / "automation" / "run1").glob("*.png.meta.json"))
+    assert metas and json.loads(metas[0].read_text(encoding="utf-8"))["source_url"] == "https://example.com/pricing"
     blocked = json.loads(tools.call("automation", "web_screenshot", {"url": "http://10.1.1.1/", "run_id": "run1"})["content"][0]["text"])
     assert "not allowed" in blocked["error"]
     try:
@@ -317,6 +513,48 @@ def test_web_screenshot_saves_a_public_page(tmp_path: Path, monkeypatch):
         pass
     else:
         raise AssertionError("file url")
+
+
+def test_attachment_download_writes_a_sidecar(tmp_path: Path):
+    import base64
+
+    def opener(request, timeout=20):
+        del timeout
+        if request.full_url.endswith("?format=full"):
+            return _Response(
+                json.dumps(
+                    {
+                        "threadId": "t1",
+                        "payload": {
+                            "mimeType": "multipart/mixed",
+                            "headers": [
+                                {"name": "From", "value": "Ada"},
+                                {"name": "Subject", "value": "Proof"},
+                                {"name": "Date", "value": "Mon"},
+                            ],
+                            "parts": [
+                                {
+                                    "filename": "note.txt",
+                                    "mimeType": "text/plain",
+                                    "body": {"attachmentId": "att1", "size": 2},
+                                }
+                            ],
+                        },
+                    }
+                ).encode()
+            )
+        if "/attachments/att1" in request.full_url:
+            return _Response(json.dumps({"data": base64.urlsafe_b64encode(b"hi").decode()}).encode())
+        raise AssertionError(request.full_url)
+
+    result = _tools(tmp_path, opener).call("automation", "gmail_attachments", {"id": "m1", "download": True, "run_id": "run1"})
+    body = json.loads(result["content"][0]["text"])
+    assert body["files"][0]["name"] == "note.txt"
+    meta = json.loads((tmp_path / "home" / "artifacts" / "automation" / "run1" / "note.txt.meta.json").read_text(encoding="utf-8"))
+    assert meta["message_id"] == "m1"
+    assert meta["thread_id"] == "t1"
+    assert meta["subject"] == "Proof"
+    assert meta["attachment_filename"] == "note.txt"
 
 
 def test_artifact_route_requires_login_and_rejects_traversal(tmp_path: Path):

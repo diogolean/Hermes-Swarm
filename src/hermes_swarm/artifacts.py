@@ -8,7 +8,10 @@ Nothing in this module opens a port.
 from __future__ import annotations
 
 import csv
+import hashlib
+import html
 import io
+import json
 import os
 import re
 import zipfile
@@ -61,6 +64,46 @@ def container_path(agent: str, run_id: str, name: str) -> str:
     return f"/opt/data/artifacts/{agent}/{run_id}/{name}"
 
 
+def meta_name(filename: str) -> str:
+    """Sidecar next to an artifact. A long filename keeps a short hashed name."""
+    candidate = filename + ".meta.json"
+    if _NAME.fullmatch(candidate):
+        return candidate
+    digest = hashlib.sha256(filename.encode()).hexdigest()[:12]
+    return f"meta-{digest}.json"
+
+
+def is_meta_name(name: str) -> bool:
+    if name.endswith(".meta.json"):
+        return True
+    return bool(re.fullmatch(r"meta-[0-9a-f]{12}\.json", name))
+
+
+def write_meta(home: Path, agent: str, run_id: str, filename: str, meta: dict) -> None:
+    payload = {
+        "message_id": str(meta.get("message_id") or ""),
+        "thread_id": str(meta.get("thread_id") or ""),
+        "from": str(meta.get("from") or ""),
+        "to": str(meta.get("to") or ""),
+        "date": str(meta.get("date") or ""),
+        "subject": str(meta.get("subject") or ""),
+        "attachment_filename": str(meta.get("attachment_filename") or ""),
+        "source_url": str(meta.get("source_url") or ""),
+    }
+    write_bytes(home, agent, run_id, meta_name(filename), json.dumps(payload, ensure_ascii=False).encode())
+
+
+def read_meta(folder: Path, filename: str) -> dict:
+    path = folder / meta_name(filename)
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def write_bytes(home: Path, agent: str, run_id: str, name: str, data: bytes) -> dict[str, str]:
     path = resolve_artifact(home, agent, run_id, name, create=True)
     path.write_bytes(data)
@@ -92,52 +135,190 @@ def is_captain_agent(agent: str) -> bool:
     return "captain" in folded or "first-mate" in folded or "firstmate" in folded
 
 
-def bundle_run(home: Path, agent: str, run_id: str, rows: list[dict[str, str]] | None = None) -> dict[str, str]:
-    """Zip every file in the run folder plus index.md and index.csv."""
+_INDEX_FILES = {"index.md", "index.csv", "index.pdf", "index.html", "bundle.zip"}
+_INDEX_FIELDS = ["group", "note", "status", "name", "source", "from", "date", "subject", "attachment", "url"]
+
+
+def bundle_run(
+    home: Path,
+    agent: str,
+    run_id: str,
+    rows: list[dict] | None = None,
+    groups: list[dict] | None = None,
+) -> dict[str, str]:
+    """Zip the run, with index.md, index.csv, and index.pdf filled from sidecars."""
     folder = run_dir(home, agent, run_id)
-    listed = rows if rows is not None else []
-    known = {path.name for path in folder.iterdir() if path.is_file() and path.name not in {"index.md", "index.csv", "bundle.zip"}}
-    by_name = {str(item.get("name") or ""): item for item in listed if isinstance(item, dict)}
-    index_rows = []
-    for name in sorted(known):
-        item = by_name.get(name, {})
-        index_rows.append(
-            {
-                "name": name,
-                "source": str(item.get("source") or ""),
-                "date": str(item.get("date") or ""),
-                "subject": str(item.get("subject") or ""),
-                "url": str(item.get("url") or ""),
-            }
+    by_name = {str(item.get("name") or ""): item for item in (rows or []) if isinstance(item, dict)}
+    sections = _sections(folder, by_name, groups)
+    missing = [section["group"] for section in sections if section["status"] == "NOT FOUND" and section["group"]]
+    _write_index(folder, sections)
+    _write_index_pdf(home, folder)
+    archive = folder / "bundle.zip"
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zipped:
+        for name in ("index.md", "index.csv", "index.pdf"):
+            path = folder / name
+            if path.is_file():
+                zipped.write(path, arcname=name)
+        if groups is None:
+            for path in sorted(folder.iterdir()):
+                if path.is_file() and path.name not in _INDEX_FILES and not is_meta_name(path.name):
+                    zipped.write(path, arcname=path.name)
+                    meta = folder / meta_name(path.name)
+                    if meta.is_file():
+                        zipped.write(meta, arcname=meta.name)
+        else:
+            for section in sections:
+                if section["status"] != "found":
+                    continue
+                group = section["group"]
+                for row in section["rows"]:
+                    path = folder / row["name"]
+                    if path.is_file():
+                        zipped.write(path, arcname=f"{group}/{path.name}")
+                    meta = folder / meta_name(row["name"])
+                    if meta.is_file():
+                        zipped.write(meta, arcname=f"{group}/{meta.name}")
+    own_path(archive, directory=False)
+    saved = {"name": "bundle.zip", "path": container_path(agent, run_id, "bundle.zip"), "url": public_url(agent, run_id, "bundle.zip")}
+    if missing:
+        saved["missing"] = ",".join(missing)
+    return saved
+
+
+def _sections(folder: Path, by_name: dict, groups: list[dict] | None) -> list[dict]:
+    if groups is None:
+        names = sorted(
+            path.name
+            for path in folder.iterdir()
+            if path.is_file() and path.name not in _INDEX_FILES and not is_meta_name(path.name)
         )
-    md = ["# Artifacts", "", "| File | Source | Date | Subject | URL |", "| --- | --- | --- | --- | --- |"]
-    for row in index_rows:
-        md.append(
-            "| {name} | {source} | {date} | {subject} | {url} |".format(
-                name=row["name"].replace("|", "/"),
-                source=row["source"].replace("|", "/"),
-                date=row["date"].replace("|", "/"),
-                subject=row["subject"].replace("|", "/"),
-                url=row["url"].replace("|", "/"),
+        return [{"group": "", "note": "", "status": "found" if names else "NOT FOUND", "rows": [_index_row(folder, by_name, name) for name in names]}]
+    sections = []
+    for item in groups:
+        if not isinstance(item, dict):
+            raise ArtifactError("artifact path is not allowed")
+        group = _group_name(str(item.get("name") or ""))
+        note = " ".join(str(item.get("note") or "").split())[:1000]
+        files = item.get("files") if isinstance(item.get("files"), list) else []
+        names = []
+        for raw in files:
+            name = str(raw or "")
+            _check("automation", "run", name)
+            if (folder / name).is_file() and not is_meta_name(name):
+                names.append(name)
+        if not names:
+            sections.append({"group": group, "note": note, "status": "NOT FOUND", "rows": []})
+        else:
+            sections.append(
+                {
+                    "group": group,
+                    "note": note,
+                    "status": "found",
+                    "rows": [_index_row(folder, by_name, name, group=group, note=note) for name in names],
+                }
             )
+    return sections
+
+
+def _group_name(name: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}", name):
+        raise ArtifactError("artifact path is not allowed")
+    return name
+
+
+def _index_row(folder: Path, by_name: dict, name: str, *, group: str = "", note: str = "") -> dict:
+    meta = read_meta(folder, name)
+    item = by_name.get(name, {})
+    return {
+        "group": group,
+        "note": note,
+        "status": "found",
+        "name": name,
+        "source": str(item.get("source") or meta.get("message_id") or ""),
+        "from": str(item.get("from") or meta.get("from") or ""),
+        "date": str(item.get("date") or meta.get("date") or ""),
+        "subject": str(item.get("subject") or meta.get("subject") or ""),
+        "attachment": str(item.get("attachment") or meta.get("attachment_filename") or ""),
+        "url": str(item.get("url") or meta.get("source_url") or ""),
+    }
+
+
+def _cell(value: str) -> str:
+    return value.replace("|", "/").replace("\n", " ").strip()
+
+
+def _write_index(folder: Path, sections: list[dict]) -> None:
+    md = ["# Artifacts", ""]
+    flat: list[dict] = []
+    for section in sections:
+        if section["group"]:
+            md.append(f"## {_cell(section['group'])}")
+            md.append("")
+        if section["note"]:
+            md.append(_cell(section["note"]))
+            md.append("")
+        if section["status"] == "NOT FOUND":
+            md.append("NOT FOUND")
+            md.append("")
+            flat.append(
+                {
+                    "group": section["group"],
+                    "note": section["note"],
+                    "status": "NOT FOUND",
+                    "name": "NOT FOUND",
+                    "source": "",
+                    "from": "",
+                    "date": "",
+                    "subject": "",
+                    "attachment": "",
+                    "url": "",
+                }
+            )
+            continue
+        md.extend(
+            [
+                "| File | Source | From | Date | Subject | Attachment | URL |",
+                "| --- | --- | --- | --- | --- | --- | --- |",
+            ]
         )
+        for row in section["rows"]:
+            flat.append(row)
+            md.append(
+                "| {name} | {source} | {from} | {date} | {subject} | {attachment} | {url} |".format(**{key: _cell(row[key]) for key in ("name", "source", "from", "date", "subject", "attachment", "url")})
+            )
+        md.append("")
     index_md = folder / "index.md"
-    index_md.write_text("\n".join(md) + "\n", encoding="utf-8")
+    index_md.write_text("\n".join(md).rstrip() + "\n", encoding="utf-8")
     own_path(index_md, directory=False)
     buffer = io.StringIO()
-    writer = csv.DictWriter(buffer, fieldnames=["name", "source", "date", "subject", "url"])
+    writer = csv.DictWriter(buffer, fieldnames=_INDEX_FIELDS)
     writer.writeheader()
-    writer.writerows(index_rows)
+    writer.writerows(flat)
     index_csv = folder / "index.csv"
     index_csv.write_text(buffer.getvalue(), encoding="utf-8")
     own_path(index_csv, directory=False)
-    archive = folder / "bundle.zip"
-    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zipped:
-        for path in sorted(folder.iterdir()):
-            if path.is_file() and path.name != "bundle.zip":
-                zipped.write(path, arcname=path.name)
-    own_path(archive, directory=False)
-    return {"name": "bundle.zip", "path": container_path(agent, run_id, "bundle.zip"), "url": public_url(agent, run_id, "bundle.zip")}
+
+
+def _write_index_pdf(home: Path, folder: Path) -> None:
+    from hermes_swarm.chromium_render import RenderError, render_documents
+
+    text = (folder / "index.md").read_text(encoding="utf-8")
+    body = "".join(f"<p>{html.escape(line) if line else '&nbsp;'}</p>" for line in text.splitlines())
+    document = (
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+        "<style>body{font-family:sans-serif;margin:24px;color:#111} p{margin:0 0 6px}</style>"
+        f"</head><body>{body}</body></html>"
+    )
+    html_path = folder / "index.html"
+    html_path.write_text(document, encoding="utf-8")
+    own_path(html_path, directory=False)
+    pdf_path = folder / "index.pdf"
+    try:
+        render_documents(html_path, pdf_path, None, home=home)
+    except RenderError as exc:
+        raise ArtifactError(str(exc)) from None
+    if pdf_path.is_file():
+        own_path(pdf_path, directory=False)
 
 
 def _check(agent: str, run_id: str, name: str) -> None:

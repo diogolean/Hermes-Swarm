@@ -54,7 +54,8 @@ TOOLS = (
         "name": "gmail_search",
         "description": (
             "List Gmail messages for the connected account. Read-only. "
-            "Returns up to 100 hits with from, subject, and date so you do not need one read per row. "
+            "Pages with nextPageToken up to limit (default 1000, max 5000) and returns from, subject, and date. "
+            "truncated is true when a further page was left unread. "
             "resultSizeEstimate is an estimate and may be capped. It is not an exact count. "
             "Use gmail_count for INBOX totals."
         ),
@@ -203,14 +204,17 @@ TOOLS = (
     {
         "name": "artifact_bundle",
         "description": (
-            "Zip the files already saved for this run and add index.md plus index.csv. "
-            "Each row can name the source email id, date, subject, and URL."
+            "Zip this run and write index.md, index.csv, and index.pdf. "
+            "Source, date, subject, and URL are filled from the sidecar saved beside each file. "
+            "Pass groups as one folder per requested item. A group with no files is marked NOT FOUND. "
+            "Include only files that answer that item."
         ),
         "schema": {
             "type": "object",
             "properties": {
                 "run_id": {"type": "string"},
                 "rows": {"type": "array"},
+                "groups": {"type": "array"},
             },
             "required": ["run_id"],
             "additionalProperties": False,
@@ -626,8 +630,11 @@ def _bundle_artifacts(home: Path, profile: str, arguments: dict) -> dict:
 
     run_id = str(arguments.get("run_id") or "").strip()
     rows = arguments.get("rows") if isinstance(arguments.get("rows"), list) else []
+    if "groups" in arguments and not isinstance(arguments.get("groups"), list):
+        return _tool({"error": "artifact path is not allowed"}, error=True)
+    groups = arguments.get("groups") if isinstance(arguments.get("groups"), list) else None
     try:
-        saved = bundle_run(home, profile, run_id, rows)
+        saved = bundle_run(home, profile, run_id, rows, groups)
     except ArtifactError as exc:
         return _tool({"error": str(exc)}, error=True)
     return _tool(saved)
@@ -635,17 +642,27 @@ def _bundle_artifacts(home: Path, profile: str, arguments: dict) -> dict:
 
 def _gmail_search(opener, access: str, arguments: dict) -> dict:
     query = " ".join(str(arguments.get("query") or "").split())[:500]
-    try:
-        limit = int(arguments.get("limit") or 20)
-    except (TypeError, ValueError):
-        limit = 20
-    limit = max(1, min(limit, 100))
+    raw_limit = arguments.get("limit")
+    if raw_limit in (None, ""):
+        limit = 1000
+    else:
+        try:
+            limit = int(raw_limit)
+        except (TypeError, ValueError):
+            limit = 1000
+    limit = max(1, min(limit, 5000))
     rows: list[dict[str, str]] = []
     page = ""
     estimate = 0
+    truncated = False
+    seen_pages: set[str] = set()
     while len(rows) < limit:
         params = {"q": query, "maxResults": str(min(100, limit - len(rows)))}
         if page:
+            if page in seen_pages:
+                truncated = True
+                break
+            seen_pages.add(page)
             params["pageToken"] = page
         payload = _request(opener, access, "GET", _API + "/messages?" + urlencode(params))
         try:
@@ -661,6 +678,9 @@ def _gmail_search(opener, access: str, arguments: dict) -> dict:
             if len(rows) >= limit:
                 break
         page = str(payload.get("nextPageToken") or "") if isinstance(payload, dict) else ""
+        if len(rows) >= limit and page:
+            truncated = True
+            break
         if not page:
             break
     detailed = []
@@ -670,6 +690,7 @@ def _gmail_search(opener, access: str, arguments: dict) -> dict:
     return {
         "query": query,
         "messages": detailed,
+        "truncated": truncated,
         "resultSizeEstimate": max(0, estimate),
         "resultSizeEstimateMeaning": "estimate, may be capped",
     }
@@ -728,12 +749,22 @@ def _gmail_attachments(opener, access: str, arguments: dict, *, home: Path | Non
         if home is None:
             raise ConnectionError("artifacts folder is not available")
         run_id = str(arguments.get("run_id") or "gmail").strip() or "gmail"
-        from hermes_swarm.artifacts import ArtifactError, write_bytes
+        from hermes_swarm.artifacts import ArtifactError, write_bytes, write_meta
 
+        meta = {
+            "message_id": ident,
+            "thread_id": str(payload.get("threadId") or "") if isinstance(payload, dict) else "",
+            "from": _header(body, "from"),
+            "to": _header(body, "to"),
+            "date": _header(body, "date"),
+            "subject": _header(body, "subject"),
+            "source_url": "",
+        }
         for part in found:
             data = _attachment_bytes(opener, access, ident, part["attachmentId"])
             try:
                 saved.append(write_bytes(home, profile, run_id, part["filename"], data))
+                write_meta(home, profile, run_id, part["filename"], {**meta, "attachment_filename": part["filename"]})
             except ArtifactError as exc:
                 raise ConnectionError(str(exc)) from None
     public = [{key: part[key] for key in ("filename", "mimeType", "size") if key in part} for part in found]
@@ -755,7 +786,7 @@ def _gmail_export(opener, access: str, arguments: dict, *, home: Path | None, pr
         "Message-ID": _header(body, "message-id"),
     }
     html_body = _html_part(body) or "<pre>" + _escape(_plain(body)) + "</pre>"
-    from hermes_swarm.artifacts import ArtifactError, run_dir, write_bytes
+    from hermes_swarm.artifacts import ArtifactError, run_dir, write_bytes, write_meta
 
     try:
         folder = run_dir(home, profile, run_id)
@@ -778,10 +809,21 @@ def _gmail_export(opener, access: str, arguments: dict, *, home: Path | None, pr
     png_name = f"{ident}.png"
     _render_chromium(html_path, folder / pdf_name, folder / png_name, home=home)
     files = []
+    meta = {
+        "message_id": ident,
+        "thread_id": str(payload.get("threadId") or "") if isinstance(payload, dict) else "",
+        "from": headers["From"],
+        "to": headers["To"],
+        "date": headers["Date"],
+        "subject": headers["Subject"],
+        "attachment_filename": "",
+        "source_url": "",
+    }
     for name in (html_name, pdf_name, png_name):
         path = folder / name
         if path.is_file():
             files.append(write_bytes(home, profile, run_id, name, path.read_bytes()))
+            write_meta(home, profile, run_id, name, meta)
     return {"id": ident, "files": files, "note": "Original message export. Label anything you reconstruct."}
 
 
@@ -1015,8 +1057,8 @@ def _render_chromium(html_path: Path, pdf_path: Path, png_path: Path, *, home: P
 
 
 def _web_screenshot(home: Path, profile: str, arguments: dict) -> dict:
-    from hermes_swarm.artifacts import ArtifactError, own_path, run_dir, write_bytes
-    from hermes_swarm.chromium_render import RenderError, page_height, render_url
+    from hermes_swarm.artifacts import ArtifactError, own_path, run_dir, write_bytes, write_meta
+    from hermes_swarm.chromium_render import RenderError, render_url
     from hermes_swarm.chromium_render import public_http_url
 
     url = str(arguments.get("url") or "").strip()
@@ -1031,7 +1073,7 @@ def _web_screenshot(home: Path, profile: str, arguments: dict) -> dict:
     png = folder / f"{stem}.png"
     pdf = folder / f"{stem}.pdf" if want_pdf else None
     try:
-        render_url(safe, png, pdf, home=home, height=max(page_height(0), 12000))
+        render_url(safe, png, pdf, home=home)
     except RenderError as exc:
         return _tool({"error": str(exc)}, error=True)
     files = []
@@ -1039,6 +1081,22 @@ def _web_screenshot(home: Path, profile: str, arguments: dict) -> dict:
         if path is not None and path.is_file():
             own_path(path, directory=False)
             files.append(write_bytes(home, profile, run_id, path.name, path.read_bytes()))
+            write_meta(
+                home,
+                profile,
+                run_id,
+                path.name,
+                {
+                    "message_id": "",
+                    "thread_id": "",
+                    "from": "",
+                    "to": "",
+                    "date": "",
+                    "subject": "",
+                    "attachment_filename": "",
+                    "source_url": safe,
+                },
+            )
     if not files:
         return _tool({"error": "Chromium did not write a screenshot"}, error=True)
     return _tool({"url": safe, "files": files})

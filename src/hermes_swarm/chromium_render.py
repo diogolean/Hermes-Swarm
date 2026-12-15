@@ -7,10 +7,14 @@ has Chrome for Testing and sees this tree at ``/opt/data``. A host binary in
 
 from __future__ import annotations
 
+import base64
 import ipaddress
+import json
 import os
+import select
 import socket
 import subprocess
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -53,6 +57,34 @@ def public_http_url(url: str) -> str:
         ):
             raise RenderError("that address is not allowed")
     return parsed.geturl()
+
+
+CAPTURE_CAP = 8000
+CAPTURE_FALLBACK = 800
+SCROLL_EXPR = (
+    "(() => {"
+    " const html = document.documentElement;"
+    " const body = document.body;"
+    " if (html) html.style.height = 'auto';"
+    " if (body) body.style.height = 'auto';"
+    " return Math.max("
+    " html ? html.scrollHeight : 0,"
+    " html ? html.offsetHeight : 0,"
+    " body ? body.scrollHeight : 0,"
+    " body ? body.offsetHeight : 0);"
+    "})()"
+)
+
+
+def fit_capture_height(measured: int, *, cap: int = CAPTURE_CAP) -> int:
+    """Use the document height. Never a tall fixed canvas."""
+    try:
+        height = int(measured)
+    except (TypeError, ValueError):
+        height = 0
+    if height <= 0:
+        return CAPTURE_FALLBACK
+    return min(cap, height)
 
 
 def page_height(source_len: int) -> int:
@@ -122,28 +154,42 @@ def render_documents(
     _docker(html_path, pdf_path, png_path, home, tall, run)
 
 
+def pipe_chrome_argv(binary: str, user_data: str) -> list[str]:
+    return [
+        binary,
+        "--headless=new",
+        "--disable-gpu",
+        "--no-sandbox",
+        "--no-first-run",
+        "--disable-dev-shm-usage",
+        "--hide-scrollbars",
+        "--remote-debugging-pipe",
+        f"--user-data-dir={user_data}",
+        "--window-size=1280,800",
+        "about:blank",
+    ]
+
+
 def render_url(
     url: str,
     png_path: Path,
     pdf_path: Path | None,
     *,
     home: Path,
-    height: int = 12000,
+    height: int | None = None,
     runner=None,
 ) -> None:
+    """Capture a public URL at its document height. ``height`` is unused; measurement decides."""
+    del height, runner
     if not url.startswith(("http://", "https://")):
         raise RenderError("only http and https URLs can be captured")
-    run = runner or subprocess.run
     binary = host_chromium()
     if binary:
-        _local_url(binary, url, png_path, pdf_path, height, run)
-        return
-    png_c = to_container_path(png_path, home)
-    pdf_c = to_container_path(pdf_path, home) if pdf_path is not None else ""
-    data = f"/tmp/herdz-chrome-{png_path.stem}"
-    if pdf_c:
-        _exec(docker_argv(url, pdf=pdf_c, height=height, user_data=data), run)
-    _exec(docker_argv(url, png=png_c, height=height, user_data=data + "-png"), run)
+        argv = pipe_chrome_argv(binary, str(png_path.parent / ".chrome-pipe"))
+    else:
+        del home
+        argv = ["docker", "exec", "-i", "-u", str(CONTAINER_USER), CONTAINER, *pipe_chrome_argv(CONTAINER_CHROME, f"/tmp/herdz-chrome-{png_path.stem}")]
+    _capture_cdp(argv, url, png_path, pdf_path)
 
 
 def _local(binary: str, html_path: Path, pdf_path: Path | None, png_path: Path | None, height: int, run) -> None:
@@ -155,11 +201,134 @@ def _local(binary: str, html_path: Path, pdf_path: Path | None, png_path: Path |
         _exec(chrome_argv(binary, html=page, png=str(png_path), height=height, user_data=data + "-png"), run)
 
 
-def _local_url(binary: str, url: str, png_path: Path, pdf_path: Path | None, height: int, run) -> None:
-    data = str(png_path.parent / ".chrome")
-    if pdf_path is not None:
-        _exec(chrome_argv(binary, html=url, pdf=str(pdf_path), height=height, user_data=data), run)
-    _exec(chrome_argv(binary, html=url, png=str(png_path), height=height, user_data=data + "-png"), run)
+def _decode_capture(data, *, prefix: bytes) -> bytes:
+    try:
+        raw = base64.b64decode(str(data or ""), validate=False)
+    except (ValueError, TypeError) as exc:
+        raise RenderError("Chromium did not write a screenshot") from exc
+    if not raw.startswith(prefix):
+        raise RenderError("Chromium did not write a screenshot")
+    return raw
+
+
+def _capture_cdp(argv: list[str], url: str, png_path: Path, pdf_path: Path | None) -> None:
+    if any(not isinstance(part, str) for part in argv):
+        raise RenderError("Chromium arguments must be a list of strings")
+    try:
+        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+    except OSError as exc:
+        raise RenderError("Chromium is not available on this host") from exc
+    pipe = _Pipe(proc, time.monotonic() + 45)
+    try:
+        targets = pipe.call("Target.getTargets")
+        infos = (targets.get("result") or {}).get("targetInfos") or []
+        target = next((item.get("targetId") for item in infos if isinstance(item, dict) and item.get("type") == "page"), "")
+        if not target:
+            raise RenderError("Chromium did not open a page")
+        attached = pipe.call("Target.attachToTarget", {"targetId": target, "flatten": True})
+        session = str((attached.get("result") or {}).get("sessionId") or "")
+        if not session:
+            raise RenderError("Chromium did not open a page")
+        pipe.call("Page.enable", session=session)
+        pipe.call("Page.navigate", {"url": url}, session=session)
+        pipe.wait_for("Page.loadEventFired")
+        measured = pipe.call(
+            "Runtime.evaluate",
+            {"expression": SCROLL_EXPR, "returnByValue": True},
+            session=session,
+        )
+        value = ((measured.get("result") or {}).get("result") or {}).get("value")
+        height = fit_capture_height(value)
+        pipe.call(
+            "Emulation.setDeviceMetricsOverride",
+            {"width": 1280, "height": height, "deviceScaleFactor": 1, "mobile": False},
+            session=session,
+        )
+        shot = pipe.call(
+            "Page.captureScreenshot",
+            {
+                "format": "png",
+                "captureBeyondViewport": True,
+                "clip": {"x": 0, "y": 0, "width": 1280, "height": height, "scale": 1},
+            },
+            session=session,
+        )
+        png_raw = _decode_capture((shot.get("result") or {}).get("data"), prefix=b"\x89PNG")
+        png_path.write_bytes(png_raw)
+        if pdf_path is not None:
+            printed = pipe.call("Page.printToPDF", {"printBackground": True}, session=session)
+            pdf_path.write_bytes(_decode_capture((printed.get("result") or {}).get("data"), prefix=b"%PDF"))
+        try:
+            pipe.call("Browser.close")
+        except RenderError:
+            pass
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+class _Pipe:
+    def __init__(self, proc: subprocess.Popen, deadline: float) -> None:
+        self.proc = proc
+        self.deadline = deadline
+        self.buf = b""
+        self.seq = 0
+        self.events: list[dict] = []
+
+    def call(self, method: str, params: dict | None = None, *, session: str = "") -> dict:
+        self.seq += 1
+        ident = self.seq
+        msg: dict = {"id": ident, "method": method}
+        if params:
+            msg["params"] = params
+        if session:
+            msg["sessionId"] = session
+        if self.proc.stdin is None:
+            raise RenderError("Chromium is not available on this host")
+        self.proc.stdin.write(json.dumps(msg).encode() + b"\0")
+        self.proc.stdin.flush()
+        while True:
+            incoming = self.recv()
+            if incoming.get("id") == ident:
+                if incoming.get("error"):
+                    raise RenderError("Chromium could not capture that page")
+                return incoming
+            self.events.append(incoming)
+
+    def wait_for(self, method: str) -> None:
+        while not any(item.get("method") == method for item in self.events):
+            self.events.append(self.recv())
+
+    def recv(self) -> dict:
+        while b"\0" not in self.buf:
+            remaining = self.deadline - time.monotonic()
+            if remaining <= 0:
+                raise RenderError("Chromium timed out")
+            stdout = self.proc.stdout
+            if stdout is None:
+                raise RenderError("Chromium closed before it measured the page")
+            ready, _, _ = select.select([stdout], [], [], min(0.5, remaining))
+            if not ready:
+                if self.proc.poll() is not None:
+                    raise RenderError("Chromium closed before it measured the page")
+                continue
+            chunk = stdout.read(65536)
+            if not chunk:
+                raise RenderError("Chromium closed before it measured the page")
+            self.buf += chunk
+        raw, _, rest = self.buf.partition(b"\0")
+        self.buf = rest
+        try:
+            payload = json.loads(raw.decode())
+        except json.JSONDecodeError as exc:
+            raise RenderError("Chromium returned a response the panel could not read") from exc
+        if not isinstance(payload, dict):
+            raise RenderError("Chromium returned a response the panel could not read")
+        return payload
 
 
 def _docker(html_path: Path, pdf_path: Path | None, png_path: Path | None, home: Path, height: int, run) -> None:
