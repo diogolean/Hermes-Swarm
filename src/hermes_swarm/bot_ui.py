@@ -1003,8 +1003,20 @@ class BotHandler(BaseHTTPRequestHandler):
             )
             return
         if kind == "status":
+            run_id = str(info.get("run_id") or "")
+            if run_id:
+                self._bind_gateway_run(progress, profile, run_id)
             self._write_progress(progress, "thinking", label=str(info.get("label") or "Thinking"), event_at=now, model=model)
-            self._sse_event("status", {"phase": "thinking", "label": str(info.get("label") or "Thinking"), "event_at": now})
+            self._sse_event("status", {"phase": "thinking", "label": str(info.get("label") or "Thinking"), "event_at": now, "run_id": run_id})
+            return
+        if kind == "steered":
+            self._sse_event("steer", {"text": str(info.get("text") or "")})
+            return
+        if kind == "terminal":
+            pending = [str(item) for item in (info.get("pending_steer") or []) if str(item).strip()]
+            if pending:
+                self._note_pending_steer(progress, pending)
+                self._sse_event("steer", {"pending_steer": pending})
 
     def _close_sse(self) -> None:
         stop = getattr(self, "_sse_stop", None)
@@ -1239,7 +1251,7 @@ class BotHandler(BaseHTTPRequestHandler):
                 return
             self._serve_avatar(name.split("/", 1)[1])
             return
-        if name in {"app.css", "app.js", "sw.js", "icon-192.png", "icon-512.png"}:
+        if name in {"app.css", "app.js", "intake.js", "sw.js", "icon-192.png", "icon-512.png"}:
             kind = "text/css" if name.endswith(".css") else "application/javascript" if name.endswith(".js") else "image/png"
             cache = _SHELL_CACHE if name == "sw.js" else "no-store"
             self._file(name, kind, cache=cache)
@@ -1327,6 +1339,9 @@ class BotHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/transcribe":
                 self._transcribe()
+                return
+            if path == "/api/chat/steer":
+                self._chat_steer()
                 return
             if path == "/api/chat/cancel":
                 self._chat_cancel()
@@ -2134,16 +2149,96 @@ class BotHandler(BaseHTTPRequestHandler):
                     "started",
                     "event_at",
                     "approval",
+                    "pending_steer",
                 )
             },
         )
 
+    def _runs_state(self) -> dict:
+        server = getattr(self, "server", None)
+        if server is None:
+            state = getattr(self, "_runs_state_local", None)
+            if state is None:
+                state = {}
+                self._runs_state_local = state
+            return state
+        state = getattr(server, "herdz_runs", None)
+        if state is None:
+            state = {}
+            server.herdz_runs = state
+        return state
+
+    def _runs_lock(self):
+        state = self._runs_state()
+        lock = state.get("lock")
+        if lock is None or not hasattr(lock, "acquire"):
+            lock = threading.Lock()
+            state["lock"] = lock
+        return lock
+
     def _chat_cancel_flags(self) -> dict[str, bool]:
-        flags = getattr(self, "_chat_cancelled", None)
-        if flags is None:
+        state = self._runs_state()
+        flags = state.get("cancelled")
+        if not isinstance(flags, dict):
             flags = {}
-            self._chat_cancelled = flags
+            state["cancelled"] = flags
         return flags
+
+    def _claim_agent_run(self, agent: str, progress: str) -> str:
+        """Reserve this agent. Return the progress token already running, or ''."""
+        if not agent or not progress:
+            return ""
+        with self._runs_lock():
+            state = self._runs_state()
+            by_agent = state.setdefault("by_agent", {})
+            by_progress = state.setdefault("by_progress", {})
+            existing = str(by_agent.get(agent) or "")
+            if existing and existing != progress:
+                return existing
+            by_agent[agent] = progress
+            slot = by_progress.get(progress)
+            if not isinstance(slot, dict):
+                from hermes_swarm.hermes_transcript import api_profile
+
+                slot = {"agent": agent, "profile": api_profile(agent), "run_id": "", "pending_steer": []}
+                by_progress[progress] = slot
+            return ""
+
+    def _bind_gateway_run(self, progress: str, agent: str, run_id: str) -> None:
+        if not progress or not run_id or any(char in run_id for char in "\r\n/ "):
+            return
+        from hermes_swarm.hermes_transcript import api_profile
+
+        with self._runs_lock():
+            state = self._runs_state()
+            by_progress = state.setdefault("by_progress", {})
+            slot = by_progress.get(progress)
+            if not isinstance(slot, dict):
+                slot = {"agent": agent, "profile": api_profile(agent), "run_id": "", "pending_steer": []}
+                by_progress[progress] = slot
+            slot["run_id"] = run_id
+            slot["agent"] = agent or slot.get("agent") or ""
+            slot["profile"] = api_profile(str(slot.get("agent") or agent))
+
+    def _release_agent_run(self, agent: str, progress: str) -> None:
+        with self._runs_lock():
+            state = self._runs_state()
+            by_agent = state.get("by_agent") or {}
+            if by_agent.get(agent) == progress:
+                by_agent.pop(agent, None)
+            (state.get("by_progress") or {}).pop(progress, None)
+
+    def _run_slot(self, progress: str) -> dict:
+        with self._runs_lock():
+            slot = (self._runs_state().get("by_progress") or {}).get(progress)
+            return dict(slot) if isinstance(slot, dict) else {}
+
+    def _note_pending_steer(self, progress: str, pending: list[str]) -> None:
+        with self._runs_lock():
+            slot = (self._runs_state().get("by_progress") or {}).get(progress)
+            if isinstance(slot, dict):
+                slot["pending_steer"] = list(pending)
+        self._write_progress(progress, "thinking", pending_steer=list(pending))
 
     def _chat_is_cancelled(self, token: str) -> bool:
         if not token:
@@ -2154,6 +2249,37 @@ class BotHandler(BaseHTTPRequestHandler):
         if self._chat_is_cancelled(token):
             raise BotUIError("Run stopped by operator")
 
+    def _chat_steer(self) -> None:
+        from hermes_swarm.hermes_skills import is_captain
+        from hermes_swarm.gateway_runs import steer_run
+
+        body = self._read_json()
+        agent = str(body.get("agent") or "").strip()
+        progress = str(body.get("progress") or body.get("id") or "").strip()
+        text = str(body.get("text") or body.get("input") or body.get("message") or "").strip()
+        if is_captain(agent) or agent not in self.directory.agents:
+            raise BotUIError("agent is not available")
+        if not re.fullmatch(r"[a-f0-9]{16,32}", progress) or not text:
+            self._json(200, {"accepted": False, "reason": "finished"})
+            return
+        slot = self._run_slot(progress)
+        run_id = str(slot.get("run_id") or "")
+        if not run_id or str(slot.get("agent") or "") != agent:
+            self._json(200, {"accepted": False, "reason": "finished"})
+            return
+        accepted = steer_run(
+            self.api_base,
+            self.api_key,
+            str(slot.get("profile") or "default"),
+            run_id,
+            text,
+            getattr(self, "urlopen", urllib.request.urlopen),
+        )
+        if accepted:
+            self._json(200, {"accepted": True})
+            return
+        self._json(200, {"accepted": False, "reason": "finished"})
+
     def _chat_cancel(self) -> None:
         body = self._read_json()
         token = str(body.get("id") or body.get("progress") or "").strip()
@@ -2161,6 +2287,18 @@ class BotHandler(BaseHTTPRequestHandler):
             raise BotUIError("run id is invalid")
         self._chat_cancel_flags()[token] = True
         self._write_progress(token, "cancelled")
+        slot = self._run_slot(token)
+        run_id = str(slot.get("run_id") or "")
+        if run_id:
+            from hermes_swarm.gateway_runs import stop_run
+
+            stop_run(
+                self.api_base,
+                self.api_key,
+                str(slot.get("profile") or "default"),
+                run_id,
+                getattr(self, "urlopen", urllib.request.urlopen),
+            )
         home = getattr(self, "hermes_home", None)
         if home is not None:
             from hermes_swarm.run_log import add_step
@@ -2307,6 +2445,7 @@ class BotHandler(BaseHTTPRequestHandler):
             "started": kept("started", 0) or 0,
             "event_at": kept("event_at", 0) or 0,
             "approval": kept("approval", None) if phase == "approval" else None,
+            "pending_steer": list(kept("pending_steer", []) or []),
         }
         temporary = path.with_suffix(".json.tmp")
         temporary.write_text(json.dumps(payload), encoding="utf-8")
@@ -2765,6 +2904,26 @@ class BotHandler(BaseHTTPRequestHandler):
         session_key = session_key or f"panel:{profile or 'general'}"
         home = getattr(self, "hermes_home", None)
         secrets = self._run_log_secrets()
+        busy = self._claim_agent_run(profile, progress) if progress else ""
+        if busy and progress:
+            slot = self._run_slot(busy)
+            run_id = str(slot.get("run_id") or "")
+            plain = bool(message.strip()) and not files and not staged
+            if plain and run_id:
+                from hermes_swarm.gateway_runs import steer_run
+
+                accepted = steer_run(
+                    self.api_base,
+                    self.api_key,
+                    str(slot.get("profile") or "default"),
+                    run_id,
+                    message.strip(),
+                    getattr(self, "urlopen", urllib.request.urlopen),
+                )
+                self._json(200, {"accepted": accepted, "steered": True, "reason": "" if accepted else "finished"})
+                return
+            self._json(200, {"accepted": False, "steered": True, "reason": "finished"})
+            return
         self._active_run = (profile, progress) if progress else None
         self._last_chat_run_id = progress or ""
         prepared = None
@@ -3114,6 +3273,7 @@ class BotHandler(BaseHTTPRequestHandler):
                 "models": vision.get("models") or [],
             }
             result["run_id"] = progress
+            result["pending_steer"] = list(self._run_slot(progress).get("pending_steer") or []) if progress else []
             ok = True
             self._last_chat_run_id = ""
             if getattr(self, "_sse_open", False):
@@ -3125,6 +3285,8 @@ class BotHandler(BaseHTTPRequestHandler):
             last_error = str(exc)
             raise
         finally:
+            if progress:
+                self._release_agent_run(profile, progress)
             if getattr(self, "_sse_open", False):
                 self.close_connection = True
             self._close_sse()

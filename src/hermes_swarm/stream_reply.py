@@ -95,6 +95,22 @@ def parse_sse_events(buffer: str) -> tuple[list[dict[str, Any]], str]:
     return events, buffer
 
 
+def _pending_steer(value: Any) -> list[str]:
+    if isinstance(value, str) and value.strip():
+        return [value.strip()]
+    if not isinstance(value, list):
+        return []
+    rows: list[str] = []
+    for item in value:
+        if isinstance(item, str) and item.strip():
+            rows.append(item.strip())
+        elif isinstance(item, dict):
+            text = item.get("input") or item.get("message") or item.get("text") or ""
+            if isinstance(text, str) and text.strip():
+                rows.append(text.strip())
+    return rows
+
+
 def interpret_event(event: dict[str, Any]) -> dict[str, Any] | None:
     """Normalize one SSE frame from chat completions or the runs API.
 
@@ -156,12 +172,16 @@ def interpret_event(event: dict[str, Any]) -> dict[str, Any] | None:
             "choices": clean or ["once", "deny"],
             "timeout": max(30, min(timeout, 900)),
         }
+    if name == "run.steered":
+        text = payload.get("input") or payload.get("message") or payload.get("text") or ""
+        return {"kind": "steered", "text": text if isinstance(text, str) else ""}
     if name in {"run.completed", "run.failed", "run.cancelled"}:
         return {
             "kind": "terminal",
             "status": name.split(".", 1)[1],
             "output": str(payload.get("output") or ""),
             "error": str(payload.get("error") or ""),
+            "pending_steer": _pending_steer(payload.get("pending_steer")),
         }
     if name == "message.delta":
         text = payload.get("delta") or payload.get("text") or ""

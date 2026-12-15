@@ -18,7 +18,7 @@ const state = {
 };
 let lastRetry = null;
 let lastFix = null;
-let activeChat = null;
+const activeChats = {};
 let runLogPollTimer = 0;
 let captainTimer = 0;
 const KNOWN_MODELS = {
@@ -52,8 +52,12 @@ function setComposerBusy(busy) {
   $("chat-stop")?.classList.toggle("is-live", busy);
 }
 
+function currentChat() {
+  return activeChats[state.current] || null;
+}
+
 async function stopActiveChat() {
-  const chat = activeChat;
+  const chat = currentChat();
   if (!chat) return;
   if (chat.stopping) return;
   chat.stopping = true;
@@ -63,15 +67,14 @@ async function stopActiveChat() {
   try {
     await api("/api/chat/cancel", {
       method: "POST",
-      body: JSON.stringify({ id: chat.progress, agent: state.current }),
+      body: JSON.stringify({ id: chat.progress, agent: chat.agent }),
     });
   } catch (error) {
     /* server may already be done */
   }
   setStatus("Stopped — the run ended and status updates will stop.", true);
-  $("send").disabled = false;
   setComposerBusy(false);
-  activeChat = null;
+  delete activeChats[chat.agent];
 }
 
 applyTheme(localStorage.getItem("swarm-theme") || "dark");
@@ -256,7 +259,7 @@ function errorFromResponse(status, text, data) {
   return "Connection lost (the panel may have restarted). Try again.";
 }
 
-async function postChat(body, { signal, onDelta, onStatus, onApproval } = {}) {
+async function postChat(body, { signal, onDelta, onStatus, onApproval, onSteer } = {}) {
   const response = await fetch("/api/chat", {
     method: "POST",
     credentials: "same-origin",
@@ -316,6 +319,7 @@ async function postChat(body, { signal, onDelta, onStatus, onApproval } = {}) {
       if (event === "delta" && payload.text && onDelta) onDelta(String(payload.text));
       else if (event === "status" && onStatus) onStatus(payload);
       else if (event === "approval") onApproval && onApproval(payload);
+      else if (event === "steer" && onSteer) onSteer(payload);
       else if (event === "error") throw new Error(payload.error || "chat failed");
       else if (event === "done") donePayload = payload;
     }
@@ -482,8 +486,9 @@ function modelFooterLabel(meta, item) {
 }
 
 function syncTranscriptCache() {
-  if (!activeChat?.agent) return;
-  state.transcriptCache[activeChat.agent] = chatHistory().slice();
+  const chat = currentChat();
+  if (!chat?.agent) return;
+  state.transcriptCache[chat.agent] = chatHistory().slice();
 }
 
 function applyTranscriptCache(agentId) {
@@ -600,10 +605,10 @@ function mergeTranscriptRows(fetched, local) {
     if (!row || row.id) continue;
     if (row.role === "user") {
       const head = String(row.text || "").split("\n")[0].trim();
-      const exists = ordered.some((item) => {
+      const exists = HerdzIntake.userAlreadyShown(ordered, row) || ordered.some((item) => {
         if (item.role !== "user") return false;
         const saved = String(item.text || "").trim();
-        return saved === row.text || saved === head || String(row.text || "").startsWith(saved);
+        return saved === head || String(row.text || "").startsWith(saved);
       });
       if (!exists) ordered.push(row);
       continue;
@@ -884,7 +889,7 @@ function railTopId() {
 
 function agentRunning(agent) {
   const live = (state.agentLive || {})[agent.id] || {};
-  return Boolean(live.running || (activeChat && activeChat.agent === agent.id));
+  return Boolean(live.running || activeChats[agent.id]);
 }
 
 function drawAgents(liftId) {
@@ -1151,10 +1156,11 @@ function userBubbleHtml(item, index) {
   let text = stripDsml(item.text || "");
   if (text.startsWith("DeepSeek returned a tool call")) text = "Tool call";
   const key = userMessageKey(item, index);
-  if (text.length <= USER_PREVIEW_CHARS || state.expandedUser.has(key)) {
-    return escapeHtml(text);
-  }
-  return `${escapeHtml(text.slice(0, USER_PREVIEW_CHARS))}… <button type="button" class="see-more" data-expand-user="${escapeHtml(key)}">See more</button>`;
+  const body = text.length <= USER_PREVIEW_CHARS || state.expandedUser.has(key)
+    ? escapeHtml(text)
+    : `${escapeHtml(text.slice(0, USER_PREVIEW_CHARS))}… <button type="button" class="see-more" data-expand-user="${escapeHtml(key)}">See more</button>`;
+  const tag = item.tag || (item.intake === "steer" ? "Added to current task" : item.intake === "next" ? "Next turn" : "");
+  return tag ? `${body}<span class="intake-tag">${escapeHtml(tag)}</span>` : body;
 }
 
 const DSML_BLOCK = /<\s*(?:｜|\|)\s*(?:｜|\|)?\s*DSML\s*(?:｜|\|)\s*(?:｜|\|)?\s*(?:tool_)?calls\s*>[\s\S]*?<\s*\/\s*(?:｜|\|)\s*(?:｜|\|)?\s*DSML\s*(?:｜|\|)\s*(?:｜|\|)?\s*(?:tool_)?calls\s*>/gi;
@@ -1531,7 +1537,7 @@ function startRunLogPolling(runId) {
   stopRunLogPolling();
   if (!runId || !state.current) return;
   const tick = async () => {
-    if (!activeChat) {
+    if (!currentChat()) {
       stopRunLogPolling();
       return;
     }
@@ -2773,14 +2779,14 @@ $("message").addEventListener("keydown", (event) => {
   }
 });
 
-async function sendComposerMessage(text, files) {
+async function sendComposerMessage(text, files, options = {}) {
   let trimmed = (text || "").trim();
   const armed = $("swarm-arm")?.getAttribute("aria-pressed") === "true";
   const councilOn = $("council-arm")?.getAttribute("aria-pressed") === "true";
   if (armed && trimmed && !trimmed.toLowerCase().startsWith("/swarm")) trimmed = `/swarm ${trimmed}`;
   if (councilOn && trimmed && !trimmed.toLowerCase().startsWith("/council")) trimmed = `/council ${trimmed}`;
   const attachments = (files || []).slice();
-  if ((!trimmed && !attachments.length) || $("send").disabled || activeChat) return;
+  if ((!trimmed && !attachments.length) || $("send").disabled) return;
   if (armed && $("swarm-arm")) {
     $("swarm-arm").setAttribute("aria-pressed", "false");
     if ($("message")) $("message").placeholder = "Message";
@@ -2792,6 +2798,19 @@ async function sendComposerMessage(text, files) {
     $("council-arm").setAttribute("aria-pressed", "false");
     const menu = $("council-menu");
     if (menu) menu.hidden = true;
+  }
+  const live = activeChats[state.current];
+  const decision = HerdzIntake.classifyIntake({
+    active: Boolean(live && !live.stopping),
+    text: trimmed,
+    files: attachments,
+    swarm: Boolean(swarmPick) || Boolean(live && live.kind === "swarm"),
+    council: Boolean(councilPick) || Boolean(live && live.kind === "council"),
+    runKind: live ? live.kind : "chat",
+  });
+  if (decision.action === "steer" || decision.action === "queue") {
+    await foldIntoLiveRun(live, trimmed, attachments, decision);
+    return;
   }
   if (state.conversation) {
     state.conversation = "";
@@ -2805,14 +2824,18 @@ async function sendComposerMessage(text, files) {
   const savedFiles = attachments.slice();
   lastRetry = { message: savedMessage, files: savedFiles };
   const progress = (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}`).replace(/-/g, "").slice(0, 32);
-  state.transcript = prior.concat([
-    { role: "user", text: shown, local: true },
-    { role: "assistant", text: "", pending: true, run_id: progress },
-  ]);
+  const continuation = Boolean(options && options.continuation);
+  state.transcript = prior.concat(
+    continuation
+      ? [{ role: "assistant", text: "", pending: true, run_id: progress }]
+      : [
+          { role: "user", text: shown, local: true },
+          { role: "assistant", text: "", pending: true, run_id: progress },
+        ],
+  );
   resetComposerField();
   drawTranscript();
   scrollTranscriptToEnd();
-  $("send").disabled = true;
   setComposerBusy(true);
   state.liveApproval = null;
   state.liveStep = { phase: "thinking", event_at: Date.now() / 1000, model: state.model };
@@ -2821,16 +2844,21 @@ async function sendComposerMessage(text, files) {
   const abort = new AbortController();
   const startedAt = Date.now();
   const stop = { done: false };
-  activeChat = {
+  const chat = {
     agent: state.current,
     progress,
     abort,
     startedAt,
     stopping: false,
+    kind: swarmPick ? "swarm" : councilPick ? "council" : "chat",
+    continuation: [],
+    pendingSteer: [],
+    steerChain: Promise.resolve(),
     endWatch: () => {
       stop.done = true;
     },
   };
+  activeChats[state.current] = chat;
   syncTranscriptCache();
   drawAgents();
   infoState.runFocus = progress;
@@ -2855,6 +2883,7 @@ async function sendComposerMessage(text, files) {
           }
           paintLiveStatus();
           if (data.partial) patchPendingText(String(data.partial));
+          if (Array.isArray(data.pending_steer) && data.pending_steer.length) chat.pendingSteer = data.pending_steer.slice();
         }
       } catch (error) {
         if (stop.done) return;
@@ -2902,8 +2931,13 @@ async function sendComposerMessage(text, files) {
           drawTranscript({ preserveScroll: true });
           paintLiveStatus();
         },
+        onSteer: (payload) => {
+          const pending = payload && payload.pending_steer;
+          if (Array.isArray(pending) && pending.length) chat.pendingSteer = pending.slice();
+        },
       },
     );
+    if (Array.isArray(data.pending_steer) && data.pending_steer.length) chat.pendingSteer = data.pending_steer.slice();
     stop.done = true;
     state.liveApproval = null;
     state.liveStep = null;
@@ -2957,11 +2991,11 @@ async function sendComposerMessage(text, files) {
     bumpAgent(state.current);
     lastRetry = null;
     lastFix = null;
-    if (activeChat?.agent) delete state.transcriptCache[activeChat.agent];
+    if (chat.agent) delete state.transcriptCache[chat.agent];
     refreshRunLogIfOpen();
   } catch (error) {
     if (error && error.name === "AbortError") {
-      if (!activeChat?.stopping) setStatus("Stopped — the run ended.", true);
+      if (!chat.stopping) setStatus("Stopped — the run ended.", true);
       const recovered = await tryRecoverCompletedReply(shown, prior);
       if (!recovered) {
         state.transcript = prior.concat([{ role: "user", text: shown }]);
@@ -2995,14 +3029,64 @@ async function sendComposerMessage(text, files) {
     stopLiveStatus();
     stopRunLogPolling();
     await watch;
-    activeChat = null;
+    const follow = HerdzIntake.continuationText(chat.continuation.map((text) => ({ text, continuation: true })), [
+      ...(dataPending(chat)),
+    ]);
+    delete activeChats[chat.agent];
     drawAgents();
-    setComposerBusy(false);
-    $("send").disabled = false;
+    if (!currentChat()) setComposerBusy(false);
     const statusBox = $("send-status");
     if (statusBox && !statusBox.classList.contains("is-error")) setStatus("");
     drawTranscript();
+    const queuedFiles = chat.continuationFiles || [];
+    if ((follow || queuedFiles.length) && !chat.stopping) {
+      await sendComposerMessage(follow, queuedFiles, { continuation: true });
+    }
   }
+}
+
+function dataPending(chat) {
+  const fromEvent = Array.isArray(chat.pendingSteer) ? chat.pendingSteer : [];
+  return fromEvent;
+}
+
+async function foldIntoLiveRun(chat, text, files, decision) {
+  const row = {
+    role: "user",
+    text: files.length ? `${text}\n${files.map((file) => file.name).join(", ")}`.trim() : text,
+    local: true,
+    intake: decision.action === "steer" ? "steer" : "next",
+    tag: decision.tag,
+  };
+  if (state.current === chat.agent) {
+    state.transcript = chatHistory().concat([row]);
+    resetComposerField();
+    drawTranscript();
+    scrollTranscriptToEnd();
+  }
+  if (decision.action === "queue") {
+    chat.continuation.push(text);
+    if (files.length) chat.continuationFiles = (chat.continuationFiles || []).concat(files);
+    return;
+  }
+  const task = chat.steerChain.then(async () => {
+    let response = { accepted: false, reason: "finished" };
+    try {
+      response = await api("/api/chat/steer", {
+        method: "POST",
+        body: JSON.stringify({ agent: chat.agent, progress: chat.progress, text }),
+      });
+    } catch (error) {
+      response = { accepted: false, reason: "finished" };
+    }
+    const noted = HerdzIntake.noteSteerResult(row, response);
+    row.intake = noted.intake;
+    row.tag = noted.tag;
+    if (noted.continuation) chat.continuation.push(text);
+    if (state.current === chat.agent) drawTranscript();
+  });
+  chat.steerChain = task.then(() => {}, () => {});
+  await task;
 }
 
 

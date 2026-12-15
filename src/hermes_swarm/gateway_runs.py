@@ -44,13 +44,13 @@ def stream_run(
             continue
         if role == "user":
             if user:
-                history.append({"role": "user", "content": user})
+                _remember_history(history, "user", user)
             user = content
             continue
         if user:
-            history.append({"role": "user", "content": user})
+            _remember_history(history, "user", user)
             user = ""
-        history.append({"role": role, "content": content})
+        _remember_history(history, role, content)
     if not user:
         return None
     root = profile_api_root(api_base, profile)
@@ -95,6 +95,73 @@ def stream_run(
         method="GET",
     )
     return _read_events(events, opener, api_key, sink, provider, model, run_id)
+
+
+def _remember_history(history: list[dict[str, str]], role: str, content: str) -> None:
+    """Keep one copy of a steered user line. A repeated user line is the replay."""
+    text = content.strip()
+    if not text:
+        return
+    if role == "user" and any(item.get("role") == "user" and item.get("content") == text for item in history):
+        return
+    history.append({"role": role, "content": text})
+
+
+def steer_run(api_base: str, api_key: str, profile: str, run_id: str, text: str, opener) -> bool:
+    """POST the gateway steer endpoint. True when the run accepted the text."""
+    if not run_id or any(char in run_id for char in "\r\n/ ") or not text.strip():
+        return False
+    root = profile_api_root(api_base, profile)
+    request = urllib.request.Request(
+        f"{root}/v1/runs/{run_id}/steer",
+        data=json.dumps({"input": text}).encode(),
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with opener(request, timeout=20) as response:
+            raw = response.read()
+            status = int(getattr(response, "status", 200) or 200)
+    except urllib.error.HTTPError as exc:
+        print(f"gateway steer status={exc.code}", file=sys.stderr)
+        return False
+    except Exception:
+        print("gateway steer status=error", file=sys.stderr)
+        return False
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", "replace")
+    if api_key and api_key in raw:
+        raw = raw.replace(api_key, "")
+    if status == 409 or status >= 400:
+        print(f"gateway steer status={status}", file=sys.stderr)
+        return False
+    try:
+        payload = json.loads(raw or "{}")
+    except json.JSONDecodeError:
+        payload = {}
+    if isinstance(payload, dict) and payload.get("accepted") is False:
+        return False
+    return True
+
+
+def stop_run(api_base: str, api_key: str, profile: str, run_id: str, opener) -> None:
+    """Ask the gateway to stop a run. Failures stay quiet and never include the key."""
+    if not run_id or any(char in run_id for char in "\r\n/ "):
+        return
+    root = profile_api_root(api_base, profile)
+    request = urllib.request.Request(
+        f"{root}/v1/runs/{run_id}/stop",
+        data=b"{}",
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with opener(request, timeout=20) as response:
+            response.read()
+    except urllib.error.HTTPError as exc:
+        print(f"gateway stop status={exc.code}", file=sys.stderr)
+    except Exception:
+        print("gateway stop status=error", file=sys.stderr)
 
 
 def _error_body(exc: urllib.error.HTTPError) -> str:

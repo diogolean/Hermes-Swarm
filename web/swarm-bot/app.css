@@ -655,6 +655,12 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   box-sizing: border-box;
 }
 .vision-seal { margin: 10px 0 0; color: var(--muted); font-size: 0.75rem; letter-spacing: 0.01em; }
+.intake-tag {
+  display: block;
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
 .bubble.user {
   align-self: flex-end;
   width: max-content;
