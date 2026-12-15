@@ -59,6 +59,10 @@ def install_on_host(
     runner: Callable[..., subprocess.CompletedProcess] | None = None,
     command: list[str] | None = None,
 ) -> None:
+    from hermes_swarm.hermes_skills import is_captain
+
+    if is_captain(agent.id):
+        return
     target = home / "profiles" / agent.id
     target.mkdir(parents=True, exist_ok=True)
     os.chmod(target, 0o755)
@@ -94,6 +98,12 @@ def install_on_host(
         key = read_env_value(secret, "DEEPSEEK_API_KEY")
         if key:
             ensure_profile_provider(home, agent.id, key)
+    from hermes_swarm.profile_provider import copy_profile_gateway_key, resolve_gateway_api_key
+
+    key_file = Path(os.environ.get("HERMES_SWARM_API_KEY_FILE", str(home / "secrets" / "api-server-key")))
+    gateway = resolve_gateway_api_key(home, key_file if key_file.is_file() else None)
+    if gateway:
+        copy_profile_gateway_key(home, agent.id, gateway)
 
 
 def ensure_forum_topic(agent: Agent, *, token: str, chat_id: str, opener=None) -> str:

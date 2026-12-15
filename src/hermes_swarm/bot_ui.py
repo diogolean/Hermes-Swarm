@@ -2935,6 +2935,13 @@ class BotHandler(BaseHTTPRequestHandler):
         operator_message = message
         session_key = session_key or f"panel:{profile or 'general'}"
         home = getattr(self, "hermes_home", None)
+        if home is not None and profile and self.api_key:
+            from hermes_swarm.profile_provider import copy_profile_gateway_key
+
+            try:
+                copy_profile_gateway_key(Path(home), profile, self.api_key)
+            except Exception:
+                pass
         secrets = self._run_log_secrets()
         busy = self._claim_agent_run(profile, progress) if progress else ""
         if busy and progress:

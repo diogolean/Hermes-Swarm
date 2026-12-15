@@ -10,6 +10,7 @@ import pytest
 from hermes_swarm.profile_provider import (
     ProfileProviderError,
     apply_installed_profiles,
+    copy_profile_gateway_key,
     ensure_model_text,
     ensure_profile_gateway_key,
     ensure_profile_provider,
@@ -97,6 +98,49 @@ def test_home_env_wins_the_gateway_key(tmp_path: Path):
     assert phrase not in config
     assert phrase in env
     assert other not in env
+
+
+def test_new_profile_copies_the_gateway_key_and_leaves_captain(tmp_path: Path, monkeypatch):
+    from hermes_swarm.bot_agents import Agent
+    from hermes_swarm.bot_host import install_on_host
+
+    owned = []
+    monkeypatch.setattr("hermes_swarm.profile_provider.os.chown", lambda path, uid, gid: owned.append((uid, gid, Path(path).name)))
+    monkeypatch.delenv("API_SERVER_KEY", raising=False)
+    home = tmp_path / "hermes"
+    home.mkdir()
+    (home / ".env").write_text("API_SERVER_KEY=gw-key-1\n", encoding="utf-8")
+    captain = home / "profiles" / "captain-first-mate"
+    captain.mkdir(parents=True)
+    (captain / "config.yaml").write_text("marker: captain\n", encoding="utf-8")
+    (captain / ".env").write_text("API_SERVER_KEY=leave\n", encoding="utf-8")
+    before = (captain / ".env").read_bytes()
+    stamp = (captain / ".env").stat().st_mtime_ns
+
+    def runner(_argv, check=False, capture_output=True, text=True):
+        del check, capture_output, text
+
+        class Done:
+            returncode = 0
+            stderr = ""
+            stdout = ""
+
+        return Done()
+
+    install_on_host(Agent("field-notes", "Field Notes", "ledger", "Cite sources."), {"config.yaml": "memory:\n  memory_enabled: true\n"}, home=home, runner=runner)
+    env_path = home / "profiles" / "field-notes" / ".env"
+    env = env_path.read_text(encoding="utf-8")
+    config = (home / "profiles" / "field-notes" / "config.yaml").read_text(encoding="utf-8")
+    assert "API_SERVER_KEY=gw-key-1" in env
+    assert "gw-key-1" not in config
+    assert env_path.stat().st_mode & 0o777 == 0o600
+    assert (10000, 10000, ".env") in owned
+    copy_profile_gateway_key(home, "field-notes", "other-gw")
+    assert "other-gw" not in env_path.read_text(encoding="utf-8")
+    install_on_host(Agent("captain-first-mate", "Captain", "d", "i"), {"config.yaml": "nope\n"}, home=home, runner=runner)
+    copy_profile_gateway_key(home, "captain-first-mate", "gw-key-1")
+    assert (captain / ".env").read_bytes() == before
+    assert (captain / ".env").stat().st_mtime_ns == stamp
 
 
 def test_model_text_replaces_an_existing_block():

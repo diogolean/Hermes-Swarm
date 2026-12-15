@@ -154,6 +154,32 @@ def ensure_profile_gateway_key(home: Path, profile: str, gateway_key: str) -> No
     _own(env_path)
 
 
+def copy_profile_gateway_key(home: Path, profile: str, gateway_key: str) -> None:
+    """Copy the existing gateway key when a profile ``.env`` does not have one.
+
+    Does not create or replace a key. Captain profiles are not opened.
+    """
+    if _excluded(profile):
+        return
+    key = (gateway_key or "").strip()
+    if not key or "\n" in key or "\r" in key:
+        return
+    root = assert_profile_home(home)
+    folder = root / "profiles" / profile
+    if not folder.is_dir():
+        return
+    env_path = folder / ".env"
+    if read_env_value(env_path, GATEWAY_KEY_NAME):
+        return
+    ensure_profile_gateway_key(root, profile, key)
+    if env_path.is_file():
+        try:
+            os.chown(env_path, 10000, 10000)
+        except OSError:
+            pass
+        env_path.chmod(0o600)
+
+
 def sync_profile_gateway_keys(home: Path, gateway_key: str) -> list[str]:
     root = assert_profile_home(home)
     profiles = root / "profiles"
