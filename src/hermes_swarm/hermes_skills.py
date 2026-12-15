@@ -848,8 +848,11 @@ def turn_preamble(home: Path, agent_id: str) -> str:
     except (OSError, HermesSkillError):
         return ""
     rows = view["installed"] + view["native"]
+    from hermes_swarm.native_settings import toolset_context
+
+    note = toolset_context(home, agent_id)
     if not any(row.get("present") for row in rows):
-        return ""
+        return note
     enabled = [row for row in rows if row.get("enabled")]
     lines = [f'<hermes_skills agent="{agent_id}">', "Enabled for this turn:"]
     for row in enabled:
@@ -872,7 +875,10 @@ def turn_preamble(home: Path, agent_id: str) -> str:
             body = _plugin_excerpt(home / str(row.get("path") or ""))
         if body:
             excerpts.append(f"<enabled_skill name=\"{row['name']}\">\n{body}\n</enabled_skill>")
-    return "\n".join(lines + [""] + excerpts).strip()
+    body = "\n".join(lines + [""] + excerpts).strip()
+    if note and body:
+        return note + "\n\n" + body
+    return note or body
 
 
 def compare_skill(home: Path, agent_id: str, item_id: str) -> dict[str, Any]:

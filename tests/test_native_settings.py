@@ -4,7 +4,16 @@ from pathlib import Path
 
 import pytest
 
-from hermes_swarm.native_settings import NativeSettingsError, add_mcp, set_memory, set_skill, set_toolset, view
+from hermes_swarm.native_settings import (
+    NativeSettingsError,
+    add_mcp,
+    enabled_toolset_names,
+    set_memory,
+    set_skill,
+    set_toolset,
+    toolset_context,
+    view,
+)
 
 
 def test_settings_read_and_edit_the_profile_files(tmp_path: Path):
@@ -45,3 +54,36 @@ def test_settings_read_and_edit_the_profile_files(tmp_path: Path):
         add_mcp(tmp_path, "general", "docs", "http://evil.test/mcp")
     with pytest.raises(NativeSettingsError):
         view(tmp_path, "../secrets")
+
+
+def test_toolset_context_lists_only_enabled_tools(tmp_path: Path):
+    profile = tmp_path / "profiles" / "free"
+    profile.mkdir(parents=True)
+    text = (
+        "agent:\n"
+        "  disabled_toolsets:\n"
+        "    - terminal\n"
+        "    - computer_use\n"
+        "    - delegation\n"
+        "    - cronjob\n"
+        "platform_toolsets:\n"
+        "  api_server:\n"
+        "    - web\n"
+        "    - memory\n"
+        "    - terminal\n"
+        "    - delegation\n"
+        "    - cronjob\n"
+        "  cli:\n"
+        "    - web\n"
+        "    - terminal\n"
+    )
+    path = profile / "config.yaml"
+    path.write_text(text, encoding="utf-8")
+    before = path.read_bytes()
+    assert enabled_toolset_names(tmp_path, "free") == ["web", "memory"]
+    note = toolset_context(tmp_path, "free")
+    assert "Tools enabled for this profile: web, memory." in note
+    assert "terminal, computer_use, delegation, or cronjob" in note
+    assert "Do not claim" in note
+    assert path.read_bytes() == before
+    assert toolset_context(tmp_path, "captain-first-mate") == ""

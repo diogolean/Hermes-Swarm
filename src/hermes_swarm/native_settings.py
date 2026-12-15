@@ -144,13 +144,62 @@ def _config(root: Path) -> dict:
 
 
 def _enabled_toolsets(config: dict) -> list[str]:
+    return enabled_names_from_config(config)
+
+
+def enabled_names_from_config(config: dict) -> list[str]:
+    """Toolsets the profile can use: the live platform list minus disabled_toolsets."""
     platform = config.get("platform_toolsets")
     if not isinstance(platform, dict):
         return []
-    cli = platform.get("cli")
-    if not isinstance(cli, list):
+    names = platform.get("api_server")
+    if not isinstance(names, list) or not names:
+        names = platform.get("cli")
+    if not isinstance(names, list):
         return []
-    return [str(item) for item in cli]
+    agent = config.get("agent") if isinstance(config.get("agent"), dict) else {}
+    disabled = {str(item) for item in (agent.get("disabled_toolsets") or [])}
+    seen: list[str] = []
+    for item in names:
+        name = str(item)
+        if name and name not in disabled and name not in seen:
+            seen.append(name)
+    return seen
+
+
+def enabled_toolset_names(home: Path, agent_id: str) -> list[str]:
+    """Read the profile config. Does not change which tools are enabled."""
+    if agent_id in {"", "general", "default"}:
+        paths = [home / "profiles" / "general" / "config.yaml", home / "config.yaml"]
+    else:
+        paths = [home / "profiles" / agent_id / "config.yaml"]
+    for path in paths:
+        if path.is_file():
+            return enabled_names_from_config(_config(path.parent))
+    return []
+
+
+def toolset_context(home: Path, agent_id: str) -> str:
+    """Tell the model only the tools this profile actually has."""
+    from hermes_swarm.hermes_skills import is_captain
+
+    if not agent_id or is_captain(agent_id):
+        return ""
+    if agent_id in {"general", "default"}:
+        exists = (home / "profiles" / "general" / "config.yaml").is_file() or (home / "config.yaml").is_file()
+    else:
+        exists = (home / "profiles" / agent_id / "config.yaml").is_file()
+    if not exists:
+        return ""
+    names = enabled_toolset_names(home, agent_id)
+    listed = ", ".join(names) if names else "none"
+    return (
+        "<profile_tools>\n"
+        f"Tools enabled for this profile: {listed}.\n"
+        "These are the only tools you have. Do not claim you can use a terminal, click in a real browser, "
+        "run subagents, or schedule cron unless terminal, computer_use, delegation, or cronjob is in that list.\n"
+        "</profile_tools>"
+    )
 
 
 def _mcp(root: Path) -> list[dict]:
