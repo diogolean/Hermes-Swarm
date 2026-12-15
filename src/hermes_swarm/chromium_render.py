@@ -7,6 +7,7 @@ has Chrome for Testing and sees this tree at ``/opt/data``. A host binary in
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import os
@@ -61,19 +62,6 @@ CAPTURE_CAP = 8000
 CAPTURE_FALLBACK = 800
 FALLBACK_WINDOW = 1600
 HELPER_NAME = "herdz-chrome-capture"
-SCROLL_EXPR = (
-    "(() => {"
-    " const html = document.documentElement;"
-    " const body = document.body;"
-    " if (html) html.style.height = 'auto';"
-    " if (body) body.style.height = 'auto';"
-    " return Math.max("
-    " html ? html.scrollHeight : 0,"
-    " html ? html.offsetHeight : 0,"
-    " body ? body.scrollHeight : 0,"
-    " body ? body.offsetHeight : 0);"
-    "})()"
-)
 
 
 def fit_capture_height(measured: int, *, cap: int = CAPTURE_CAP) -> int:
@@ -123,6 +111,7 @@ def chrome_argv(binary: str, *, html: str, pdf: str = "", png: str = "", height:
     ]
     if pdf:
         argv.append(f"--print-to-pdf={pdf}")
+        argv.append("--no-pdf-header-footer")
     if png:
         argv.append(f"--screenshot={png}")
     argv.append(html if html.startswith(("http://", "https://", "file://")) else html)
@@ -164,12 +153,16 @@ def install_capture_helper(home: Path) -> Path:
         raise RenderError("capture helper is missing")
     destination = Path(home) / "bin" / HELPER_NAME
     destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
+    payload = text if text.endswith("\n") else text + "\n"
+    digest = hashlib.sha256(payload.encode()).hexdigest()
+    current = hashlib.sha256(destination.read_bytes()).hexdigest() if destination.is_file() else ""
+    if current == digest:
+        return destination
+    destination.write_text(payload, encoding="utf-8")
     uid = int(os.environ.get("HERMES_ARTIFACT_UID") or os.environ.get("HERMES_UID") or "10000")
     gid = int(os.environ.get("HERMES_ARTIFACT_GID") or os.environ.get("HERMES_GID") or "10000")
     try:
         os.chown(destination, uid, gid)
-        os.chown(destination.parent, uid, gid)
     except OSError:
         pass
     destination.chmod(0o755)

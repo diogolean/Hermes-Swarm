@@ -302,10 +302,8 @@ def _cdp_chrome(path: Path) -> None:
         "        Path(arg.split('=', 1)[1]).write_bytes(b'\\x89PNG\\r\\n')\n"
         "    if arg.startswith('--print-to-pdf='):\n"
         "        Path(arg.split('=', 1)[1]).write_bytes(b'%PDF-1.4\\n')\n"
-        "    if arg.startswith('--user-data-dir='):\n"
-        "        folder = Path(arg.split('=', 1)[1])\n"
-        "        folder.mkdir(parents=True, exist_ok=True)\n"
-        "        log = folder / 'seen.json'\n"
+        "root = Path(sys.argv[0]).resolve().parent\n"
+        "log = root / 'seen.json'\n"
         "if '--remote-debugging-pipe' not in sys.argv:\n"
         "    raise SystemExit(0)\n"
         "try:\n"
@@ -314,8 +312,8 @@ def _cdp_chrome(path: Path) -> None:
         "except OSError:\n"
         "    sys.stderr.write('Remote debugging pipe file descriptors are not open\\n')\n"
         "    raise SystemExit(13)\n"
-        "if log:\n"
-        "    (log.parent / 'fds-open').write_text('3,4', encoding='utf-8')\n"
+        "(root / 'fds-open').write_text('3,4', encoding='utf-8')\n"
+        "heights = [int(part) for part in os.environ.get('HERDZ_MEASURE', '624').split(',') if part]\n"
         "read = os.fdopen(3, 'rb', buffering=0)\n"
         "write = os.fdopen(4, 'wb', buffering=0)\n"
         "seen = []\n"
@@ -350,7 +348,12 @@ def _cdp_chrome(path: Path) -> None:
         "        send({'id': mid, 'result': {'frameId': 'f1'}})\n"
         "        send({'method': 'Page.loadEventFired', 'sessionId': session, 'params': {}})\n"
         "    elif method == 'Runtime.evaluate':\n"
-        "        send({'id': mid, 'result': {'result': {'type': 'number', 'value': 624}}})\n"
+        "        expr = (msg.get('params') or {}).get('expression') or ''\n"
+        "        if 'scrollHeight' in expr:\n"
+        "            value = heights.pop(0) if len(heights) > 1 else (heights[0] if heights else 624)\n"
+        "            send({'id': mid, 'result': {'result': {'type': 'number', 'value': value}}})\n"
+        "        else:\n"
+        "            send({'id': mid, 'result': {'result': {'type': 'boolean', 'value': True}}})\n"
         "    elif method == 'Page.captureScreenshot':\n"
         "        send({'id': mid, 'result': {'data': png}})\n"
         "    elif method == 'Page.printToPDF':\n"
@@ -486,18 +489,66 @@ def test_capture_uses_the_measured_document_height(tmp_path: Path, monkeypatch):
     render_url("https://example.com/pricing", png, pdf, home=tmp_path)
     assert png.read_bytes().startswith(b"\x89PNG")
     assert pdf.read_bytes().startswith(b"%PDF")
-    assert (png.parent / ".chrome-pipe" / "fds-open").read_text(encoding="utf-8") == "3,4"
-    seen = json.loads((png.parent / ".chrome-pipe" / "seen.json").read_text(encoding="utf-8"))
-    clip = next(item["params"]["clip"] for item in seen if item.get("method") == "Page.captureScreenshot")
-    assert clip["height"] == 624
+    assert (png.parent / "fds-open").read_text(encoding="utf-8") == "3,4"
+    assert not (png.parent / ".chrome-pipe").exists()
+    seen = json.loads((png.parent / "seen.json").read_text(encoding="utf-8"))
+    shot = next(item["params"] for item in seen if item.get("method") == "Page.captureScreenshot")
+    clip = shot["clip"]
+    assert clip["height"] == 640
     assert clip["width"] == 1280
-    expr = next(item["params"]["expression"] for item in seen if item.get("method") == "Runtime.evaluate")
+    assert shot["captureBeyondViewport"] is True
+    printed = next(item["params"] for item in seen if item.get("method") == "Page.printToPDF")
+    assert printed["displayHeaderFooter"] is False
+    expr = next(item["params"]["expression"] for item in seen if item.get("method") == "Runtime.evaluate" and "scrollHeight" in item["params"]["expression"])
     assert "documentElement" in expr and "scrollHeight" in expr and "body" in expr
+    assert "getBoundingClientRect" in expr and "marginBottom" in expr and "offsetHeight" in expr
     assert panel and panel[0][1] in (None, ())
     assert "--remote-debugging-pipe" not in panel[0][0]
     assert "herdz-chrome-capture" in " ".join(panel[0][0])
     meta = json.loads((png.parent / (png.name + ".meta.json")).read_text(encoding="utf-8"))
     assert meta["source_url"] == "https://example.com/pricing"
+
+
+def test_capture_pads_and_remeasures_after_the_viewport(tmp_path: Path, monkeypatch):
+    from hermes_swarm.chromium_render import chrome_argv, install_capture_helper, render_url
+
+    binary = tmp_path / "chrome"
+    _cdp_chrome(binary)
+    monkeypatch.setenv("HERMES_BROWSER_EXECUTABLE", str(binary))
+    monkeypatch.setenv("HERDZ_MEASURE", "770,782")
+    png = tmp_path / "page.png"
+    render_url("https://example.com/", png, None, home=tmp_path)
+    seen = json.loads((tmp_path / "seen.json").read_text(encoding="utf-8"))
+    steps = []
+    for item in seen:
+        method = item.get("method")
+        if method == "Runtime.evaluate" and "scrollHeight" in item["params"]["expression"]:
+            steps.append("measure")
+        elif method == "Runtime.evaluate":
+            steps.append("frame")
+        elif method == "Emulation.setDeviceMetricsOverride":
+            steps.append(item["params"]["height"])
+        elif method == "Page.captureScreenshot":
+            steps.append("shot")
+    assert steps == ["measure", 786, "frame", "measure", 798, "shot"]
+    shot = next(item["params"] for item in seen if item.get("method") == "Page.captureScreenshot")
+    assert shot["clip"]["height"] == 798
+    assert shot["captureBeyondViewport"] is True
+    assert not (tmp_path / ".chrome-pipe").exists()
+    owned = []
+    monkeypatch.setattr("hermes_swarm.chromium_render.os.chown", lambda path, uid, gid: owned.append(Path(path)))
+    (tmp_path / "bin" / "herdz-chrome-capture").unlink()
+    helper = install_capture_helper(tmp_path)
+    assert helper.parent.name == "bin"
+    assert owned == [helper]
+    stamp = helper.stat().st_mtime_ns
+    owned.clear()
+    again = install_capture_helper(tmp_path)
+    assert again == helper
+    assert helper.stat().st_mtime_ns == stamp
+    assert owned == []
+    pdf_argv = chrome_argv(str(binary), html="index.html", pdf="index.pdf")
+    assert "--no-pdf-header-footer" in pdf_argv
 
 
 def test_screenshot_command_does_not_use_host_pipe_fds(tmp_path: Path, monkeypatch):

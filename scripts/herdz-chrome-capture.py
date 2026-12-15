@@ -13,6 +13,7 @@ import base64
 import json
 import os
 import select
+import shutil
 import subprocess
 import sys
 import time
@@ -20,19 +21,24 @@ from pathlib import Path
 
 CAPTURE_CAP = 8000
 CAPTURE_FALLBACK = 800
+CAPTURE_PAD = 16
 SCROLL_EXPR = (
     "(() => {"
     " const html = document.documentElement;"
     " const body = document.body;"
     " if (html) html.style.height = 'auto';"
     " if (body) body.style.height = 'auto';"
+    " const margin = body ? parseFloat(getComputedStyle(body).marginBottom) || 0 : 0;"
+    " const bottom = html ? html.getBoundingClientRect().bottom : 0;"
     " return Math.max("
     " html ? html.scrollHeight : 0,"
-    " html ? html.offsetHeight : 0,"
     " body ? body.scrollHeight : 0,"
+    " bottom + margin,"
+    " html ? html.offsetHeight : 0,"
     " body ? body.offsetHeight : 0);"
     "})()"
 )
+FRAME_EXPR = "new Promise(r => requestAnimationFrame(() => r(true)))"
 
 
 def fit_capture_height(measured: int) -> int:
@@ -43,6 +49,17 @@ def fit_capture_height(measured: int) -> int:
     if height <= 0:
         return CAPTURE_FALLBACK
     return min(CAPTURE_CAP, height)
+
+
+def padded_height(measured: int) -> int:
+    """Document height plus a few pixels so the last line is not clipped."""
+    try:
+        raw = int(measured)
+    except (TypeError, ValueError):
+        raw = 0
+    if raw <= 0:
+        return CAPTURE_FALLBACK
+    return min(CAPTURE_CAP, raw + CAPTURE_PAD)
 
 
 def _reserve(target: int) -> None:
@@ -191,18 +208,17 @@ def capture(chrome: str, url: str, png: Path, pdf: Path | None) -> dict:
         session.call("Page.enable", session=sid)
         session.call("Page.navigate", {"url": url}, session=sid)
         session.wait_for("Page.loadEventFired")
-        measured = session.call(
-            "Runtime.evaluate",
-            {"expression": SCROLL_EXPR, "returnByValue": True},
-            session=sid,
-        )
-        value = ((measured.get("result") or {}).get("result") or {}).get("value")
-        height = fit_capture_height(value)
+        height = _page_height(session, sid)
+        _set_viewport(session, sid, height)
         session.call(
-            "Emulation.setDeviceMetricsOverride",
-            {"width": 1280, "height": height, "deviceScaleFactor": 1, "mobile": False},
+            "Runtime.evaluate",
+            {"expression": FRAME_EXPR, "awaitPromise": True, "returnByValue": True},
             session=sid,
         )
+        again = _page_height(session, sid)
+        if again != height:
+            height = again
+            _set_viewport(session, sid, height)
         shot = session.call(
             "Page.captureScreenshot",
             {
@@ -215,7 +231,11 @@ def capture(chrome: str, url: str, png: Path, pdf: Path | None) -> dict:
         png.write_bytes(_decode((shot.get("result") or {}).get("data"), b"\x89PNG"))
         _own(png)
         if pdf is not None:
-            printed = session.call("Page.printToPDF", {"printBackground": True}, session=sid)
+            printed = session.call(
+                "Page.printToPDF",
+                {"printBackground": True, "displayHeaderFooter": False},
+                session=sid,
+            )
             pdf.write_bytes(_decode((printed.get("result") or {}).get("data"), b"%PDF"))
             _own(pdf)
         sidecar = {
@@ -248,6 +268,25 @@ def capture(chrome: str, url: str, png: Path, pdf: Path | None) -> dict:
                 os.close(fd)
             except OSError:
                 pass
+        shutil.rmtree(user_data, ignore_errors=True)
+
+
+def _page_height(session: _Session, sid: str) -> int:
+    measured = session.call(
+        "Runtime.evaluate",
+        {"expression": SCROLL_EXPR, "returnByValue": True},
+        session=sid,
+    )
+    value = ((measured.get("result") or {}).get("result") or {}).get("value")
+    return padded_height(value)
+
+
+def _set_viewport(session: _Session, sid: str, height: int) -> None:
+    session.call(
+        "Emulation.setDeviceMetricsOverride",
+        {"width": 1280, "height": height, "deviceScaleFactor": 1, "mobile": False},
+        session=sid,
+    )
 
 
 def _args(argv: list[str]) -> dict[str, str]:
