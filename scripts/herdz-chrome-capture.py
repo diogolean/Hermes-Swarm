@@ -24,7 +24,8 @@ import zlib
 from pathlib import Path
 
 CAPTURE_CAP = 20000
-TILE_HEIGHT = 4000
+VIEWPORT_WIDTH = 1280
+VIEWPORT_HEIGHT = 1200
 CAPTURE_FALLBACK = 800
 CAPTURE_PAD = 16
 SCROLL_EXPR = (
@@ -145,8 +146,15 @@ class _Session:
         while True:
             incoming, self.buf = _read_msg(self.read_fd, self.buf, self.deadline, self.proc)
             if incoming.get("id") == ident:
-                if incoming.get("error"):
-                    raise RuntimeError("chromium could not capture that page")
+                err = incoming.get("error")
+                if err:
+                    if isinstance(err, dict):
+                        message = str(err.get("message") or "chromium could not capture that page")
+                        code = err.get("code")
+                        text = f"{message} ({code})" if code is not None else message
+                    else:
+                        text = str(err)
+                    raise RuntimeError(text[:300])
                 return incoming
             self.events.append(incoming)
 
@@ -163,14 +171,23 @@ def _decode(data, prefix: bytes) -> bytes:
     return raw
 
 
-def tile_spans(height: int, tile: int = TILE_HEIGHT) -> list[tuple[int, int]]:
-    spans = []
+def scroll_plan(total: int, viewport: int = VIEWPORT_HEIGHT) -> list[tuple[int, int, str]]:
+    """Return (scroll_y, rows_to_keep, align) for a small viewport.
+
+    A short page keeps the top rows. The last tile of a taller page keeps the
+    bottom rows, which drops the overlap caused by scroll clamping.
+    """
+    if viewport <= 0:
+        raise ValueError("viewport")
+    if total <= viewport:
+        return [(0, max(total, 1), "top")]
+    plan: list[tuple[int, int, str]] = []
     offset = 0
-    while offset < height:
-        span = min(tile, height - offset)
-        spans.append((offset, span))
-        offset += span
-    return spans
+    while offset + viewport < total:
+        plan.append((offset, viewport, "top"))
+        offset += viewport
+    plan.append((offset, total - offset, "bottom"))
+    return plan
 
 
 def capture_limit(raw: int) -> tuple[int, bool]:
@@ -253,6 +270,17 @@ def _decode_png(blob: bytes) -> tuple[int, int, int, int, list[bytes]]:
     return width, height, color, channels, rows
 
 
+def _encode_png(width: int, color: int, rows: list[bytes]) -> bytes:
+    raw = b"".join(b"\x00" + row for row in rows)
+    ihdr = struct.pack(">IIBBBBB", width, len(rows), 8, color, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", ihdr)
+        + _png_chunk(b"IDAT", zlib.compress(raw))
+        + _png_chunk(b"IEND", b"")
+    )
+
+
 def stitch_pngs(parts: list[bytes]) -> bytes:
     """Join same-width PNGs vertically. Stdlib only."""
     rows: list[bytes] = []
@@ -264,14 +292,18 @@ def stitch_pngs(parts: list[bytes]) -> bytes:
         elif part_width != width or part_color != color or part_channels != channels:
             raise ValueError("png")
         rows.extend(part_rows)
-    raw = b"".join(b"\x00" + row for row in rows)
-    ihdr = struct.pack(">IIBBBBB", width, len(rows), 8, color, 0, 0, 0)
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + _png_chunk(b"IHDR", ihdr)
-        + _png_chunk(b"IDAT", zlib.compress(raw))
-        + _png_chunk(b"IEND", b"")
-    )
+    return _encode_png(width, color, rows)
+
+
+def crop_png(blob: bytes, keep: int, *, align: str = "top") -> bytes:
+    """Keep the top or bottom rows. A last tile uses the bottom to drop overlap."""
+    width, height, color, _channels, rows = _decode_png(blob)
+    if keep >= height:
+        return blob
+    if keep <= 0:
+        raise ValueError("png")
+    chosen = rows[-keep:] if align == "bottom" else rows[:keep]
+    return _encode_png(width, color, chosen)
 
 
 def _own(path: Path) -> None:
@@ -297,7 +329,7 @@ def capture(chrome: str, url: str, png: Path, pdf: Path | None) -> dict:
         "--hide-scrollbars",
         "--remote-debugging-pipe",
         f"--user-data-dir={profile}",
-        "--window-size=1280,800",
+        "--window-size=1280,1200",
         "about:blank",
     ]
     proc = None
@@ -327,7 +359,7 @@ def capture(chrome: str, url: str, png: Path, pdf: Path | None) -> dict:
         session.wait_for("Page.loadEventFired")
         status = _http_status(session, sid)
         first = _raw_height(session, sid)
-        _set_viewport(session, sid, min(padded_height(first), TILE_HEIGHT))
+        _set_viewport(session, sid, VIEWPORT_HEIGHT)
         session.call(
             "Runtime.evaluate",
             {"expression": FRAME_EXPR, "awaitPromise": True, "returnByValue": True},
@@ -336,10 +368,7 @@ def capture(chrome: str, url: str, png: Path, pdf: Path | None) -> dict:
         second = _raw_height(session, sid)
         real = max(first, second)
         captured, truncated = capture_limit(real)
-        viewport = min(captured, TILE_HEIGHT)
-        if viewport != min(padded_height(first), TILE_HEIGHT):
-            _set_viewport(session, sid, viewport)
-        tiles = [_clip(session, sid, top, span) for top, span in tile_spans(captured)]
+        tiles = _scroll_tiles(session, sid, captured)
         parts: list[str] = []
         try:
             png.write_bytes(tiles[0] if len(tiles) == 1 else stitch_pngs(tiles))
@@ -395,10 +424,11 @@ def capture(chrome: str, url: str, png: Path, pdf: Path | None) -> dict:
                 os.killpg(proc.pid, signal.SIGKILL)
             except OSError:
                 proc.kill()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            pass
+        if proc is not None:
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
         for fd in (helper_read, helper_write):
             try:
                 os.close(fd)
@@ -436,17 +466,38 @@ def _http_status(session: _Session, sid: str) -> int:
         return 0
 
 
-def _clip(session: _Session, sid: str, top: int, span: int) -> bytes:
-    shot = session.call(
-        "Page.captureScreenshot",
-        {
-            "format": "png",
-            "captureBeyondViewport": True,
-            "clip": {"x": 0, "y": top, "width": 1280, "height": span, "scale": 1},
-        },
-        session=sid,
-    )
-    return _decode((shot.get("result") or {}).get("data"), b"\x89PNG")
+def _scroll_tiles(session: _Session, sid: str, captured: int) -> list[bytes]:
+    tiles = []
+    for index, (offset, keep, align) in enumerate(scroll_plan(captured, VIEWPORT_HEIGHT)):
+        if index == 1:
+            _evaluated(session, sid, _HIDE_FIXED)
+        _evaluated(session, sid, f"window.scrollTo(0,{int(offset)})")
+        _evaluated(session, sid, _SCROLL_WAIT)
+        shot = session.call("Page.captureScreenshot", {"format": "png"}, session=sid)
+        blob = _decode((shot.get("result") or {}).get("data"), b"\x89PNG")
+        tiles.append(crop_png(blob, keep, align=align))
+    return tiles
+
+
+_HIDE_FIXED = (
+    "(() => {"
+    " const id = 'herdz-hide-fixed';"
+    " if (!document.getElementById(id)) {"
+    "  const style = document.createElement('style');"
+    "  style.id = id;"
+    "  style.textContent = '.herdz-unfixed{visibility:hidden !important;}';"
+    "  document.documentElement.appendChild(style);"
+    " }"
+    " for (const el of document.querySelectorAll('*')) {"
+    "  const pos = getComputedStyle(el).position;"
+    "  if (pos === 'fixed' || pos === 'sticky') el.classList.add('herdz-unfixed');"
+    " }"
+    " return true;"
+    "})()"
+)
+_SCROLL_WAIT = (
+    "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => r(true), 150))))"
+)
 
 
 def _remove_profile(path: Path) -> None:

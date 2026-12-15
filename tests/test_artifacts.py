@@ -364,7 +364,10 @@ def _cdp_chrome(path: Path) -> None:
         "        else:\n"
         "            send({'id': mid, 'result': {'result': {'type': 'boolean', 'value': True}}})\n"
         "    elif method == 'Page.captureScreenshot':\n"
-        "        send({'id': mid, 'result': {'data': png}})\n"
+        "        if os.environ.get('HERDZ_SHOT_FAIL') == '1':\n"
+        "            send({'id': mid, 'error': {'code': -32000, 'message': 'Unable to capture screenshot'}})\n"
+        "        else:\n"
+        "            send({'id': mid, 'result': {'data': png}})\n"
         "    elif method == 'Page.printToPDF':\n"
         "        send({'id': mid, 'result': {'data': pdf}})\n"
         "    elif method == 'Browser.close':\n"
@@ -502,10 +505,11 @@ def test_capture_uses_the_measured_document_height(tmp_path: Path, monkeypatch):
     assert not (png.parent / ".chrome-pipe").exists()
     seen = json.loads((png.parent / "seen.json").read_text(encoding="utf-8"))
     shot = next(item["params"] for item in seen if item.get("method") == "Page.captureScreenshot")
-    clip = shot["clip"]
-    assert clip["height"] == 640
-    assert clip["width"] == 1280
-    assert shot["captureBeyondViewport"] is True
+    assert "clip" not in shot
+    assert "captureBeyondViewport" not in shot
+    assert shot.get("format") == "png"
+    heights = [item["params"]["height"] for item in seen if item.get("method") == "Emulation.setDeviceMetricsOverride"]
+    assert heights == [1200]
     printed = next(item["params"] for item in seen if item.get("method") == "Page.printToPDF")
     assert printed["displayHeaderFooter"] is False
     expr = next(item["params"]["expression"] for item in seen if item.get("method") == "Runtime.evaluate" and "scrollHeight" in item["params"]["expression"])
@@ -544,10 +548,13 @@ def test_capture_pads_and_remeasures_after_the_viewport(tmp_path: Path, monkeypa
             steps.append(item["params"]["height"])
         elif method == "Page.captureScreenshot":
             steps.append("shot")
-    assert steps == ["status", "measure", 786, "frame", "measure", 798, "shot"]
+    assert steps[0] == "status"
+    assert 1200 in steps
+    assert 786 not in steps and 798 not in steps
+    assert steps[-1] == "shot"
     shot = next(item["params"] for item in seen if item.get("method") == "Page.captureScreenshot")
-    assert shot["clip"]["height"] == 798
-    assert shot["captureBeyondViewport"] is True
+    assert "clip" not in shot
+    assert "captureBeyondViewport" not in shot
     assert not (tmp_path / ".chrome-pipe").exists()
     profile = (tmp_path / "user-data.txt").read_text(encoding="utf-8")
     assert profile.startswith("/tmp/herdz-chrome-")
@@ -578,11 +585,20 @@ def test_tall_pages_are_tiled_and_errors_are_not_silent(tmp_path: Path, monkeypa
     spec.loader.exec_module(module)
     assert module.capture_limit(782) == (798, False)
     assert module.capture_limit(25000) == (20000, True)
-    assert module.tile_spans(9016) == [(0, 4000), (4000, 4000), (8000, 1016)]
-    sample = _png(1)
-    joined = module.stitch_pngs([sample, sample])
+    assert module.scroll_plan(2500, 1200) == [(0, 1200, "top"), (1200, 1200, "top"), (2400, 100, "bottom")]
+    assert module.scroll_plan(640, 1200) == [(0, 640, "top")]
+    assert module.scroll_plan(9016, 1200)[-1] == (8400, 616, "bottom")
+    sample = _png(4)
+    joined = module.stitch_pngs([_png(1), _png(1)])
     assert struct.unpack(">I", joined[16:20])[0] == 1
     assert struct.unpack(">I", joined[20:24])[0] == 2
+    bottom = module.crop_png(sample, 1, align="bottom")
+    top = module.crop_png(sample, 2, align="top")
+    assert struct.unpack(">I", bottom[20:24])[0] == 1
+    assert struct.unpack(">I", top[20:24])[0] == 2
+    assert module._decode_png(bottom)[4][0][0] == 4
+    assert module._decode_png(top)[4][0][0] == 1
+    assert module._decode_png(top)[4][1][0] == 2
 
     from hermes_swarm.chromium_render import render_url
 
@@ -592,14 +608,16 @@ def test_tall_pages_are_tiled_and_errors_are_not_silent(tmp_path: Path, monkeypa
     monkeypatch.setenv("HERDZ_MEASURE", "9000")
     png = tmp_path / "tall.png"
     info = render_url("https://example.com/wiki/Franchising", png, None, home=tmp_path)
-    shots = [item["params"]["clip"] for item in json.loads((tmp_path / "seen.json").read_text(encoding="utf-8")) if item.get("method") == "Page.captureScreenshot"]
-    assert [item["y"] for item in shots] == [0, 4000, 8000]
-    assert [item["height"] for item in shots] == [4000, 4000, 1016]
-    assert all(item["height"] <= 4000 for item in shots)
+    seen = json.loads((tmp_path / "seen.json").read_text(encoding="utf-8"))
+    shots = [item["params"] for item in seen if item.get("method") == "Page.captureScreenshot"]
+    scrolls = [int(item["params"]["expression"].split(",")[1].rstrip(")")) for item in seen if item.get("method") == "Runtime.evaluate" and "scrollTo" in item["params"].get("expression", "")]
+    assert scrolls[0] == 0 and scrolls[1] == 1200 and scrolls[-1] == 8400
+    assert all("clip" not in item and "captureBeyondViewport" not in item for item in shots)
+    assert any("herdz-unfixed" in item["params"].get("expression", "") for item in seen if item.get("method") == "Runtime.evaluate")
     assert info["truncated"] is False
     assert info["height"] == 9000
     assert info["fallback"] is False
-    assert struct.unpack(">I", png.read_bytes()[20:24])[0] == 3
+    assert struct.unpack(">I", png.read_bytes()[20:24])[0] == len(shots)
     monkeypatch.setenv("HERDZ_MEASURE", "25000")
     (tmp_path / "seen.json").unlink()
     long = tmp_path / "long.png"
@@ -607,9 +625,10 @@ def test_tall_pages_are_tiled_and_errors_are_not_silent(tmp_path: Path, monkeypa
     assert info["truncated"] is True
     assert info["height"] == 25000
     assert info["captured"] == 20000
-    shots = [item["params"]["clip"] for item in json.loads((tmp_path / "seen.json").read_text(encoding="utf-8")) if item.get("method") == "Page.captureScreenshot"]
-    assert len(shots) == 5
-    assert shots[-1]["y"] == 16000
+    seen = json.loads((tmp_path / "seen.json").read_text(encoding="utf-8"))
+    scrolls = [int(item["params"]["expression"].split(",")[1].rstrip(")")) for item in seen if item.get("method") == "Runtime.evaluate" and "scrollTo" in item["params"].get("expression", "")]
+    assert scrolls[-1] == 19200
+    assert len(scrolls) == 17
     monkeypatch.setenv("HERDZ_MEASURE", "624")
     monkeypatch.setenv("HERDZ_HTTP", "429")
     warned = render_url("https://example.com/wiki/Franchising", tmp_path / "denied.png", None, home=tmp_path)
@@ -625,7 +644,7 @@ def _png(height: int) -> bytes:
     def chunk(tag, data):
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
 
-    raw = b"".join(b"\x00" + b"\x00\x00\x00\xff" for _ in range(height))
+    raw = b"".join(bytes((0, index, 0, 0, 255)) for index in range(1, height + 1))
     ihdr = struct.pack(">IIBBBBB", 1, height, 8, 6, 0, 0, 0)
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
 
@@ -665,6 +684,7 @@ def test_screenshot_command_does_not_use_host_pipe_fds(tmp_path: Path, monkeypat
     assert png.read_bytes().startswith(b"\x89PNG")
     assert calls_result["fallback"] is True
     assert "1600" in calls_result["warning"]
+    assert "chromium pipe closed" in calls_result["warning"]
     assert "herdz-chrome-capture" in " ".join(calls[0][0])
     fallback = " ".join(calls[-1][0])
     assert "--screenshot=" in fallback
@@ -679,8 +699,10 @@ def test_screenshot_command_does_not_use_host_pipe_fds(tmp_path: Path, monkeypat
         docker_calls.append((list(argv), kwargs.get("pass_fds")))
         assert kwargs.get("pass_fds") in (None, ())
         assert "--remote-debugging-pipe" not in argv
-        if "herdz-chrome-capture" in argv:
-            return subprocess.CompletedProcess(argv, 1, b'{"ok": false, "error": "chromium pipe closed"}\n', b"")
+        if any("herdz-chrome-capture" in str(part) for part in argv):
+            return subprocess.CompletedProcess(argv, 1, b'{"ok": false, "error": "Unable to capture screenshot (-32000)"}\n', b"")
+        if "-c" in argv:
+            return subprocess.CompletedProcess(argv, 0, b"/tmp/herdz-chrome-mktemp1", b"")
         for arg in argv:
             if arg.startswith("--screenshot="):
                 png.write_bytes(b"\x89PNG\r\n")
@@ -692,9 +714,16 @@ def test_screenshot_command_does_not_use_host_pipe_fds(tmp_path: Path, monkeypat
     assert "python3" in docker_calls[0][0]
     assert "/opt/data/bin/herdz-chrome-capture" in docker_calls[0][0]
     assert "--remote-debugging-pipe" not in docker_calls[0][0]
-    joined = " ".join(docker_calls[-1][0])
+    shot = next(item[0] for item in docker_calls if any(part.startswith("--screenshot=") for part in item[0]))
+    joined = " ".join(shot)
     assert f"--window-size=1280,{FALLBACK_WINDOW}" in joined
+    assert "--user-data-dir=/tmp/herdz-chrome-mktemp1" in joined
+    assert "/tmp/herdz-chrome-shot" not in joined
     assert "12000" not in joined
+    assert any(part == "rm" and "/tmp/herdz-chrome-mktemp1" in item[0] for item in docker_calls for part in item[0])
+    warned = render_url("https://example.com/pricing", png, None, home=tmp_path)
+    assert "Unable to capture screenshot (-32000)" in warned["warning"]
+    assert warned["fallback"] is True
 
 
 def test_web_screenshot_saves_a_public_page(tmp_path: Path, monkeypatch):

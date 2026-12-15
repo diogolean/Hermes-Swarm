@@ -16,6 +16,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -218,10 +219,12 @@ def render_url(
         pdf = str(pdf_path) if binary else to_container_path(pdf_path, home)
     argv = helper_argv(home, chrome, url, png, pdf)
     result = _helper_result(argv, png_path, pdf_path, run)
-    if result is not None:
+    if result is not None and result.get("ok"):
         return _notes(result)
     _screenshot_fallback(url, png_path, pdf_path, home=home, run=run)
-    return {"fallback": True, "truncated": False, "height": 0, "captured": FALLBACK_WINDOW, "warning": _FALLBACK_WARNING, "status": 0, "parts": []}
+    detail = str((result or {}).get("error") or "").strip()
+    warning = _FALLBACK_WARNING if not detail else f"{_FALLBACK_WARNING} {detail}"
+    return {"fallback": True, "truncated": False, "height": 0, "captured": FALLBACK_WINDOW, "warning": warning[:400], "status": 0, "parts": []}
 
 
 _FALLBACK_WARNING = "full-page capture failed; saved a 1600px screenshot instead"
@@ -264,30 +267,68 @@ def _helper_result(argv: list[str], png_path: Path, pdf_path: Path | None, run) 
             if isinstance(payload, dict):
                 result = payload
     if not result.get("ok"):
-        return None
+        return result
     png_ok = png_path.is_file() and png_path.read_bytes().startswith(b"\x89PNG")
     part_ok = any((png_path.parent / str(name)).is_file() for name in result.get("parts") or [])
     if not png_ok and not part_ok:
-        return None
+        return {"ok": False, "error": "Chromium did not write a screenshot"}
     if pdf_path is not None and (not pdf_path.is_file() or not pdf_path.read_bytes().startswith(b"%PDF")):
-        return None
+        return {"ok": False, "error": "Chromium did not write a PDF"}
     return result
 
 
 def _screenshot_fallback(url: str, png_path: Path, pdf_path: Path | None, *, home: Path, run) -> None:
-    """Old headless screenshot at a short window. Used when the pipe helper fails."""
+    """Short screenshot when scrolling capture fails. The profile is a fresh temp dir."""
     binary = host_chromium()
     if binary:
         _local_url(binary, url, png_path, pdf_path, FALLBACK_WINDOW, run)
     else:
         png_c = to_container_path(png_path, home)
         pdf_c = to_container_path(pdf_path, home) if pdf_path is not None else ""
-        data = f"/tmp/herdz-chrome-{png_path.stem}"
-        if pdf_c:
-            _exec(docker_argv(url, pdf=pdf_c, height=FALLBACK_WINDOW, user_data=data), run)
-        _exec(docker_argv(url, png=png_c, height=FALLBACK_WINDOW, user_data=data + "-png"), run)
+        profile = _container_profile(run)
+        try:
+            if pdf_c:
+                _exec(docker_argv(url, pdf=pdf_c, height=FALLBACK_WINDOW, user_data=profile), run)
+            _exec(docker_argv(url, png=png_c, height=FALLBACK_WINDOW, user_data=profile), run)
+        finally:
+            _container_remove(run, profile)
     if not png_path.is_file() or not png_path.read_bytes().startswith(b"\x89PNG"):
         raise RenderError("Chromium could not capture that page")
+
+
+def _container_profile(run) -> str:
+    code = "import tempfile; print(tempfile.mkdtemp(prefix='herdz-chrome-', dir='/tmp'), end='')"
+    try:
+        completed = run(
+            ["docker", "exec", "-u", str(CONTAINER_USER), CONTAINER, "python3", "-c", code],
+            check=False,
+            timeout=20,
+            capture_output=True,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        completed = None
+    raw = b"" if completed is None else (getattr(completed, "stdout", b"") or b"")
+    if isinstance(raw, str):
+        raw = raw.encode()
+    path = raw.decode().strip()
+    rest = path[len("/tmp/herdz-chrome-") :] if path.startswith("/tmp/herdz-chrome-") else ""
+    if rest and "/" not in rest and ".." not in rest:
+        return path
+    return "/tmp/herdz-chrome-" + uuid.uuid4().hex
+
+
+def _container_remove(run, path: str) -> None:
+    if not path.startswith("/tmp/herdz-chrome-") or ".." in path:
+        return
+    try:
+        run(
+            ["docker", "exec", "-u", str(CONTAINER_USER), CONTAINER, "rm", "-rf", path],
+            check=False,
+            timeout=20,
+            capture_output=True,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
 
 
 def _local(binary: str, html_path: Path, pdf_path: Path | None, png_path: Path | None, height: int, run) -> None:
