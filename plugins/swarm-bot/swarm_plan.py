@@ -24,7 +24,6 @@ PROFILES = (
     "automation",
     "media",
     "ui-reverse",
-    "search-atlas-priority",
 )
 BLOCKED_ASSIGNEE = "captain-first-mate"
 WORKER_MODEL = "deepseek-flash"

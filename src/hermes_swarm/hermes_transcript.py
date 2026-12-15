@@ -117,11 +117,22 @@ def find_thread_session(db: Path, thread_id: str) -> str:
     return str(row[0]) if row else ""
 
 
-def resolve_chat_target(home: Path | None, agent: Agent) -> tuple[str, str]:
-    """Profile API name and the Hermes session id for this agent.
+def panel_api_session(agent_id: str) -> str:
+    """Session id for gateway runs. It is not a Telegram topic session.
 
-    A Telegram topic that already has a row wins, so the panel does not open
-    a second conversation.
+    Admission rejects ``source=telegram`` rows with 409. The panel still
+    shows that topic transcript and sends it as conversation history.
+    """
+    raw = (agent_id or "general").strip() or "general"
+    safe = re.sub(r"[^A-Za-z0-9._-]", "-", raw).strip("-") or "general"
+    return f"swarm-panel-{safe}"[:160]
+
+
+def resolve_chat_target(home: Path | None, agent: Agent) -> tuple[str, str]:
+    """Profile API name and the session whose transcript the panel shows.
+
+    A Telegram topic that already has a row wins for display. Runs use
+    ``panel_api_session`` instead, because that row is not API-owned.
     """
     profile = api_profile(agent.id)
     if home is None:

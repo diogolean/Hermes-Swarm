@@ -8,7 +8,7 @@ stay queued.
 
 Profile work uses ``hermes -p <profile> chat -Q -q``, which loads that profile.
 ``-Q`` keeps the CLI banner out of the answer.
-The dispatcher allowlist is the same seven profiles. captain-first-mate is
+The dispatcher allowlist is these six profiles. captain-first-mate is
 never accepted.
 """
 
@@ -28,7 +28,6 @@ PROFILES = (
     "automation",
     "media",
     "ui-reverse",
-    "search-atlas-priority",
 )
 BLOCKED = "captain-first-mate"
 DEFAULT_PARALLEL = 3

@@ -110,6 +110,8 @@ let micRecorder = null;
 let micChunks = [];
 let micStream = null;
 let micTimer = 0;
+let micTranscribing = false;
+let micSendAfterStop = false;
 const MIC_LIMIT_MS = 120000;
 
 function resetMic() {
@@ -133,41 +135,36 @@ function micError(text) {
   setStatus(text, true);
 }
 
+function appendTranscript(text) {
+  const box = $("message");
+  if (!box) return text;
+  const current = box.value.trim();
+  box.value = current ? `${box.value.replace(/\s*$/, "")}\n${text}` : text;
+  growMessage();
+  box.focus();
+  return box.value;
+}
+
 async function uploadMic(blob) {
   resetMic();
-  if (!blob || !blob.size) {
-    setStatus("The recording was empty.", true);
-    return;
-  }
-  if (blob.size > 24 * 1024 * 1024) {
-    setStatus("Audio is too large.", true);
-    return;
-  }
+  if (!blob || !blob.size) throw new Error("The recording was empty.");
+  if (blob.size > 24 * 1024 * 1024) throw new Error("Audio is too large.");
   const body = new FormData();
   const ext = (blob.type || "").includes("mp4") ? "m4a" : "webm";
   body.append("audio", blob, `speech.${ext}`);
   setStatus("Transcribing…");
+  const response = await fetch("/api/transcribe", { method: "POST", credentials: "same-origin", body });
+  const raw = await response.text();
+  let data = {};
   try {
-    const response = await fetch("/api/transcribe", { method: "POST", credentials: "same-origin", body });
-    const raw = await response.text();
-    let data = {};
-    try {
-      data = raw ? JSON.parse(raw) : {};
-    } catch (error) {
-      data = {};
-    }
-    if (!response.ok) throw new Error((data && data.error) || "Transcription failed.");
-    const text = String(data.text || "").trim();
-    if (!text) throw new Error("Could not transcribe the audio.");
-    const box = $("message");
-    const current = box.value.trim();
-    box.value = current ? `${box.value.replace(/\s*$/, "")}\n${text}` : text;
-    growMessage();
-    box.focus();
-    setStatus("");
+    data = raw ? JSON.parse(raw) : {};
   } catch (error) {
-    setStatus(error.message || "Transcription failed.", true);
+    data = {};
   }
+  if (!response.ok) throw new Error((data && data.error) || "Transcription failed.");
+  const text = String(data.text || "").trim();
+  if (!text) throw new Error("Could not transcribe the audio.");
+  return text;
 }
 
 function stopMic() {
@@ -178,7 +175,9 @@ function stopMic() {
 }
 
 $("mic")?.addEventListener("click", async () => {
+  if (micTranscribing) return;
   if (micRecorder && micRecorder.state === "recording") {
+    micSendAfterStop = false;
     stopMic();
     return;
   }
@@ -209,12 +208,26 @@ $("mic")?.addEventListener("click", async () => {
   });
   micRecorder.addEventListener("stop", () => {
     const blob = new Blob(micChunks, { type: micRecorder?.mimeType || "audio/webm" });
-    uploadMic(blob);
+    const sendNow = micSendAfterStop;
+    micTranscribing = true;
+    uploadMic(blob).then((text) => {
+      const combined = appendTranscript(text);
+      if (!sendNow) {
+        setStatus("");
+        return;
+      }
+      return sendComposerMessage(combined, pendingFiles.slice());
+    }).catch((error) => {
+      setStatus(error.message || "Transcription failed.", true);
+    }).finally(() => {
+      micTranscribing = false;
+      micSendAfterStop = false;
+    });
   });
   micRecorder.start();
   $("mic").classList.add("is-recording");
   $("mic").setAttribute("aria-pressed", "true");
-  setStatus("A gravar… toca outra vez para transcrever.");
+  setStatus("Recording… tap again to stop");
   micTimer = window.setTimeout(() => stopMic(), MIC_LIMIT_MS);
 });
 
@@ -3383,6 +3396,13 @@ $("swarm-arm")?.addEventListener("click", async () => {
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
   pulseSendArrow();
+  if (micTranscribing) return;
+  if (micRecorder && micRecorder.state === "recording") {
+    micSendAfterStop = true;
+    micTranscribing = true;
+    stopMic();
+    return;
+  }
   await sendComposerMessage($("message").value, pendingFiles.slice());
 });
 

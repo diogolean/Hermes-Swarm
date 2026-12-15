@@ -4896,7 +4896,7 @@ def _answer_agent_work(
     record: bool = True,
     stream_sink: Callable[[str, str], None] | None = None,
 ) -> dict:
-    """One turn for this agent. The same session Telegram already uses."""
+    """One turn for this agent. The panel shows the topic transcript and runs on an API session."""
     from hermes_swarm.agent_models import load_agent_models
     from hermes_swarm.hermes_transcript import (
         SKIP_PROFILES,
@@ -4904,9 +4904,17 @@ def _answer_agent_work(
         bind_thread,
         context_for,
         db_for_profile,
+        panel_api_session,
         resolve_chat_target,
     )
-    from hermes_swarm.model_catalog import CatalogError, complete_direct, load_owners, provider_for, read_provider_key
+    from hermes_swarm.model_catalog import (
+        CatalogError,
+        complete_direct,
+        load_owners,
+        provider_for,
+        provider_lists_model,
+        read_provider_key,
+    )
     from hermes_swarm.bot_agents import parse_per_turn_models, resolve_prompt_models
     from hermes_swarm.model_guarantee import mismatch_banner, models_equivalent
     from hermes_swarm.model_routing import provider_chain
@@ -5051,7 +5059,7 @@ def _answer_agent_work(
                     payload,
                     opener,
                     stream_sink,
-                    session_id=session_id,
+                    session_id=panel_api_session(agent.id),
                 )
                 if ran is not None:
                     return ran
@@ -5083,12 +5091,26 @@ def _answer_agent_work(
                         continue
                     tried_gateway = True
                     text, failure, chosen_runtime = ask_gateway(chosen, "deepseek")
+                    if chosen_runtime.get("stop_fallback") == "1":
+                        last_error = failure or last_error
+                        break
                     if not text:
                         last_error = failure
                         failed_retries += 1 + int(chosen_runtime.get("retries") or 0)
                         failed_503 += int(chosen_runtime.get("http_503") or 0)
                         continue
                 elif direct_key:
+                    catalog_hit = any(
+                        isinstance(row, dict)
+                        and str(row.get("id") or "") == chosen
+                        and (
+                            str(row.get("provider") or "") == chosen_provider
+                            or chosen_provider in {str(item) for item in (row.get("providers") or [])}
+                        )
+                        for row in (catalog_models or [])
+                    )
+                    if not catalog_hit and not provider_lists_model(home, chosen_provider, chosen):
+                        continue
                     text = complete_direct(
                         chosen_provider,
                         chosen,
@@ -5101,6 +5123,9 @@ def _answer_agent_work(
                 elif api_key and chosen_provider in {"", "deepseek", gateway_candidate} and not tried_gateway:
                     tried_gateway = True
                     text, failure, chosen_runtime = ask_gateway(chosen, chosen_provider or "deepseek")
+                    if chosen_runtime.get("stop_fallback") == "1":
+                        last_error = failure or last_error
+                        break
                     if not text:
                         last_error = failure
                         failed_retries += 1 + int(chosen_runtime.get("retries") or 0)
@@ -5145,7 +5170,9 @@ def _answer_agent_work(
         if api_key and not tried_gateway:
             chosen_runtime = {"provider": "", "model": "", "source": ""}
             text, failure, chosen_runtime = ask_gateway(chosen, gateway_candidate)
-            if text:
+            if chosen_runtime.get("stop_fallback") == "1":
+                last_error = failure or last_error
+            elif text:
                 served_model = str(chosen_runtime.get("model") or chosen)
                 served_provider = str(chosen_runtime.get("provider") or gateway_candidate)
                 prompt_t = int(chosen_runtime.get("prompt_tokens") or 0)
@@ -5176,7 +5203,10 @@ def _answer_agent_work(
                     "runtime": chosen_runtime,
                     "served_provider": served_provider,
                 }
-            last_error = failure
+            else:
+                last_error = failure
+        if str(last_error).startswith("Gateway "):
+            raise BotUIError(str(last_error))
         raise BotUIError(format_gateway_failure(last_error) if "Model returned" in last_error else f"Model error: {last_error}")
 
     print(f"panel chat route provider={provider or '-'} requested={model}", file=sys.stderr)

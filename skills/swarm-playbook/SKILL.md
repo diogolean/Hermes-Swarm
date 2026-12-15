@@ -13,7 +13,7 @@ Use this when the operator sends `/swarm` or asks for a swarm. Do not ask clarif
 
 Split the goal into at most 3 independent slices. The gateway has 2 GiB and 2 vCPU, and `delegation.max_concurrent_children` is 3. One extra slice waits or is dropped. Do not spawn a tree.
 
-Name a profile for each slice. The only profiles are general, research, developer, automation, media, ui-reverse, and search-atlas-priority. Never assign captain-first-mate.
+Name a profile for each slice. The only profiles are general, research, developer, automation, media, and ui-reverse. Never assign captain-first-mate.
 
 ## Fan out
 

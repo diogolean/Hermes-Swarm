@@ -162,7 +162,6 @@ def test_config_script_is_idempotent_and_skips_captain(tmp_path: Path, monkeypat
         "automation",
         "media",
         "ui-reverse",
-        "search-atlas-priority",
     ]
     assert BLOCKED_ASSIGNEE not in root["kanban"]["dispatch_profiles"]
     assert root["herdz"]["swarm"]["verifier_model"] == "deepseek-v4-pro"
@@ -263,7 +262,6 @@ def test_config_script_accepts_live_indent_and_edits_general(tmp_path: Path):
         "automation",
         "media",
         "ui-reverse",
-        "search-atlas-priority",
     ]
     assert loaded["kanban"]["dispatch_in_gateway"] is True
     api = loaded["platform_toolsets"]["api_server"]

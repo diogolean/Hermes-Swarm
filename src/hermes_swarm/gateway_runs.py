@@ -9,11 +9,15 @@ completion events. POST /v1/runs/{id}/approval answers them.
 from __future__ import annotations
 
 import json
+import sys
 import urllib.error
 import urllib.request
 
 from hermes_swarm.bot_ui import profile_api_root
+from hermes_swarm.redact import redact
 from hermes_swarm.stream_reply import DsmlStream, interpret_event, parse_sse_events
+
+_RUNS_FALLBACK = frozenset({404, 405, 501})
 
 
 def stream_run(
@@ -66,15 +70,17 @@ def stream_run(
             raw = response.read()
             status = int(getattr(response, "status", 200) or 200)
     except urllib.error.HTTPError as exc:
-        if exc.code in {404, 405, 501}:
+        if exc.code in _RUNS_FALLBACK:
             return None
-        return "", f"http {exc.code}", {"provider": provider, "model": model, "source": "runs"}
+        return _runs_http_failure(exc.code, _error_body(exc), api_key, provider, model)
     except Exception:
         return None
     if isinstance(raw, bytes):
         raw = raw.decode("utf-8", "replace")
-    if status in {404, 405, 501}:
+    if status in _RUNS_FALLBACK:
         return None
+    if status >= 400:
+        return _runs_http_failure(status, raw, api_key, provider, model)
     try:
         started = json.loads(raw or "{}")
     except json.JSONDecodeError:
@@ -89,6 +95,55 @@ def stream_run(
         method="GET",
     )
     return _read_events(events, opener, api_key, sink, provider, model, run_id)
+
+
+def _error_body(exc: urllib.error.HTTPError) -> str:
+    try:
+        raw = exc.read()
+    except Exception:
+        return ""
+    if isinstance(raw, bytes):
+        return raw.decode("utf-8", "replace")
+    return str(raw or "")
+
+
+def _runs_http_failure(status: int, raw: str, api_key: str, provider: str, model: str) -> tuple[str, str, dict[str, str]]:
+    """Surface a runs error. Chat completions is only for 404, 405, and 501."""
+    cleaned = redact(raw or "", extra=[api_key] if api_key else [])
+    code = ""
+    short = " ".join(cleaned.split())
+    try:
+        payload = json.loads(cleaned) if cleaned else {}
+    except json.JSONDecodeError:
+        payload = {}
+    if isinstance(payload, dict):
+        error = payload.get("error")
+        if isinstance(error, dict):
+            code = str(error.get("code") or error.get("type") or "")
+            short = str(error.get("message") or short)
+        elif isinstance(error, str):
+            code = error if " " not in error else ""
+            short = str(payload.get("message") or error)
+        elif payload.get("message"):
+            code = str(payload.get("code") or "")
+            short = str(payload.get("message"))
+    short = " ".join(str(short or "").split())[:180]
+    if code and short and short != code:
+        message = f"Gateway {status} {code}: {short}"
+    elif code:
+        message = f"Gateway {status} {code}"
+    elif short:
+        message = f"Gateway {status}: {short}"
+    else:
+        message = f"Gateway {status}"
+    print(f"gateway runs error {message}", file=sys.stderr)
+    return "", message, {
+        "provider": provider,
+        "model": model,
+        "source": "runs",
+        "http_status": str(status),
+        "stop_fallback": "1",
+    }
 
 
 def _read_events(request, opener, api_key: str, sink, provider: str, model: str, run_id: str) -> tuple[str, str, dict[str, str]]:
