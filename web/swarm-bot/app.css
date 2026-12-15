@@ -967,9 +967,6 @@ button.turn-meta-download {
   display: flex; gap: 4px; align-items: center;
   flex: 1 1 auto; min-width: 0;
 }
-.composer-more-wrap { display: flex; align-items: center; min-width: 0; }
-.composer-more { display: none; }
-.composer-more-menu { display: flex; gap: 4px; align-items: center; min-width: 0; }
 .access-mark, .access-short { display: none; }
 .input-actions {
   display: flex; gap: 4px; align-items: center;
@@ -1579,39 +1576,23 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 }
 
 @media (max-width: 640px) {
-  .composer-more {
-    display: inline-grid; place-items: center; position: relative;
-    width: 40px; height: 40px; flex: 0 0 40px; padding: 0; cursor: pointer;
-    border-radius: 50%; border: 1px solid #3a3a3a; background: #121212; color: #d8d8d8;
-  }
-  .composer-more svg { width: 18px; height: 18px; }
-  .composer-more-dot {
-    position: absolute; top: 7px; right: 7px;
-    width: 6px; height: 6px; border-radius: 50%; background: #c8c8c8;
-  }
-  .composer-more-menu { display: none; }
-  .composer-more-menu.is-open {
-    display: grid; position: fixed; z-index: 40;
-    left: max(8px, env(safe-area-inset-left));
-    right: max(8px, env(safe-area-inset-right));
-    bottom: max(12px, env(safe-area-inset-bottom));
-    gap: 8px; padding: 12px; border-radius: 16px;
-    border: 1px solid #2c2c2c; background: #141414;
-    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
-  }
-  .composer-more-menu.is-open .qa-arm { width: 100%; height: 40px; text-align: left; }
-  .access-mark {
-    display: inline-block; width: 8px; height: 8px; border-radius: 50%;
-    border: 1.5px solid currentColor; flex: 0 0 auto;
+  .input-shell { padding: 8px 8px 6px; }
+  .input-row, .input-chips, .input-actions { gap: 4px; }
+  .input-chips { overflow: hidden; }
+  .input-chips .qa-arm-wrap { flex: 1 1 0; min-width: 0; }
+  .input-chips .qa-arm {
+    flex: 1 1 0; min-width: 0; max-width: 100%;
+    height: 36px; padding: 0 6px; font-size: 12px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .access-long { display: none; }
-  .access-short { display: inline; }
-  #access-arm { display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0 10px; }
+  .access-short { display: inline; overflow: hidden; text-overflow: ellipsis; }
+  #access-arm { display: inline-flex; align-items: center; }
   .clip,
-  #composer .input-actions .composer-circle-btn,
-  .composer-more { width: 40px; height: 40px; flex: 0 0 40px; }
+  #composer .input-actions .composer-circle-btn {
+    width: 36px; height: 36px; min-width: 36px; flex: 0 0 36px;
+  }
+  .clip svg, #composer .input-actions .composer-circle-btn svg { width: 16px; height: 16px; }
   #composer .chat-stop:not(.is-live) { display: none; }
   #composer.is-busy .send { display: none; }
 }
-:root[data-theme="light"] .composer-more { border-color: var(--line); background: var(--surface-2); color: var(--text); }
-:root[data-theme="light"] .composer-more-menu.is-open { background: var(--surface); border-color: var(--line); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.12); }

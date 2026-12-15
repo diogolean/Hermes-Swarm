@@ -2311,7 +2311,7 @@ function paintAccess(data) {
   const phrase = full ? "Full access — never asks" : "Supervised — asks before running commands";
   if (long && short) {
     long.textContent = full ? "Full access" : "Supervised";
-    short.textContent = full ? "Full" : "Ask";
+    short.textContent = full ? "Full" : "Supervised";
   } else {
     arm.textContent = full ? "Full access" : "Supervised";
   }
@@ -3171,7 +3171,6 @@ function drawQaArm() {
   const label = $("qa-toggle-label");
   if (toggle) toggle.checked = on;
   if (label) label.textContent = on ? "On" : "Off";
-  syncComposerMore();
 }
 
 function placeQaMenu() {
@@ -3471,7 +3470,6 @@ async function openRoster(mode) {
   if (swarm) swarm.setAttribute("aria-pressed", mode === "swarm" ? "true" : "false");
   if (menu) menu.hidden = false;
   if ($("message")) $("message").placeholder = mode === "swarm" ? "Swarm goal" : "Council prompt";
-  syncComposerMore();
   try { await loadRoster(); } catch (error) { if ($("info-error")) $("info-error").textContent = error.message; }
   placeRosterMenu();
   $("message")?.focus();
@@ -3483,7 +3481,6 @@ $("council-arm")?.addEventListener("click", async () => {
     const menu = $("council-menu");
     if (menu) menu.hidden = true;
     if ($("message")) $("message").placeholder = "Message";
-    syncComposerMore();
     return;
   }
   await openRoster("council");
@@ -3558,29 +3555,10 @@ $("swarm-arm")?.addEventListener("click", async () => {
     const menu = $("council-menu");
     if (menu) menu.hidden = true;
     if ($("message")) $("message").placeholder = "Message";
-    syncComposerMore();
     return;
   }
   await openRoster("swarm");
 });
-function syncComposerMore() {
-  const dot = document.querySelector(".composer-more-dot");
-  const on = ["swarm-arm", "council-arm", "qa-arm"].some((id) => $(id)?.getAttribute("aria-pressed") === "true");
-  if (dot) dot.hidden = !on;
-}
-function closeComposerMore() {
-  $("composer-more-menu")?.classList.remove("is-open");
-  $("composer-more")?.setAttribute("aria-expanded", "false");
-}
-$("composer-more")?.addEventListener("click", (event) => {
-  event.stopPropagation();
-  const menu = $("composer-more-menu");
-  if (!menu) return;
-  const open = !menu.classList.contains("is-open");
-  menu.classList.toggle("is-open", open);
-  $("composer-more")?.setAttribute("aria-expanded", open ? "true" : "false");
-});
-$("composer-more-menu")?.addEventListener("click", (event) => event.stopPropagation());
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
   pulseSendArrow();
@@ -4574,13 +4552,10 @@ document.addEventListener("click", (event) => {
   if (!inQa) closeQaMenu();
   const inAccess = $("access-menu")?.contains(event.target) || event.target === $("access-arm");
   if (!inAccess) closeAccessMenu();
-  const inMore = event.target.closest?.(".composer-more-wrap");
-  if (!inMore) closeComposerMore();
 });
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
   if ($("access-menu") && !$("access-menu").hidden) closeAccessMenu();
-  closeComposerMore();
 });
 function placeOpenComposerMenus() {
   if (!$("model-menu")?.hidden) placeModelMenu();
