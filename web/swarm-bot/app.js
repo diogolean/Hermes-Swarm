@@ -2311,7 +2311,7 @@ function paintAccess(data) {
   const phrase = full ? "Full access — never asks" : "Supervised — asks before running commands";
   if (long && short) {
     long.textContent = full ? "Full access" : "Supervised";
-    short.textContent = full ? "Full" : "Supervised";
+    short.textContent = full ? "Full" : "Ask";
   } else {
     arm.textContent = full ? "Full access" : "Supervised";
   }
@@ -3164,8 +3164,17 @@ function drawQaArm() {
   const judgeId = state.agentModels.qa || "deepseek-flash";
   const name = shortLabelOf(judgeId);
   const on = Boolean(state.agentModels.qa_enabled);
-  button.textContent = on ? `QA Judge · ${name}` : "QA Judge";
-  button.title = on ? `QA Judge on · ${labelOf(judgeId)}` : "QA Judge off · open to choose judge";
+  const phrase = on ? `QA Judge on · ${labelOf(judgeId)}` : "QA Judge off · open to choose judge";
+  const long = button.querySelector(".chip-long");
+  const short = button.querySelector(".chip-short");
+  if (long && short) {
+    long.textContent = on ? `QA Judge · ${name}` : "QA Judge";
+    short.textContent = "QA";
+  } else {
+    button.textContent = on ? `QA Judge · ${name}` : "QA Judge";
+  }
+  button.title = phrase;
+  button.setAttribute("aria-label", phrase);
   button.setAttribute("aria-pressed", on ? "true" : "false");
   const toggle = $("qa-enabled-toggle");
   const label = $("qa-toggle-label");

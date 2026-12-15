@@ -967,7 +967,7 @@ button.turn-meta-download {
   display: flex; gap: 4px; align-items: center;
   flex: 1 1 auto; min-width: 0;
 }
-.access-mark, .access-short { display: none; }
+.access-mark, .access-short, .chip-short { display: none; }
 .input-actions {
   display: flex; gap: 4px; align-items: center;
   flex: 0 0 auto; margin-left: auto;
@@ -1578,15 +1578,14 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 @media (max-width: 640px) {
   .input-shell { padding: 8px 8px 6px; }
   .input-row, .input-chips, .input-actions { gap: 4px; }
-  .input-chips { overflow: hidden; }
-  .input-chips .qa-arm-wrap { flex: 1 1 0; min-width: 0; }
+  .input-chips .qa-arm-wrap { flex: 0 0 auto; }
   .input-chips .qa-arm {
-    flex: 1 1 0; min-width: 0; max-width: 100%;
+    flex: 0 0 auto; width: auto; max-width: none;
     height: 36px; padding: 0 6px; font-size: 12px;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    overflow: visible; text-overflow: clip; white-space: nowrap;
   }
-  .access-long { display: none; }
-  .access-short { display: inline; overflow: hidden; text-overflow: ellipsis; }
+  .access-long, .chip-long { display: none; }
+  .access-short, .chip-short { display: inline; }
   #access-arm { display: inline-flex; align-items: center; }
   .clip,
   #composer .input-actions .composer-circle-btn {
