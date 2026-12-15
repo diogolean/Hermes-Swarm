@@ -9,7 +9,7 @@ def test_user_bubble_css_does_not_shrink_to_the_placeholder():
     css = (ROOT / "web/swarm-bot/app.css").read_text(encoding="utf-8")
     script = (ROOT / "web/swarm-bot/app.js").read_text(encoding="utf-8")
     worker = (ROOT / "web/swarm-bot/sw.js").read_text(encoding="utf-8")
-    assert 'const CACHE = "swarm-bot-50"' in worker
+    assert 'const CACHE = "swarm-bot-51"' in worker
     assert ".chat-turn .bubble.user" in css
     assert "width: max-content;" in css
     assert "max-width: min(80%, 36rem);" in css
@@ -27,7 +27,28 @@ def test_user_bubble_css_does_not_shrink_to_the_placeholder():
     intake = (ROOT / "web/swarm-bot/intake.js").read_text(encoding="utf-8")
     assert "Stopped — no progress for 10 min" in intake
     assert "finalRunStatus" in script
-    assert "access-menu" in (ROOT / "web/swarm-bot/index.html").read_text(encoding="utf-8")
+    page = (ROOT / "web/swarm-bot/index.html").read_text(encoding="utf-8")
+    assert "access-menu" in page
+    assert 'class="input-chips"' in page
+    assert 'class="input-actions"' in page
+    chips = page.split('class="input-chips"', 1)[1].split('class="input-actions"', 1)[0]
+    actions = page.split('class="input-actions"', 1)[1].split("</form>", 1)[0]
+    assert 'id="send"' not in chips
+    assert 'id="send"' in actions
+    assert 'id="mic"' in actions
+    assert 'id="chat-stop"' in actions
+    assert ".input-actions" in css
+    assert "flex: 0 0 auto" in css.split(".input-actions", 1)[1].split("}", 1)[0]
+    assert "composer-more" in page
+    assert "access-short" in page
+    assert "@media (max-width: 640px)" in css
+    narrow = css.split("@media (max-width: 640px)", 1)[1].split("@media", 1)[0]
+    assert ".composer-more-menu { display: none; }" in narrow
+    assert "flex: 0 0 40px" in narrow
+    assert "#composer.is-busy .send { display: none; }" in narrow
+    assert "safe-area-inset-bottom" in css
+    assert "safe-area-inset-left" in css
+    assert ".send-status.is-error #send-status-text" in css
     assert "Full access — never asks" in (ROOT / "web/swarm-bot/index.html").read_text(encoding="utf-8")
     assert "is-pending" in script
     assert "transcript-loading" in script.split("function syncChatTurnWidths", 1)[1].split("function ", 1)[0]
