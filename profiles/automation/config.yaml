@@ -20,9 +20,9 @@ agent:
     - kanban
 
 # Local Chromium only. headed stays false. cdp_url stays empty so no debug port is opened.
-# Hermes uses browser.executable_path, then its packaged Chromium, then
-# /etc/hermes/chromium-executable-path in the official image. Leave executable_path
-# empty unless that file is missing.
+# browser_exec is withheld unless the terminal toolset is also enabled, and terminal
+# stays off. Page captures use the panel web_screenshot tool, which runs the
+# container Chromium. Leave executable_path empty.
 browser:
   headed: false
   cloud_provider: local

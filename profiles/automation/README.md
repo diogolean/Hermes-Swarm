@@ -14,7 +14,7 @@ Define cron jobs and webhook contracts. Execute only the actions those native He
 
 ## Tools
 
-Web, the native headless browser, files, memory, skills, todos, cron, and session search. Terminal, media generation, and computer use stay disabled. Browser screenshots belong in `/opt/data/artifacts/automation/<run-id>/`.
+Web, files, memory, skills, todos, cron, and session search. Terminal, media generation, and computer use stay disabled. Hermes only offers `browser_exec` when terminal is also on, so page captures use the `web_screenshot` tool. Files land in `/opt/data/artifacts/automation/<run-id>/`.
 
 ## Permissions
 

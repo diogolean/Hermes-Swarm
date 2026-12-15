@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import io
+import os
 import re
 import zipfile
 from pathlib import Path
@@ -26,10 +27,27 @@ def artifacts_root(home: Path) -> Path:
     return Path(home) / "artifacts"
 
 
+def own_path(path: Path, *, directory: bool) -> None:
+    """Panel runs as root. Hermes in the gateway is uid 10000."""
+    uid = int(os.environ.get("HERMES_ARTIFACT_UID") or os.environ.get("HERMES_UID") or "10000")
+    gid = int(os.environ.get("HERMES_ARTIFACT_GID") or os.environ.get("HERMES_GID") or "10000")
+    try:
+        os.chown(path, uid, gid)
+    except OSError:
+        pass
+    path.chmod(0o755 if directory else 0o644)
+
+
 def run_dir(home: Path, agent: str, run_id: str) -> Path:
     _check(agent, run_id, "index.md")
-    folder = artifacts_root(home) / agent / run_id
+    root = artifacts_root(home)
+    agent_dir = root / agent
+    folder = agent_dir / run_id
+    root.mkdir(parents=True, exist_ok=True)
+    agent_dir.mkdir(parents=True, exist_ok=True)
     folder.mkdir(parents=True, exist_ok=True)
+    for path in (root, agent_dir, folder):
+        own_path(path, directory=True)
     return folder
 
 
@@ -46,6 +64,7 @@ def container_path(agent: str, run_id: str, name: str) -> str:
 def write_bytes(home: Path, agent: str, run_id: str, name: str, data: bytes) -> dict[str, str]:
     path = resolve_artifact(home, agent, run_id, name, create=True)
     path.write_bytes(data)
+    own_path(path, directory=False)
     return {"name": name, "path": container_path(agent, run_id, name), "url": public_url(agent, run_id, name)}
 
 
@@ -57,6 +76,9 @@ def resolve_artifact(home: Path, agent: str, run_id: str, name: str, *, create: 
     root = (artifacts_root(home) / agent / run_id).resolve()
     if create:
         root.mkdir(parents=True, exist_ok=True)
+        for path in (artifacts_root(home), artifacts_root(home) / agent, root):
+            if path.exists():
+                own_path(path, directory=True)
     target = (root / name).resolve()
     if target != root and root not in target.parents:
         raise ArtifactError("artifact path is not allowed")
@@ -99,17 +121,22 @@ def bundle_run(home: Path, agent: str, run_id: str, rows: list[dict[str, str]] |
                 url=row["url"].replace("|", "/"),
             )
         )
-    (folder / "index.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+    index_md = folder / "index.md"
+    index_md.write_text("\n".join(md) + "\n", encoding="utf-8")
+    own_path(index_md, directory=False)
     buffer = io.StringIO()
     writer = csv.DictWriter(buffer, fieldnames=["name", "source", "date", "subject", "url"])
     writer.writeheader()
     writer.writerows(index_rows)
-    (folder / "index.csv").write_text(buffer.getvalue(), encoding="utf-8")
+    index_csv = folder / "index.csv"
+    index_csv.write_text(buffer.getvalue(), encoding="utf-8")
+    own_path(index_csv, directory=False)
     archive = folder / "bundle.zip"
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zipped:
         for path in sorted(folder.iterdir()):
             if path.is_file() and path.name != "bundle.zip":
                 zipped.write(path, arcname=path.name)
+    own_path(archive, directory=False)
     return {"name": "bundle.zip", "path": container_path(agent, run_id, "bundle.zip"), "url": public_url(agent, run_id, "bundle.zip")}
 
 

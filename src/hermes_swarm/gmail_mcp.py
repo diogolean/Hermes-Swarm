@@ -18,7 +18,6 @@ import json
 import os
 import re
 import socket
-import subprocess
 import threading
 from pathlib import Path
 from urllib.parse import urlencode
@@ -181,6 +180,27 @@ TOOLS = (
         "read_only": True,
     },
     {
+        "name": "web_screenshot",
+        "description": (
+            "Open a public http or https URL in the bundled headless Chromium and save a full-page PNG. "
+            "Set pdf to true to also save a PDF. file:// and private or internal addresses are refused. "
+            "Use this instead of the native browser tools: this profile has no terminal toolset, "
+            "so Hermes only offers browser_vault, not navigation or screenshots."
+        ),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string"},
+                "run_id": {"type": "string"},
+                "pdf": {"type": "boolean"},
+            },
+            "required": ["url", "run_id"],
+            "additionalProperties": False,
+        },
+        "approval": "",
+        "read_only": True,
+    },
+    {
         "name": "artifact_bundle",
         "description": (
             "Zip the files already saved for this run and add index.md plus index.csv. "
@@ -333,6 +353,8 @@ class GmailTools:
             return _tool({"error": "captain profiles do not receive Gmail"}, error=True)
         if name == "artifact_bundle":
             return _bundle_artifacts(self.home, profile, arguments)
+        if name == "web_screenshot":
+            return _web_screenshot(self.home, profile, arguments)
         pair = self.client_pair() if self.client_pair else None
         client_id, client_secret = pair if pair else ("", "")
         store = TokenStore(self.token_path)
@@ -747,10 +769,14 @@ def _gmail_export(opener, access: str, arguments: dict, *, home: Path | None, pr
         html_body = html_body.replace("cid:" + cid, "data:" + part["mimeType"] + ";base64," + base64.b64encode(data).decode())
     document = _evidence_html(headers, html_body)
     html_name = f"{ident}.html"
-    (folder / html_name).write_text(document, encoding="utf-8")
+    html_path = folder / html_name
+    html_path.write_text(document, encoding="utf-8")
+    from hermes_swarm.artifacts import own_path
+
+    own_path(html_path, directory=False)
     pdf_name = f"{ident}.pdf"
     png_name = f"{ident}.png"
-    _render_chromium(folder / html_name, folder / pdf_name, folder / png_name)
+    _render_chromium(html_path, folder / pdf_name, folder / png_name, home=home)
     files = []
     for name in (html_name, pdf_name, png_name):
         path = folder / name
@@ -979,38 +1005,53 @@ def _evidence_html(headers: dict[str, str], body: str) -> str:
     )
 
 
-def chromium_executable() -> str:
-    env = os.environ.get("HERMES_BROWSER_EXECUTABLE", "").strip()
-    if env and Path(env).is_file():
-        return env
-    pointer = Path("/etc/hermes/chromium-executable-path")
-    if pointer.is_file():
-        text = pointer.read_text(encoding="utf-8").strip().splitlines()[:1]
-        if text and Path(text[0]).is_file():
-            return text[0]
-    return ""
+def _render_chromium(html_path: Path, pdf_path: Path, png_path: Path, *, home: Path) -> None:
+    from hermes_swarm.chromium_render import RenderError, render_documents
+
+    try:
+        render_documents(html_path, pdf_path, png_path, home=home)
+    except RenderError as exc:
+        raise ConnectionError(str(exc)) from None
 
 
-def _render_chromium(html_path: Path, pdf_path: Path, png_path: Path) -> None:
-    binary = chromium_executable()
-    if not binary:
-        raise ConnectionError("Chromium is not available on this host")
-    common = [
-        binary,
-        "--headless=new",
-        "--disable-gpu",
-        "--no-sandbox",
-        "--no-first-run",
-        "--disable-dev-shm-usage",
-        f"--user-data-dir={html_path.parent / '.chrome'}",
-    ]
-    subprocess.run([*common, f"--print-to-pdf={pdf_path}", str(html_path)], check=False, timeout=40, capture_output=True)
-    subprocess.run(
-        [*common, "--window-size=1280,1600", f"--screenshot={png_path}", str(html_path)],
-        check=False,
-        timeout=40,
-        capture_output=True,
-    )
+def _web_screenshot(home: Path, profile: str, arguments: dict) -> dict:
+    from hermes_swarm.artifacts import ArtifactError, own_path, run_dir, write_bytes
+    from hermes_swarm.chromium_render import RenderError, page_height, render_url
+    from hermes_swarm.chromium_render import public_http_url
+
+    url = str(arguments.get("url") or "").strip()
+    run_id = str(arguments.get("run_id") or "").strip()
+    want_pdf = bool(arguments.get("pdf"))
+    try:
+        safe = public_http_url(url)
+        folder = run_dir(home, profile, run_id)
+    except (ArtifactError, RenderError) as exc:
+        return _tool({"error": str(exc)}, error=True)
+    stem = _shot_stem(safe)
+    png = folder / f"{stem}.png"
+    pdf = folder / f"{stem}.pdf" if want_pdf else None
+    try:
+        render_url(safe, png, pdf, home=home, height=max(page_height(0), 12000))
+    except RenderError as exc:
+        return _tool({"error": str(exc)}, error=True)
+    files = []
+    for path in (png, pdf):
+        if path is not None and path.is_file():
+            own_path(path, directory=False)
+            files.append(write_bytes(home, profile, run_id, path.name, path.read_bytes()))
+    if not files:
+        return _tool({"error": "Chromium did not write a screenshot"}, error=True)
+    return _tool({"url": safe, "files": files})
+
+
+def _shot_stem(url: str) -> str:
+    import hashlib
+    from urllib.parse import urlparse
+
+    host = (urlparse(url).hostname or "page").lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", host).strip("-")[:40] or "page"
+    digest = hashlib.sha256(url.encode()).hexdigest()[:8]
+    return f"{slug}-{digest}"
 
 
 def _html_to_text(html: str) -> str:

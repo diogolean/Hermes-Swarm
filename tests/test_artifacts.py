@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import stat
+import subprocess
 import threading
 import urllib.error
 import urllib.request
@@ -60,6 +61,76 @@ def _tools(tmp_path: Path, opener):
     conn.agents = ["automation"]
     catalog.save()
     return GmailTools(home, tmp_path / "tokens.bin", tmp_path / "connections.json", lambda: (CLIENT_ID, CLIENT_SECRET), opener)
+
+
+def test_private_urls_are_refused_and_docker_argv_is_a_list(monkeypatch):
+    from hermes_swarm.chromium_render import docker_argv, page_height, public_http_url, RenderError
+    import socket
+
+    def fake(host, *_args, **_kwargs):
+        mapping = {
+            "example.com": "93.184.216.34",
+            "localhost": "127.0.0.1",
+            "printer.local": "192.168.1.9",
+            "inside.internal": "10.0.0.4",
+        }
+        address = mapping.get(host, "10.9.9.9")
+        return [(socket.AF_INET, 0, 0, "", (address, 0))]
+
+    monkeypatch.setattr("hermes_swarm.chromium_render.socket.getaddrinfo", fake)
+    assert public_http_url("https://example.com/a") == "https://example.com/a"
+    for url in ("file:///etc/passwd", "http://127.0.0.1/", "http://localhost/x", "https://printer.local/", "http://10.1.2.3/", "http://192.168.0.5/", "http://inside.internal/"):
+        try:
+            public_http_url(url)
+        except RenderError:
+            continue
+        raise AssertionError(url)
+    argv = docker_argv("file:///opt/data/artifacts/automation/run1/m1.html", pdf="/opt/data/artifacts/automation/run1/m1.pdf", height=page_height(8000))
+    assert argv[:4] == ["docker", "exec", "-u", "10000"]
+    assert "/opt/hermes/tools/chromium-1254/chrome-linux-arm64/chrome" in argv
+    assert any(part.startswith("--window-size=1280,") and int(part.split(",")[1]) > 1000 for part in argv)
+    assert "file:///opt/data/artifacts/automation/run1/m1.html" in argv
+    assert not any("From:" in part or "secret" in part for part in argv)
+
+
+def test_artifact_files_are_owned_by_the_gateway_user(tmp_path, monkeypatch):
+    from hermes_swarm.artifacts import write_bytes
+
+    seen = []
+    monkeypatch.setattr("hermes_swarm.artifacts.os.chown", lambda path, uid, gid: seen.append((uid, gid)))
+    saved = write_bytes(tmp_path, "automation", "run1", "note.txt", b"hello")
+    path = tmp_path / "artifacts" / "automation" / "run1" / "note.txt"
+    assert path.read_bytes() == b"hello"
+    assert saved["url"].endswith("name=note.txt")
+    assert (10000, 10000) in seen
+    assert path.stat().st_mode & 0o777 == 0o644
+
+
+def test_memory_script_drops_only_the_stale_lines(tmp_path, capsys):
+    import importlib.util
+
+    path = tmp_path / "MEMORY.md"
+    path.write_text(
+        "Keep the operator preference for short replies.\n"
+        "The Gmail MCP runs inside the gateway container.\n"
+        "There is no browser navigate or screenshot toolset.\n"
+        "keep-the-operator-note\n",
+        encoding="utf-8",
+    )
+    script = Path(__file__).resolve().parents[1] / "scripts" / "herdz_fix_automation_memory.py"
+    spec = importlib.util.spec_from_file_location("herdz_fix_automation_memory", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.main([str(path)]) == 0
+    text = path.read_text(encoding="utf-8")
+    assert "gateway container" not in text
+    assert "screenshot toolset" not in text
+    assert "short replies" in text
+    assert "keep-the-operator-note" in text
+    diff = capsys.readouterr().out
+    assert "-The Gmail MCP" in diff or "-The Gmail MCP runs" in diff
+    assert "screenshot toolset" in diff
+    assert path.with_name("MEMORY.md.herdz-bak").is_file()
 
 
 def test_panel_markdown_renders_artifact_thumbnails():
@@ -161,6 +232,91 @@ def test_gmail_export_uses_the_given_chromium(tmp_path: Path, monkeypatch):
     assert "Message-ID: &lt;abc@example.com&gt;" in text
     assert "Hello" in text
     assert "remote-debugging" not in text
+
+
+def test_gmail_export_uses_docker_exec_when_the_host_has_no_chromium(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("HERMES_BROWSER_EXECUTABLE", raising=False)
+    home = tmp_path / "home"
+    seen = []
+
+    def runner(argv, check=False, timeout=45, capture_output=True):
+        del check, timeout, capture_output
+        seen.append(list(argv))
+        for arg in argv:
+            if arg.startswith("--print-to-pdf=") or arg.startswith("--screenshot="):
+                container = arg.split("=", 1)[1]
+                target = home / container.removeprefix("/opt/data/")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b"%PDF-1.4\n" if "pdf" in arg else b"\x89PNG\r\n")
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr("hermes_swarm.chromium_render.subprocess.run", runner)
+    html = "<p>" + ("line<br>" * 400) + "</p>"
+    encoded = __import__("base64").urlsafe_b64encode(html.encode()).decode().rstrip("=")
+
+    def opener(request, timeout=20):
+        del timeout
+        if request.full_url.endswith("?format=full"):
+            return _Response(
+                json.dumps(
+                    {
+                        "payload": {
+                            "mimeType": "text/html",
+                            "headers": [{"name": "Subject", "value": "Proof of mail"}],
+                            "body": {"data": encoded},
+                        }
+                    }
+                ).encode()
+            )
+        raise AssertionError(request.full_url)
+
+    result = _tools(tmp_path, opener).call("automation", "gmail_export", {"id": "m1", "run_id": "run1"})
+    body = json.loads(result["content"][0]["text"])
+    assert {"m1.html", "m1.pdf", "m1.png"} <= {item["name"] for item in body["files"]}
+    assert seen and seen[0][:4] == ["docker", "exec", "-u", "10000"]
+    joined = " ".join(seen[0])
+    assert "hermes-swarm-gateway-1" in joined
+    assert "file:///opt/data/artifacts/automation/run1/m1.html" in joined
+    assert "Proof of mail" not in joined
+    height = next(int(part.split(",")[1]) for part in seen[0] if part.startswith("--window-size="))
+    assert height > 1000
+
+
+def test_web_screenshot_saves_a_public_page(tmp_path: Path, monkeypatch):
+    import socket
+    from hermes_swarm.chromium_render import RenderError, public_http_url
+
+    binary = tmp_path / "chrome"
+    binary.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "for arg in sys.argv[1:]:\n"
+        "    if arg.startswith('--screenshot='):\n"
+        "        Path(arg.split('=', 1)[1]).write_bytes(b'\\x89PNG\\r\\n')\n"
+        "    if arg.startswith('--print-to-pdf='):\n"
+        "        Path(arg.split('=', 1)[1]).write_bytes(b'%PDF-1.4\\n')\n",
+        encoding="utf-8",
+    )
+    binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("HERMES_BROWSER_EXECUTABLE", str(binary))
+    monkeypatch.setattr(
+        "hermes_swarm.chromium_render.socket.getaddrinfo",
+        lambda host, *_args, **_kwargs: [(socket.AF_INET, 0, 0, "", ("93.184.216.34" if host == "example.com" else "10.1.1.1", 0))],
+    )
+    tools = _tools(tmp_path, lambda *_args, **_kwargs: None)
+    ok = json.loads(tools.call("automation", "web_screenshot", {"url": "https://example.com/pricing", "run_id": "run1", "pdf": True})["content"][0]["text"])
+    names = {item["name"] for item in ok["files"]}
+    assert any(name.endswith(".png") for name in names)
+    assert any(name.endswith(".pdf") for name in names)
+    blocked = json.loads(tools.call("automation", "web_screenshot", {"url": "http://10.1.1.1/", "run_id": "run1"})["content"][0]["text"])
+    assert "not allowed" in blocked["error"]
+    try:
+        public_http_url("file:///etc/passwd")
+    except RenderError:
+        pass
+    else:
+        raise AssertionError("file url")
 
 
 def test_artifact_route_requires_login_and_rejects_traversal(tmp_path: Path):
