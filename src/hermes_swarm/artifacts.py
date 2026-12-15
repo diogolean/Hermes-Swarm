@@ -152,7 +152,7 @@ def bundle_run(
     sections = _sections(folder, by_name, groups)
     missing = [section["group"] for section in sections if section["status"] == "NOT FOUND" and section["group"]]
     _write_index(folder, sections)
-    _write_index_pdf(home, folder)
+    _write_index_pdf(home, folder, sections)
     archive = folder / "bundle.zip"
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zipped:
         for name in ("index.md", "index.csv", "index.pdf"):
@@ -299,16 +299,46 @@ def _write_index(folder: Path, sections: list[dict]) -> None:
     own_path(index_csv, directory=False)
 
 
-def _write_index_pdf(home: Path, folder: Path) -> None:
+def _index_document(sections: list[dict]) -> str:
+    parts = [
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Artifacts</title>",
+        "<style>",
+        "body{font-family:Georgia,serif;margin:32px;color:#1a1a1a}",
+        "h1{font-size:22px;font-weight:600;margin:0 0 18px}",
+        "h2{font-size:16px;margin:28px 0 8px}",
+        "p{margin:0 0 12px}",
+        "table{border-collapse:collapse;width:100%;margin:0 0 8px}",
+        "th,td{border:1px solid #ccc;padding:6px 8px;text-align:left;font-size:12px;vertical-align:top}",
+        "th{background:#f4f4f4}",
+        ".missing{color:#8a3b3b;font-weight:600}",
+        "</style></head><body><h1>Artifacts</h1>",
+    ]
+    for section in sections:
+        if section["group"]:
+            parts.append(f"<h2>{html.escape(section['group'])}</h2>")
+        if section["note"]:
+            parts.append(f"<p>{html.escape(section['note'])}</p>")
+        if section["status"] == "NOT FOUND":
+            parts.append("<p class=\"missing\">NOT FOUND</p>")
+            continue
+        parts.append("<table><thead><tr>")
+        for label in ("File", "Source", "From", "Date", "Subject", "Attachment", "URL"):
+            parts.append(f"<th>{label}</th>")
+        parts.append("</tr></thead><tbody>")
+        for row in section["rows"]:
+            parts.append("<tr>")
+            for key in ("name", "source", "from", "date", "subject", "attachment", "url"):
+                parts.append(f"<td>{html.escape(row[key])}</td>")
+            parts.append("</tr>")
+        parts.append("</tbody></table>")
+    parts.append("</body></html>")
+    return "".join(parts)
+
+
+def _write_index_pdf(home: Path, folder: Path, sections: list[dict]) -> None:
     from hermes_swarm.chromium_render import RenderError, render_documents
 
-    text = (folder / "index.md").read_text(encoding="utf-8")
-    body = "".join(f"<p>{html.escape(line) if line else '&nbsp;'}</p>" for line in text.splitlines())
-    document = (
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
-        "<style>body{font-family:sans-serif;margin:24px;color:#111} p{margin:0 0 6px}</style>"
-        f"</head><body>{body}</body></html>"
-    )
+    document = _index_document(sections)
     html_path = folder / "index.html"
     html_path.write_text(document, encoding="utf-8")
     own_path(html_path, directory=False)

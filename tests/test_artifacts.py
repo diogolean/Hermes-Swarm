@@ -291,60 +291,75 @@ def test_gmail_export_uses_docker_exec_when_the_host_has_no_chromium(tmp_path: P
 
 def _cdp_chrome(path: Path) -> None:
     path.write_text(
-        """#!/usr/bin/env python3
-import base64, json, sys
-from pathlib import Path
-png = base64.b64encode(b"\\x89PNG\\r\\n").decode()
-pdf = base64.b64encode(b"%PDF-1.4\\n").decode()
-log = None
-for arg in sys.argv[1:]:
-    if arg.startswith("--user-data-dir="):
-        folder = Path(arg.split("=", 1)[1])
-        folder.mkdir(parents=True, exist_ok=True)
-        log = folder / "seen.json"
-seen = []
-def read_msg():
-    buf = b""
-    while True:
-        ch = sys.stdin.buffer.read(1)
-        if not ch:
-            return None
-        if ch == b"\\0":
-            break
-        buf += ch
-    return json.loads(buf) if buf else None
-def send(obj):
-    sys.stdout.buffer.write(json.dumps(obj).encode() + b"\\0")
-    sys.stdout.buffer.flush()
-while True:
-    msg = read_msg()
-    if msg is None:
-        break
-    seen.append(msg)
-    if log:
-        log.write_text(json.dumps(seen))
-    method = msg.get("method")
-    mid = msg.get("id")
-    session = msg.get("sessionId")
-    if method == "Target.getTargets":
-        send({"id": mid, "result": {"targetInfos": [{"targetId": "t1", "type": "page"}]}})
-    elif method == "Target.attachToTarget":
-        send({"id": mid, "result": {"sessionId": "s1"}})
-    elif method == "Page.navigate":
-        send({"id": mid, "result": {"frameId": "f1"}})
-        send({"method": "Page.loadEventFired", "sessionId": session, "params": {}})
-    elif method == "Runtime.evaluate":
-        send({"id": mid, "result": {"result": {"type": "number", "value": 624}}})
-    elif method == "Page.captureScreenshot":
-        send({"id": mid, "result": {"data": png}})
-    elif method == "Page.printToPDF":
-        send({"id": mid, "result": {"data": pdf}})
-    elif method == "Browser.close":
-        send({"id": mid, "result": {}})
-        break
-    elif mid is not None:
-        send({"id": mid, "result": {}})
-""",
+        "#!/usr/bin/env python3\n"
+        "import base64, json, os, sys\n"
+        "from pathlib import Path\n"
+        "png = base64.b64encode(b'\\x89PNG\\r\\n').decode()\n"
+        "pdf = base64.b64encode(b'%PDF-1.4\\n').decode()\n"
+        "log = None\n"
+        "for arg in sys.argv[1:]:\n"
+        "    if arg.startswith('--screenshot='):\n"
+        "        Path(arg.split('=', 1)[1]).write_bytes(b'\\x89PNG\\r\\n')\n"
+        "    if arg.startswith('--print-to-pdf='):\n"
+        "        Path(arg.split('=', 1)[1]).write_bytes(b'%PDF-1.4\\n')\n"
+        "    if arg.startswith('--user-data-dir='):\n"
+        "        folder = Path(arg.split('=', 1)[1])\n"
+        "        folder.mkdir(parents=True, exist_ok=True)\n"
+        "        log = folder / 'seen.json'\n"
+        "if '--remote-debugging-pipe' not in sys.argv:\n"
+        "    raise SystemExit(0)\n"
+        "try:\n"
+        "    os.fstat(3)\n"
+        "    os.fstat(4)\n"
+        "except OSError:\n"
+        "    sys.stderr.write('Remote debugging pipe file descriptors are not open\\n')\n"
+        "    raise SystemExit(13)\n"
+        "if log:\n"
+        "    (log.parent / 'fds-open').write_text('3,4', encoding='utf-8')\n"
+        "read = os.fdopen(3, 'rb', buffering=0)\n"
+        "write = os.fdopen(4, 'wb', buffering=0)\n"
+        "seen = []\n"
+        "def read_msg():\n"
+        "    buf = b''\n"
+        "    while True:\n"
+        "        ch = read.read(1)\n"
+        "        if not ch:\n"
+        "            return None\n"
+        "        if ch == b'\\0':\n"
+        "            break\n"
+        "        buf += ch\n"
+        "    return json.loads(buf) if buf else None\n"
+        "def send(obj):\n"
+        "    write.write(json.dumps(obj).encode() + b'\\0')\n"
+        "    write.flush()\n"
+        "while True:\n"
+        "    msg = read_msg()\n"
+        "    if msg is None:\n"
+        "        break\n"
+        "    seen.append(msg)\n"
+        "    if log:\n"
+        "        log.write_text(json.dumps(seen))\n"
+        "    method = msg.get('method')\n"
+        "    mid = msg.get('id')\n"
+        "    session = msg.get('sessionId')\n"
+        "    if method == 'Target.getTargets':\n"
+        "        send({'id': mid, 'result': {'targetInfos': [{'targetId': 't1', 'type': 'page'}]}})\n"
+        "    elif method == 'Target.attachToTarget':\n"
+        "        send({'id': mid, 'result': {'sessionId': 's1'}})\n"
+        "    elif method == 'Page.navigate':\n"
+        "        send({'id': mid, 'result': {'frameId': 'f1'}})\n"
+        "        send({'method': 'Page.loadEventFired', 'sessionId': session, 'params': {}})\n"
+        "    elif method == 'Runtime.evaluate':\n"
+        "        send({'id': mid, 'result': {'result': {'type': 'number', 'value': 624}}})\n"
+        "    elif method == 'Page.captureScreenshot':\n"
+        "        send({'id': mid, 'result': {'data': png}})\n"
+        "    elif method == 'Page.printToPDF':\n"
+        "        send({'id': mid, 'result': {'data': pdf}})\n"
+        "    elif method == 'Browser.close':\n"
+        "        send({'id': mid, 'result': {}})\n"
+        "        break\n"
+        "    elif mid is not None:\n"
+        "        send({'id': mid, 'result': {}})\n",
         encoding="utf-8",
     )
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
@@ -392,9 +407,11 @@ def test_bundle_groups_read_sidecars_and_mark_missing_items(tmp_path: Path, monk
     def render(html_path, pdf_path, png_path, **kwargs):
         del png_path, kwargs
         text = html_path.read_text(encoding="utf-8")
+        assert "<h2>" in text and "<table>" in text and "<th>Subject</th>" in text
         assert "NOT FOUND" in text
         assert "Corte sistema" in text
         assert "nearby" not in text
+        assert "# Artifacts" not in text and "| File |" not in text
         pdf_path.write_bytes(b"%PDF-1.4\n")
 
     monkeypatch.setattr("hermes_swarm.chromium_render.render_documents", render)
@@ -447,7 +464,8 @@ def test_bundle_groups_read_sidecars_and_mark_missing_items(tmp_path: Path, monk
 
 
 def test_capture_uses_the_measured_document_height(tmp_path: Path, monkeypatch):
-    from hermes_swarm.chromium_render import RenderError, fit_capture_height, render_url
+    from hermes_swarm.chromium_render import fit_capture_height, render_url
+    import hermes_swarm.chromium_render as render_mod
 
     assert fit_capture_height(624) == 624
     assert fit_capture_height(12000) == 8000
@@ -455,36 +473,96 @@ def test_capture_uses_the_measured_document_height(tmp_path: Path, monkeypatch):
     binary = tmp_path / "chrome"
     _cdp_chrome(binary)
     monkeypatch.setenv("HERMES_BROWSER_EXECUTABLE", str(binary))
+    panel = []
+    real_run = render_mod.subprocess.run
+
+    def wrapped(argv, **kwargs):
+        panel.append((list(argv), kwargs.get("pass_fds")))
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(render_mod.subprocess, "run", wrapped)
     png = tmp_path / "shot.png"
     pdf = tmp_path / "shot.pdf"
     render_url("https://example.com/pricing", png, pdf, home=tmp_path)
     assert png.read_bytes().startswith(b"\x89PNG")
     assert pdf.read_bytes().startswith(b"%PDF")
+    assert (png.parent / ".chrome-pipe" / "fds-open").read_text(encoding="utf-8") == "3,4"
     seen = json.loads((png.parent / ".chrome-pipe" / "seen.json").read_text(encoding="utf-8"))
     clip = next(item["params"]["clip"] for item in seen if item.get("method") == "Page.captureScreenshot")
     assert clip["height"] == 624
     assert clip["width"] == 1280
     expr = next(item["params"]["expression"] for item in seen if item.get("method") == "Runtime.evaluate")
     assert "documentElement" in expr and "scrollHeight" in expr and "body" in expr
-    assert not any("12000" in json.dumps(item) for item in seen)
+    assert panel and panel[0][1] in (None, ())
+    assert "--remote-debugging-pipe" not in panel[0][0]
+    assert "herdz-chrome-capture" in " ".join(panel[0][0])
+    meta = json.loads((png.parent / (png.name + ".meta.json")).read_text(encoding="utf-8"))
+    assert meta["source_url"] == "https://example.com/pricing"
+
+
+def test_screenshot_command_does_not_use_host_pipe_fds(tmp_path: Path, monkeypatch):
+    from hermes_swarm.chromium_render import FALLBACK_WINDOW, render_url
+
+    binary = tmp_path / "chrome"
+    binary.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "if '--remote-debugging-pipe' in sys.argv:\n"
+        "    sys.stderr.write('Remote debugging pipe file descriptors are not open\\n')\n"
+        "    raise SystemExit(13)\n"
+        "for arg in sys.argv[1:]:\n"
+        "    if arg.startswith('--screenshot='):\n"
+        "        Path(arg.split('=', 1)[1]).write_bytes(b'\\x89PNG\\r\\n')\n"
+        "    if arg.startswith('--print-to-pdf='):\n"
+        "        Path(arg.split('=', 1)[1]).write_bytes(b'%PDF-1.4\\n')\n",
+        encoding="utf-8",
+    )
+    binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("HERMES_BROWSER_EXECUTABLE", str(binary))
+    calls = []
+    real_run = subprocess.run
+
+    def run(argv, **kwargs):
+        calls.append((list(argv), kwargs.get("pass_fds")))
+        assert kwargs.get("pass_fds") in (None, ())
+        assert "--remote-debugging-pipe" not in argv
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr("hermes_swarm.chromium_render.subprocess.run", run)
+    png = tmp_path / "shot.png"
+    render_url("https://example.com/pricing", png, None, home=tmp_path)
+    assert png.read_bytes().startswith(b"\x89PNG")
+    assert "herdz-chrome-capture" in " ".join(calls[0][0])
+    fallback = " ".join(calls[-1][0])
+    assert "--screenshot=" in fallback
+    assert f"--window-size=1280,{FALLBACK_WINDOW}" in fallback
+    assert "12000" not in fallback
+    assert "--remote-debugging-pipe" not in fallback
     monkeypatch.delenv("HERMES_BROWSER_EXECUTABLE", raising=False)
-    recorded = []
+    monkeypatch.setattr("hermes_swarm.chromium_render.host_chromium", lambda: "")
+    docker_calls = []
 
-    def popen(argv, **kwargs):
-        del kwargs
-        recorded.append(list(argv))
-        raise OSError("no docker in this test")
+    def docker_run(argv, **kwargs):
+        docker_calls.append((list(argv), kwargs.get("pass_fds")))
+        assert kwargs.get("pass_fds") in (None, ())
+        assert "--remote-debugging-pipe" not in argv
+        if "herdz-chrome-capture" in argv:
+            return subprocess.CompletedProcess(argv, 1, b'{"ok": false, "error": "chromium pipe closed"}\n', b"")
+        for arg in argv:
+            if arg.startswith("--screenshot="):
+                png.write_bytes(b"\x89PNG\r\n")
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
 
-    monkeypatch.setattr("hermes_swarm.chromium_render.subprocess.Popen", popen)
-    try:
-        render_url("https://example.com/pricing", png, None, home=tmp_path)
-    except RenderError:
-        pass
-    else:
-        raise AssertionError("docker")
-    assert recorded[0][:5] == ["docker", "exec", "-i", "-u", "10000"]
-    assert "--remote-debugging-pipe" in recorded[0]
-    assert not any("12000" in part for part in recorded[0])
+    monkeypatch.setattr("hermes_swarm.chromium_render.subprocess.run", docker_run)
+    render_url("https://example.com/pricing", png, None, home=tmp_path)
+    assert docker_calls[0][0][:4] == ["docker", "exec", "-u", "10000"]
+    assert "python3" in docker_calls[0][0]
+    assert "/opt/data/bin/herdz-chrome-capture" in docker_calls[0][0]
+    assert "--remote-debugging-pipe" not in docker_calls[0][0]
+    joined = " ".join(docker_calls[-1][0])
+    assert f"--window-size=1280,{FALLBACK_WINDOW}" in joined
+    assert "12000" not in joined
 
 
 def test_web_screenshot_saves_a_public_page(tmp_path: Path, monkeypatch):

@@ -7,14 +7,12 @@ has Chrome for Testing and sees this tree at ``/opt/data``. A host binary in
 
 from __future__ import annotations
 
-import base64
 import ipaddress
 import json
 import os
-import select
 import socket
 import subprocess
-import time
+import sys
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -61,6 +59,8 @@ def public_http_url(url: str) -> str:
 
 CAPTURE_CAP = 8000
 CAPTURE_FALLBACK = 800
+FALLBACK_WINDOW = 1600
+HELPER_NAME = "herdz-chrome-capture"
 SCROLL_EXPR = (
     "(() => {"
     " const html = document.documentElement;"
@@ -154,20 +154,46 @@ def render_documents(
     _docker(html_path, pdf_path, png_path, home, tall, run)
 
 
-def pipe_chrome_argv(binary: str, user_data: str) -> list[str]:
-    return [
-        binary,
-        "--headless=new",
-        "--disable-gpu",
-        "--no-sandbox",
-        "--no-first-run",
-        "--disable-dev-shm-usage",
-        "--hide-scrollbars",
-        "--remote-debugging-pipe",
-        f"--user-data-dir={user_data}",
-        "--window-size=1280,800",
-        "about:blank",
+def install_capture_helper(home: Path) -> Path:
+    """Copy the stdlib capture helper into the Hermes home. The container sees it at /opt/data/bin."""
+    from hermes_swarm.paths import repo_root
+
+    source = repo_root() / "scripts" / "herdz-chrome-capture.py"
+    text = source.read_text(encoding="utf-8") if source.is_file() else ""
+    if "pass_fds" not in text:
+        raise RenderError("capture helper is missing")
+    destination = Path(home) / "bin" / HELPER_NAME
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
+    uid = int(os.environ.get("HERMES_ARTIFACT_UID") or os.environ.get("HERMES_UID") or "10000")
+    gid = int(os.environ.get("HERMES_ARTIFACT_GID") or os.environ.get("HERMES_GID") or "10000")
+    try:
+        os.chown(destination, uid, gid)
+        os.chown(destination.parent, uid, gid)
+    except OSError:
+        pass
+    destination.chmod(0o755)
+    return destination
+
+
+def helper_argv(home: Path, chrome: str, url: str, png: str, pdf: str = "") -> list[str]:
+    """Panel-side command. It does not pass fds 3 or 4 and does not open a debug port."""
+    binary = host_chromium()
+    command = [
+        sys.executable if binary else "python3",
+        str((Path(home) / "bin" / HELPER_NAME) if binary else f"/opt/data/bin/{HELPER_NAME}"),
+        "--chrome",
+        chrome,
+        "--url",
+        url,
+        "--png",
+        png,
     ]
+    if pdf:
+        command.extend(["--pdf", pdf])
+    if binary:
+        return command
+    return ["docker", "exec", "-u", str(CONTAINER_USER), CONTAINER, *command]
 
 
 def render_url(
@@ -179,17 +205,71 @@ def render_url(
     height: int | None = None,
     runner=None,
 ) -> None:
-    """Capture a public URL at its document height. ``height`` is unused; measurement decides."""
-    del height, runner
+    """Capture a public URL at its document height. ``height`` is ignored."""
+    del height
     if not url.startswith(("http://", "https://")):
         raise RenderError("only http and https URLs can be captured")
+    run = runner or subprocess.run
+    try:
+        install_capture_helper(home)
+    except (OSError, RenderError):
+        _screenshot_fallback(url, png_path, pdf_path, home=home, run=run)
+        return
+    binary = host_chromium()
+    chrome = binary or CONTAINER_CHROME
+    png = str(png_path) if binary else to_container_path(png_path, home)
+    pdf = ""
+    if pdf_path is not None:
+        pdf = str(pdf_path) if binary else to_container_path(pdf_path, home)
+    argv = helper_argv(home, chrome, url, png, pdf)
+    if _helper_ok(argv, png_path, pdf_path, run):
+        return
+    _screenshot_fallback(url, png_path, pdf_path, home=home, run=run)
+
+
+def _helper_ok(argv: list[str], png_path: Path, pdf_path: Path | None, run) -> bool:
+    if any(not isinstance(part, str) for part in argv):
+        return False
+    try:
+        completed = run(argv, check=False, timeout=50, capture_output=True)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    stdout = getattr(completed, "stdout", b"") or b""
+    if isinstance(stdout, str):
+        stdout = stdout.encode()
+    result: dict = {}
+    for line in stdout.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(b"{"):
+            try:
+                payload = json.loads(stripped.decode())
+            except json.JSONDecodeError:
+                payload = None
+            if isinstance(payload, dict):
+                result = payload
+    if not result.get("ok"):
+        return False
+    if not png_path.is_file() or not png_path.read_bytes().startswith(b"\x89PNG"):
+        return False
+    if pdf_path is not None and (not pdf_path.is_file() or not pdf_path.read_bytes().startswith(b"%PDF")):
+        return False
+    return True
+
+
+def _screenshot_fallback(url: str, png_path: Path, pdf_path: Path | None, *, home: Path, run) -> None:
+    """Old headless screenshot at a short window. Used when the pipe helper fails."""
     binary = host_chromium()
     if binary:
-        argv = pipe_chrome_argv(binary, str(png_path.parent / ".chrome-pipe"))
+        _local_url(binary, url, png_path, pdf_path, FALLBACK_WINDOW, run)
     else:
-        del home
-        argv = ["docker", "exec", "-i", "-u", str(CONTAINER_USER), CONTAINER, *pipe_chrome_argv(CONTAINER_CHROME, f"/tmp/herdz-chrome-{png_path.stem}")]
-    _capture_cdp(argv, url, png_path, pdf_path)
+        png_c = to_container_path(png_path, home)
+        pdf_c = to_container_path(pdf_path, home) if pdf_path is not None else ""
+        data = f"/tmp/herdz-chrome-{png_path.stem}"
+        if pdf_c:
+            _exec(docker_argv(url, pdf=pdf_c, height=FALLBACK_WINDOW, user_data=data), run)
+        _exec(docker_argv(url, png=png_c, height=FALLBACK_WINDOW, user_data=data + "-png"), run)
+    if not png_path.is_file() or not png_path.read_bytes().startswith(b"\x89PNG"):
+        raise RenderError("Chromium could not capture that page")
 
 
 def _local(binary: str, html_path: Path, pdf_path: Path | None, png_path: Path | None, height: int, run) -> None:
@@ -201,134 +281,11 @@ def _local(binary: str, html_path: Path, pdf_path: Path | None, png_path: Path |
         _exec(chrome_argv(binary, html=page, png=str(png_path), height=height, user_data=data + "-png"), run)
 
 
-def _decode_capture(data, *, prefix: bytes) -> bytes:
-    try:
-        raw = base64.b64decode(str(data or ""), validate=False)
-    except (ValueError, TypeError) as exc:
-        raise RenderError("Chromium did not write a screenshot") from exc
-    if not raw.startswith(prefix):
-        raise RenderError("Chromium did not write a screenshot")
-    return raw
-
-
-def _capture_cdp(argv: list[str], url: str, png_path: Path, pdf_path: Path | None) -> None:
-    if any(not isinstance(part, str) for part in argv):
-        raise RenderError("Chromium arguments must be a list of strings")
-    try:
-        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
-    except OSError as exc:
-        raise RenderError("Chromium is not available on this host") from exc
-    pipe = _Pipe(proc, time.monotonic() + 45)
-    try:
-        targets = pipe.call("Target.getTargets")
-        infos = (targets.get("result") or {}).get("targetInfos") or []
-        target = next((item.get("targetId") for item in infos if isinstance(item, dict) and item.get("type") == "page"), "")
-        if not target:
-            raise RenderError("Chromium did not open a page")
-        attached = pipe.call("Target.attachToTarget", {"targetId": target, "flatten": True})
-        session = str((attached.get("result") or {}).get("sessionId") or "")
-        if not session:
-            raise RenderError("Chromium did not open a page")
-        pipe.call("Page.enable", session=session)
-        pipe.call("Page.navigate", {"url": url}, session=session)
-        pipe.wait_for("Page.loadEventFired")
-        measured = pipe.call(
-            "Runtime.evaluate",
-            {"expression": SCROLL_EXPR, "returnByValue": True},
-            session=session,
-        )
-        value = ((measured.get("result") or {}).get("result") or {}).get("value")
-        height = fit_capture_height(value)
-        pipe.call(
-            "Emulation.setDeviceMetricsOverride",
-            {"width": 1280, "height": height, "deviceScaleFactor": 1, "mobile": False},
-            session=session,
-        )
-        shot = pipe.call(
-            "Page.captureScreenshot",
-            {
-                "format": "png",
-                "captureBeyondViewport": True,
-                "clip": {"x": 0, "y": 0, "width": 1280, "height": height, "scale": 1},
-            },
-            session=session,
-        )
-        png_raw = _decode_capture((shot.get("result") or {}).get("data"), prefix=b"\x89PNG")
-        png_path.write_bytes(png_raw)
-        if pdf_path is not None:
-            printed = pipe.call("Page.printToPDF", {"printBackground": True}, session=session)
-            pdf_path.write_bytes(_decode_capture((printed.get("result") or {}).get("data"), prefix=b"%PDF"))
-        try:
-            pipe.call("Browser.close")
-        except RenderError:
-            pass
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            pass
-
-
-class _Pipe:
-    def __init__(self, proc: subprocess.Popen, deadline: float) -> None:
-        self.proc = proc
-        self.deadline = deadline
-        self.buf = b""
-        self.seq = 0
-        self.events: list[dict] = []
-
-    def call(self, method: str, params: dict | None = None, *, session: str = "") -> dict:
-        self.seq += 1
-        ident = self.seq
-        msg: dict = {"id": ident, "method": method}
-        if params:
-            msg["params"] = params
-        if session:
-            msg["sessionId"] = session
-        if self.proc.stdin is None:
-            raise RenderError("Chromium is not available on this host")
-        self.proc.stdin.write(json.dumps(msg).encode() + b"\0")
-        self.proc.stdin.flush()
-        while True:
-            incoming = self.recv()
-            if incoming.get("id") == ident:
-                if incoming.get("error"):
-                    raise RenderError("Chromium could not capture that page")
-                return incoming
-            self.events.append(incoming)
-
-    def wait_for(self, method: str) -> None:
-        while not any(item.get("method") == method for item in self.events):
-            self.events.append(self.recv())
-
-    def recv(self) -> dict:
-        while b"\0" not in self.buf:
-            remaining = self.deadline - time.monotonic()
-            if remaining <= 0:
-                raise RenderError("Chromium timed out")
-            stdout = self.proc.stdout
-            if stdout is None:
-                raise RenderError("Chromium closed before it measured the page")
-            ready, _, _ = select.select([stdout], [], [], min(0.5, remaining))
-            if not ready:
-                if self.proc.poll() is not None:
-                    raise RenderError("Chromium closed before it measured the page")
-                continue
-            chunk = stdout.read(65536)
-            if not chunk:
-                raise RenderError("Chromium closed before it measured the page")
-            self.buf += chunk
-        raw, _, rest = self.buf.partition(b"\0")
-        self.buf = rest
-        try:
-            payload = json.loads(raw.decode())
-        except json.JSONDecodeError as exc:
-            raise RenderError("Chromium returned a response the panel could not read") from exc
-        if not isinstance(payload, dict):
-            raise RenderError("Chromium returned a response the panel could not read")
-        return payload
+def _local_url(binary: str, url: str, png_path: Path, pdf_path: Path | None, height: int, run) -> None:
+    data = str(png_path.parent / ".chrome")
+    if pdf_path is not None:
+        _exec(chrome_argv(binary, html=url, pdf=str(pdf_path), height=height, user_data=data), run)
+    _exec(chrome_argv(binary, html=url, png=str(png_path), height=height, user_data=data + "-png"), run)
 
 
 def _docker(html_path: Path, pdf_path: Path | None, png_path: Path | None, home: Path, height: int, run) -> None:
