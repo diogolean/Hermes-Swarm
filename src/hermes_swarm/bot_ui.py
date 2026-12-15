@@ -5217,6 +5217,18 @@ def _answer_agent_work(
             if streaming:
                 from hermes_swarm.gateway_runs import stream_run
 
+                def approval_policy(info: dict) -> str | None:
+                    if home is None:
+                        return None
+                    from hermes_swarm.access_mode import auto_approval_choice
+
+                    return auto_approval_choice(
+                        home,
+                        agent.id,
+                        str(info.get("tool") or ""),
+                        str(info.get("summary") or info.get("detail") or ""),
+                    )
+
                 ran = stream_run(
                     api_base,
                     api_key,
@@ -5227,6 +5239,7 @@ def _answer_agent_work(
                     opener,
                     stream_sink,
                     session_id=panel_api_session(agent.id),
+                    approval_policy=approval_policy,
                 )
                 if ran is not None:
                     return ran
@@ -5372,7 +5385,7 @@ def _answer_agent_work(
                 }
             else:
                 last_error = failure
-        if str(last_error).startswith("Gateway "):
+        if str(last_error).startswith(("Gateway ", "Failed:", "Stopped")) or last_error in {"Interrupted", "Stopped"}:
             raise BotUIError(str(last_error))
         raise BotUIError(format_gateway_failure(last_error) if "Model returned" in last_error else f"Model error: {last_error}")
 

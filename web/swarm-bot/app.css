@@ -912,7 +912,9 @@ button.turn-meta-download {
 .send-status.is-error { color: var(--danger); }
 .send-status.is-error .dots { display: none; }
 .send-status.is-stall { color: #c4a15a; }
-.send-status.is-stall .dots { display: none; animation: none; }
+.send-status.is-stall .dots,
+.send-status.is-end .dots { display: none; animation: none; }
+.send-status.is-end { color: #c48181; }
 .approval-card {
   margin-top: 10px; padding: 12px; border: 1px solid #6a5a32; border-radius: 12px; background: #16140e;
 }
@@ -1074,6 +1076,28 @@ button.turn-meta-download {
   background: #fdeaea;
 }
 .qa-arm-wrap { position: relative; flex: 0 0 auto; }
+.access-menu { width: min(320px, calc(100vw - 16px)); gap: 6px; }
+.access-choice {
+  display: flex; align-items: flex-start; gap: 8px; width: 100%;
+  text-align: left; border: 0; background: transparent; color: #ddd;
+  border-radius: 10px; padding: 8px; cursor: pointer; font-size: 13px; line-height: 1.35;
+}
+.access-choice:hover { background: #1c1c1c; }
+.access-choice.is-active { color: #f4f4f4; }
+.access-check {
+  flex: 0 0 14px; width: 14px; height: 14px; margin-top: 2px;
+  border-radius: 4px; border: 1px solid #3a3a3a;
+}
+.access-choice.is-active .access-check {
+  background: var(--herdz-turquoise, #4db8c0);
+  border-color: var(--herdz-turquoise, #4db8c0);
+  box-shadow: inset 0 0 0 2px #101010;
+}
+.access-confirm-row {
+  display: flex; align-items: center; gap: 8px; padding: 4px 8px 0;
+  font-size: 13px; color: #ddd; cursor: pointer;
+}
+.access-confirm-row input { accent-color: var(--herdz-turquoise, #4db8c0); }
 .qa-menu {
   position: fixed; z-index: 45; min-width: 280px; max-width: min(520px, calc(100vw - 16px));
   width: min(420px, calc(100vw - 16px)); box-sizing: border-box;

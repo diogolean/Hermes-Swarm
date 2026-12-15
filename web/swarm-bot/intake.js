@@ -76,6 +76,22 @@ const HerdzIntake = {
     return rows;
   },
 
+  finalRunStatus(reason, kind) {
+    const text = String(reason || "").trim();
+    if (
+      text === "Stopped" ||
+      text === "Interrupted" ||
+      text.startsWith("Stopped —") ||
+      text.startsWith("Failed:")
+    ) {
+      return text;
+    }
+    if (kind === "timeout") return "Stopped — no progress for 10 min";
+    if (kind === "stopped") return "Stopped";
+    if (kind === "interrupted") return "Interrupted";
+    return `Failed: ${text || "the run failed"}`;
+  },
+
   userAlreadyShown(ordered, row) {
     const text = String((row && row.text) || "").trim();
     if (!text) return false;

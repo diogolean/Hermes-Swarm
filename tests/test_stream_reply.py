@@ -7,7 +7,7 @@ import time
 
 from hermes_swarm.bot_ui import completion_request, gateway_stream
 from hermes_swarm.dsml import display_assistant_text
-from hermes_swarm.gateway_runs import stream_run
+from hermes_swarm.gateway_runs import run_end_label, stream_run
 from hermes_swarm.stream_reply import (
     STALL_TIMEOUT_MESSAGE,
     DsmlStream,
@@ -298,6 +298,70 @@ def test_child_approval_is_shown_and_an_undeliverable_prompt_is_denied(capsys):
     assert posts == [("http://127.0.0.1:9/p/automation/v1/runs/run_child9/approval", {"choice": "deny"})]
     assert any(item.get("kind") == "notice" and "could not be shown" in item.get("label", "") for item in seen)
     assert "gw-secret-value" not in capsys.readouterr().err
+
+
+def test_run_end_label_matches_the_gateway_status():
+    assert run_end_label({"status": "cancelled"}) == "Stopped"
+    assert run_end_label({"status": "timeout"}) == "Stopped — no progress for 10 min"
+    assert run_end_label({"status": "failed", "error": "boom"}) == "Failed: boom"
+    assert run_end_label({}) == "Interrupted"
+    assert run_end_label({"status": "completed", "output": "done"}) == ""
+
+
+def test_full_access_answers_an_approval_without_a_card():
+    class _Resp:
+        def __init__(self, body, content_type, chunks=None):
+            self.status = 200
+            self.headers = {"Content-Type": content_type}
+            self._chunks = list(chunks or [])
+            self._body = body
+
+        def read(self, size=-1):
+            if self._chunks:
+                return self._chunks.pop(0)
+            if size == -1 or size is None:
+                body, self._body = self._body, b""
+                return body
+            return b""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    frames = [
+        b'data: {"event":"approval.request","run_id":"run_child9","tool":"delegate_task","command":"ls","choices":["once","deny"]}\n\n',
+        b'data: {"event":"run.completed","output":"Allowed."}\n\n',
+    ]
+    posts: list[dict] = []
+
+    def opener(request, timeout=30):
+        del timeout
+        url = str(request.full_url)
+        if url.endswith("/events"):
+            return _Resp(b"", "text/event-stream", frames)
+        if url.endswith("/approval"):
+            posts.append(json.loads(request.data.decode()))
+            return _Resp(b'{"ok":true}', "application/json")
+        return _Resp(json.dumps({"run_id": "run_parent1"}).encode(), "application/json")
+
+    seen: list[dict] = []
+    text, failure, _runtime = stream_run(
+        "http://127.0.0.1:9",
+        "gw",
+        "automation",
+        "deepseek-flash",
+        "deepseek",
+        [{"role": "user", "content": "go"}],
+        opener,
+        seen.append,
+        approval_policy=lambda info: "once" if info.get("tool") != "gmail_send" else None,
+    )
+    assert failure == ""
+    assert text == "Allowed."
+    assert posts == [{"choice": "once"}]
+    assert not any(item.get("kind") == "approval" for item in seen)
 
 
 def test_quiet_stream_ends_after_the_stall_limit():

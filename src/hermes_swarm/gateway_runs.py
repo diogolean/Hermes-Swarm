@@ -64,6 +64,7 @@ def stream_run(
     *,
     session_id: str = "",
     stall_after: float = STALL_TIMEOUT_S,
+    approval_policy=None,
 ) -> tuple[str, str, dict[str, str]] | None:
     """Run one turn. None means this gateway has no runs API, so the caller should fall back."""
     history: list[dict[str, str]] = []
@@ -138,6 +139,7 @@ def stream_run(
         api_base=api_base,
         profile=profile,
         stall_after=stall_after,
+        approval_policy=approval_policy,
     )
 
 
@@ -186,6 +188,50 @@ def steer_run(api_base: str, api_key: str, profile: str, run_id: str, text: str,
     if isinstance(payload, dict) and payload.get("accepted") is False:
         return False
     return True
+
+
+def fetch_run(api_base: str, api_key: str, profile: str, run_id: str, opener) -> dict:
+    """Read one run. An empty dict means the status could not be read. The key is not logged."""
+    if not run_id or any(char in run_id for char in "\r\n/ "):
+        return {}
+    root = profile_api_root(api_base, profile)
+    request = urllib.request.Request(
+        f"{root}/v1/runs/{run_id}",
+        headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
+        method="GET",
+    )
+    try:
+        with opener(request, timeout=15) as response:
+            raw = response.read()
+    except Exception:
+        print("gateway run status=error", file=sys.stderr)
+        return {}
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", "replace")
+    if api_key and api_key in raw:
+        raw = raw.replace(api_key, "")
+    try:
+        payload = json.loads(raw or "{}")
+    except json.JSONDecodeError:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def run_end_label(payload: dict | None) -> str:
+    """Final status line after a stream closes without a terminal event."""
+    body = payload if isinstance(payload, dict) else {}
+    status = str(body.get("status") or "").strip().lower()
+    error = str(body.get("error") or body.get("message") or "").strip()
+    if status in {"completed", "succeeded", "success", "complete"}:
+        return ""
+    if status in {"cancelled", "canceled", "stopped"}:
+        return "Stopped"
+    if status in {"timeout", "timed_out"}:
+        return STALL_TIMEOUT_MESSAGE
+    if status in {"failed", "error"}:
+        reason = error or "the run failed"
+        return reason if reason.startswith("Failed:") else f"Failed: {reason}"[:220]
+    return "Interrupted"
 
 
 def stop_run(api_base: str, api_key: str, profile: str, run_id: str, opener) -> None:
@@ -269,6 +315,7 @@ def _read_events(
     api_base: str = "",
     profile: str = "",
     stall_after: float = STALL_TIMEOUT_S,
+    approval_policy=None,
 ) -> tuple[str, str, dict[str, str]]:
     runtime = {"provider": provider, "model": model, "source": "runs", "run_id": run_id}
     stream = DsmlStream()
@@ -300,7 +347,18 @@ def _read_events(
                 while "\n\n" in pending:
                     raw, pending = pending.split("\n\n", 1)
                     done, output, failure, last_tool, progressed = _consume(
-                        raw + "\n\n", stream, sink, runtime, output, failure, last_tool, api_base, profile, opener, api_key
+                        raw + "\n\n",
+                        stream,
+                        sink,
+                        runtime,
+                        output,
+                        failure,
+                        last_tool,
+                        api_base,
+                        profile,
+                        opener,
+                        api_key,
+                        approval_policy,
                     )
                     if progressed:
                         last_real = time.monotonic()
@@ -318,9 +376,18 @@ def _read_events(
     text = display_assistant_text(visible) if visible else ""
     if text:
         return text, "", runtime
+    if not failure and not runtime.get("saw_terminal"):
+        fetched = fetch_run(api_base, api_key, profile, run_id, opener)
+        label = run_end_label(fetched)
+        if not label and str(fetched.get("output") or "").strip():
+            return str(fetched.get("output") or "").strip(), "", runtime
+        failure = label or "Interrupted"
+        runtime["stop_fallback"] = "1"
+    if failure == STALL_TIMEOUT_MESSAGE:
+        runtime["stop_fallback"] = "1"
     if not failure:
-        where = last_tool or "the last step"
-        failure = f"The reply stopped during {where}. The last update did not include a final message."
+        failure = "Interrupted"
+        runtime["stop_fallback"] = "1"
     return "", failure, runtime
 
 
@@ -336,6 +403,7 @@ def _consume(
     profile: str = "",
     opener=None,
     api_key: str = "",
+    approval_policy=None,
 ) -> tuple[bool, str, str, str, bool]:
     events, _rest = parse_sse_events(block if block.endswith("\n\n") else block + "\n\n")
     done = False
@@ -351,11 +419,19 @@ def _consume(
             runtime["child_run_id"] = str(info["child_run_id"])
         if info["kind"] == "approval" and not info.get("run_id"):
             info["run_id"] = str(runtime.get("child_run_id") or runtime.get("run_id") or "")
+        choice = approval_policy(info) if approval_policy and info["kind"] in {"approval", "approval_blocked"} else None
         if info["kind"] == "approval_blocked" and opener is not None:
             target = str(info.get("run_id") or runtime.get("child_run_id") or "")
+            picked = choice or "deny"
             if target:
-                answer_run(api_base, api_key, profile, target, "deny", opener)
-            sink({"kind": "notice", "label": str(info.get("detail") or "")})
+                answer_run(api_base, api_key, profile, target, picked, opener)
+            if picked == "deny":
+                sink({"kind": "notice", "label": str(info.get("detail") or "")})
+            continue
+        if info["kind"] == "approval" and choice == "once" and opener is not None:
+            target = str(info.get("run_id") or runtime.get("run_id") or "")
+            if target:
+                answer_run(api_base, api_key, profile, target, "once", opener)
             continue
         if info["kind"] == "text" and info.get("text"):
             sink({"kind": "text", "text": stream.push(info["text"])})
@@ -374,9 +450,11 @@ def _consume(
                     runtime["model"] = str(payload.get("model") or "")
             output = str(info.get("output") or "")
             if info.get("status") == "failed":
-                failure = str(info.get("error") or f"The turn stopped during {last_tool or 'the last step'}.")
+                reason = str(info.get("error") or "the run failed").strip()
+                failure = reason if reason.startswith("Failed:") else f"Failed: {reason}"
             elif info.get("status") == "cancelled":
-                failure = "The turn was cancelled."
+                failure = "Stopped"
+            runtime["saw_terminal"] = "1"
             done = True
         sink(info)
     return done, output, failure, last_tool, progressed

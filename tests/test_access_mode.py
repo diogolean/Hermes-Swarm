@@ -6,7 +6,7 @@ import json
 import threading
 from pathlib import Path
 
-from hermes_swarm.access_mode import AccessModeError, read_access, write_access
+from hermes_swarm.access_mode import AccessModeError, auto_approval_choice, read_access, write_access
 from hermes_swarm.bot_ui import AgentDirectory, make_server
 from hermes_swarm.connections import Catalog
 
@@ -33,6 +33,21 @@ def test_supervised_and_full_access_edit_only_the_approvals_block(tmp_path: Path
     assert "confirm_sends: false" in text
     assert read_access(home, "automation")["mode"] == "full"
     assert read_access(home, "automation")["confirm_sends"] is False
+
+
+def test_full_access_auto_approves_except_confirmed_sends(tmp_path: Path):
+    home = tmp_path / "home"
+    config = home / "profiles" / "automation" / "config.yaml"
+    config.parent.mkdir(parents=True)
+    config.write_text("approvals:\n  mode: manual\n  confirm_sends: true\n", encoding="utf-8")
+    assert auto_approval_choice(home, "automation", "execute_code", "ls") is None
+    write_access(home, "automation", "full", True)
+    assert auto_approval_choice(home, "automation", "execute_code", "ls") == "once"
+    assert auto_approval_choice(home, "automation", "delegate_task", "child") == "once"
+    assert auto_approval_choice(home, "automation", "gmail_send", "send the note") is None
+    assert auto_approval_choice(home, "automation", "gmail_trash", "trash it") is None
+    write_access(home, "automation", "full", False)
+    assert auto_approval_choice(home, "automation", "gmail_send", "send the note") == "once"
 
 
 def test_captain_access_is_unchanged(tmp_path: Path):

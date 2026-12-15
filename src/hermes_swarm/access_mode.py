@@ -61,6 +61,30 @@ def write_access(home: Path, agent_id: str, mode: str, confirm_sends: bool | Non
     return read_access(home, agent_id)
 
 
+def _send_or_trash(tool: str, summary: str) -> bool:
+    blob = f"{tool} {summary}".lower()
+    return any(token in blob for token in ("gmail_send", "gmail_trash", "gmail send", "gmail trash"))
+
+
+def auto_approval_choice(home: Path | None, agent_id: str, tool: str = "", summary: str = "") -> str | None:
+    """Return ``once`` when Full access should answer an approval without a card.
+
+    Supervised stays ``None`` so the panel asks. Confirm sends still asks for
+    Gmail send and trash. A missing profile asks, too.
+    """
+    if home is None or is_captain(agent_id):
+        return None
+    try:
+        mode, confirm = _read_pair(config_path(home, agent_id))
+    except (HermesSkillError, OSError):
+        return None
+    if mode != "off":
+        return None
+    if confirm and _send_or_trash(tool, summary):
+        return None
+    return "once"
+
+
 def confirm_gmail_action(home: Path, agent_id: str) -> bool:
     """True when gmail_send and gmail_trash must still wait for the owner."""
     if is_captain(agent_id):

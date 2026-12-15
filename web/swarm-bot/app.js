@@ -72,7 +72,7 @@ async function stopActiveChat() {
   } catch (error) {
     /* server may already be done */
   }
-  setStatus("Stopped — the run ended and status updates will stop.", true);
+  holdStatus("Stopped");
   setComposerBusy(false);
   delete activeChats[chat.agent];
 }
@@ -2290,13 +2290,37 @@ async function selectAgent(id) {
   loadAccess().catch(() => {});
 }
 
+function closeAccessMenu() {
+  const menu = $("access-menu");
+  const arm = $("access-arm");
+  if (menu) menu.hidden = true;
+  if (arm) arm.setAttribute("aria-expanded", "false");
+}
+
+function paintAccess(data) {
+  const arm = $("access-arm");
+  const menu = $("access-menu");
+  const confirm = $("access-confirm");
+  if (!arm) return;
+  const full = data && data.mode === "full";
+  arm.textContent = full ? "Full access" : "Supervised";
+  arm.title = full ? "Full access — never asks" : "Supervised — asks before running commands";
+  if (menu) {
+    menu.querySelectorAll("[data-access-mode]").forEach((button) => {
+      button.classList.toggle("is-active", button.dataset.accessMode === (full ? "full" : "supervised"));
+      button.setAttribute("aria-checked", button.dataset.accessMode === (full ? "full" : "supervised") ? "true" : "false");
+    });
+  }
+  if (confirm) confirm.checked = !data || data.confirm_sends !== false;
+}
+
 async function loadAccess() {
   const arm = $("access-arm");
-  const confirm = $("access-confirm");
+  const menu = $("access-menu");
   if (!arm) return;
   if (state.current === "captain-first-mate") {
     arm.hidden = true;
-    if (confirm) confirm.hidden = true;
+    if (menu) menu.hidden = true;
     return;
   }
   arm.hidden = false;
@@ -2304,20 +2328,11 @@ async function loadAccess() {
     const data = await api(`/api/access?agent=${encodeURIComponent(state.current)}`);
     if (!data.available) {
       arm.hidden = true;
-      if (confirm) confirm.hidden = true;
+      closeAccessMenu();
       return;
     }
     state.access = data;
-    const full = data.mode === "full";
-    arm.textContent = full ? "Full access" : "Supervised";
-    arm.title = full
-      ? "Full access. Tools run without a prompt, except Gmail send and delete when confirmation is on."
-      : "Supervised. Hermes asks before a risky tool runs. Always allow is saved for this agent.";
-    if (confirm) {
-      confirm.hidden = !full;
-      confirm.setAttribute("aria-pressed", data.confirm_sends ? "true" : "false");
-      confirm.textContent = data.confirm_sends ? "Confirm sends" : "Sends open";
-    }
+    paintAccess(data);
   } catch (error) {
     arm.title = error.message;
   }
@@ -2610,11 +2625,27 @@ function addPending(list) {
   drawPending();
 }
 
+let statusHold = "";
+
+function holdStatus(text) {
+  statusHold = text;
+  state.liveStep = null;
+  state.liveApproval = null;
+  stopLiveStatus();
+  setStatus(text, true, "end");
+}
+
+function releaseStatus() {
+  statusHold = "";
+}
+
 function setStatus(text, failed, tone) {
+  if (statusHold && tone !== "end") return;
   const box = $("send-status");
   if (!box) return;
   box.hidden = !text;
-  box.classList.toggle("is-error", Boolean(failed));
+  box.classList.toggle("is-error", Boolean(failed) && tone !== "end");
+  box.classList.toggle("is-end", tone === "end");
   box.classList.toggle("is-stall", tone === "stall");
   const label = $("send-status-text");
   if (label) label.textContent = text || "";
@@ -2667,7 +2698,7 @@ function approvalCardHtml(approval) {
 
 let liveStatusTimer = 0;
 function paintLiveStatus() {
-  if (!state.liveStep) return;
+  if (statusHold || !state.liveStep) return;
   const quiet = state.liveStep.event_at ? Date.now() / 1000 - Number(state.liveStep.event_at) : 0;
   const approval = Boolean(state.liveApproval) || state.liveStep.phase === "approval";
   const stalled = !approval && state.liveStep.phase === "tool" && quiet >= 45;
@@ -2675,7 +2706,7 @@ function paintLiveStatus() {
   const chat = currentChat();
   if (!approval && quiet >= 600 && chat && !chat.timedOut) {
     chat.timedOut = true;
-    setStatus("This run stopped after 10 minutes with no progress.", true);
+    holdStatus("Stopped — no progress for 10 min");
     chat.abort.abort();
   }
   const left = document.querySelector("[data-approval-left]");
@@ -2823,6 +2854,7 @@ async function sendComposerMessage(text, files, options = {}) {
     await foldIntoLiveRun(live, trimmed, attachments, decision);
     return;
   }
+  releaseStatus();
   if (state.conversation) {
     state.conversation = "";
     const cached = state.transcriptCache[state.current];
@@ -2899,6 +2931,7 @@ async function sendComposerMessage(text, files, options = {}) {
       } catch (error) {
         if (stop.done) return;
         progressErrors += 1;
+        if (statusHold) continue;
         if (progressErrors < 8) {
           setStatus(`Still working… (${Math.round((Date.now() - startedAt) / 1000)}s)`);
           continue;
@@ -2952,6 +2985,7 @@ async function sendComposerMessage(text, files, options = {}) {
     stop.done = true;
     state.liveApproval = null;
     state.liveStep = null;
+    releaseStatus();
     setStatus("");
     const runId = data.run_id || progress || "";
     const turnPatch = {
@@ -3007,15 +3041,18 @@ async function sendComposerMessage(text, files, options = {}) {
   } catch (error) {
     if (error && error.name === "AbortError") {
       if (chat.timedOut) {
-        const reason = "This run stopped after 10 minutes with no progress.";
-        setStatus(reason, true);
+        const reason = HerdzIntake.finalRunStatus("", "timeout");
+        holdStatus(reason);
         state.transcript = prior.concat([{ role: "user", text: shown }, { role: "error", text: reason }]);
         drawTranscript();
         return;
       }
-      if (!chat.stopping) setStatus("Stopped — the run ended.", true);
       const recovered = await tryRecoverCompletedReply(shown, prior);
-      if (!recovered) {
+      if (recovered) {
+        releaseStatus();
+        setStatus("");
+      } else {
+        holdStatus(chat.stopping ? "Stopped" : "Interrupted");
         state.transcript = prior.concat([{ role: "user", text: shown }]);
         drawTranscript();
       }
@@ -3023,6 +3060,7 @@ async function sendComposerMessage(text, files, options = {}) {
     }
     const recovered = await tryRecoverCompletedReply(shown, prior);
     if (recovered) {
+      releaseStatus();
       setStatus("");
       lastRetry = null;
       lastFix = null;
@@ -3033,13 +3071,13 @@ async function sendComposerMessage(text, files, options = {}) {
     pendingFiles.splice(0, pendingFiles.length, ...savedFiles);
     growMessage();
     drawPending();
-    const reason = error.message || "Message was not sent";
+    const reason = HerdzIntake.finalRunStatus(error.message || "the run failed", "failed");
     const suggestions =
       error.data && error.data.code === "model_unavailable" && Array.isArray(error.data.suggestions)
         ? error.data.suggestions
         : [];
     lastFix = { error: reason, hint: errorFixHint(reason), task: savedMessage, files: savedFiles };
-    setStatus(reason, true);
+    holdStatus(reason);
     state.transcript = prior.concat([{ role: "error", text: reason, modelSuggestions: suggestions }]);
     refreshRunLogIfOpen();
   } finally {
@@ -3054,7 +3092,7 @@ async function sendComposerMessage(text, files, options = {}) {
     drawAgents();
     if (!currentChat()) setComposerBusy(false);
     const statusBox = $("send-status");
-    if (statusBox && !statusBox.classList.contains("is-error")) setStatus("");
+    if (!statusHold && statusBox && !statusBox.classList.contains("is-error") && !statusBox.classList.contains("is-end")) setStatus("");
     drawTranscript();
     const queuedFiles = chat.continuationFiles || [];
     if ((follow || queuedFiles.length) && !chat.stopping) {
@@ -3467,19 +3505,33 @@ $("roster-presets")?.addEventListener("change", () => {
   paintRoster({ rows: preset.members || [], tail: preset.judge });
   rememberRoster();
 });
-$("access-arm")?.addEventListener("click", async () => {
+$("access-arm")?.addEventListener("click", (event) => {
+  event.stopPropagation();
   if (state.current === "captain-first-mate") return;
-  const full = state.access && state.access.mode === "full";
+  const menu = $("access-menu");
+  if (!menu) return;
+  const open = menu.hidden;
+  menu.hidden = !open;
+  $("access-arm").setAttribute("aria-expanded", open ? "true" : "false");
+  if (open) placeAboveButton(menu, $("access-arm"));
+});
+$("access-menu")?.addEventListener("click", (event) => event.stopPropagation());
+$("access-menu")?.addEventListener("click", async (event) => {
+  const choice = event.target.closest("[data-access-mode]");
+  if (!choice) return;
+  const mode = choice.dataset.accessMode;
+  const confirm = $("access-confirm") ? $("access-confirm").checked : true;
   try {
-    await saveAccess(full ? "supervised" : "full", state.access ? state.access.confirm_sends !== false : true);
+    await saveAccess(mode, confirm);
+    closeAccessMenu();
   } catch (error) {
     setStatus(error.message, true);
   }
 });
-$("access-confirm")?.addEventListener("click", async () => {
-  if (!state.access || state.access.mode !== "full") return;
+$("access-confirm")?.addEventListener("change", async () => {
+  const mode = state.access && state.access.mode === "full" ? "full" : "supervised";
   try {
-    await saveAccess("full", !state.access.confirm_sends);
+    await saveAccess(mode, $("access-confirm").checked);
   } catch (error) {
     setStatus(error.message, true);
   }
@@ -4486,10 +4538,17 @@ document.addEventListener("click", (event) => {
   if (!inModel) closeModelMenu();
   const inQa = $("qa-menu")?.contains(event.target) || event.target === $("qa-arm") || event.target.closest?.(".qa-arm-wrap");
   if (!inQa) closeQaMenu();
+  const inAccess = $("access-menu")?.contains(event.target) || event.target === $("access-arm");
+  if (!inAccess) closeAccessMenu();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  if ($("access-menu") && !$("access-menu").hidden) closeAccessMenu();
 });
 function placeOpenComposerMenus() {
   if (!$("model-menu")?.hidden) placeModelMenu();
   if (!$("qa-menu")?.hidden) placeQaMenu();
+  if (!$("access-menu")?.hidden) placeAboveButton($("access-menu"), $("access-arm"));
   if (!$("council-menu")?.hidden) placeRosterMenu();
 }
 window.addEventListener("resize", placeOpenComposerMenus);

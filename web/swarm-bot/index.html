@@ -156,8 +156,25 @@
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 8-6.5 6.5a2.5 2.5 0 0 1-3.5-3.5L13 4.5a4 4 0 0 1 5.7 5.7L11.5 17.5a5.5 5.5 0 0 1-7.8-7.8L11 2.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
                 </button>
                 <div class="input-row-end">
-                <button id="access-arm" class="qa-arm" type="button" aria-pressed="false" title="Supervised asks before a tool runs. Full access does not.">Supervised</button>
-                <button id="access-confirm" class="qa-arm" type="button" aria-pressed="true" hidden title="Gmail send and delete still ask for confirmation">Confirm sends</button>
+                <div class="qa-arm-wrap">
+                  <button id="access-arm" class="qa-arm" type="button" aria-haspopup="menu" aria-expanded="false" title="Access for this agent">Supervised</button>
+                  <div id="access-menu" class="qa-menu access-menu" hidden>
+                    <p class="qa-menu-title">Access</p>
+                    <button type="button" class="access-choice" data-access-mode="supervised">
+                      <span class="access-check" aria-hidden="true"></span>
+                      <span>Supervised — asks before running commands</span>
+                    </button>
+                    <button type="button" class="access-choice" data-access-mode="full">
+                      <span class="access-check" aria-hidden="true"></span>
+                      <span>Full access — never asks</span>
+                    </button>
+                    <label class="access-confirm-row" for="access-confirm">
+                      <input id="access-confirm" type="checkbox" checked>
+                      <span>Confirm sends and deletes</span>
+                    </label>
+                    <p class="qa-menu-hint">Applies only to Gmail send and trash.</p>
+                  </div>
+                </div>
                 <button id="swarm-arm" class="qa-arm" type="button" aria-pressed="false" title="Next message starts a swarm">Swarm</button>
                 <div class="qa-arm-wrap">
                   <button id="council-arm" class="qa-arm" type="button" aria-pressed="false" aria-expanded="false" title="Next message asks several models">Council</button>

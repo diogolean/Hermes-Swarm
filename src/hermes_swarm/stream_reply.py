@@ -113,7 +113,7 @@ def _pending_steer(value: Any) -> list[str]:
 
 _APPROVAL_EVENTS = {"approval.request", "approval.required", "exec.approval", "tool.approval"}
 STALL_TIMEOUT_S = 600
-STALL_TIMEOUT_MESSAGE = "This run stopped after 10 minutes with no progress."
+STALL_TIMEOUT_MESSAGE = "Stopped — no progress for 10 min"
 APPROVAL_DENIED_MESSAGE = "An approval in this run could not be shown, so it was denied."
 
 
