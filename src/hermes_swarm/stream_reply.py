@@ -111,6 +111,51 @@ def _pending_steer(value: Any) -> list[str]:
     return rows
 
 
+_APPROVAL_EVENTS = {"approval.request", "approval.required", "exec.approval", "tool.approval"}
+STALL_TIMEOUT_S = 600
+STALL_TIMEOUT_MESSAGE = "This run stopped after 10 minutes with no progress."
+APPROVAL_DENIED_MESSAGE = "An approval in this run could not be shown, so it was denied."
+
+
+def _event_run_id(payload: dict) -> str:
+    for key in ("child_run_id", "approval_run_id", "run_id"):
+        value = str(payload.get(key) or "").strip()
+        if value and not any(char in value for char in "\r\n/ "):
+            return value
+    return ""
+
+
+def _approval_source(name: str, payload: dict) -> dict | None:
+    if name in _APPROVAL_EVENTS:
+        return payload
+    inner = payload.get("approval")
+    if isinstance(inner, dict) and (inner.get("choices") or inner.get("command") or inner.get("description")):
+        merged = dict(payload)
+        merged.update(inner)
+        return merged
+    for key in ("data", "child"):
+        nested = payload.get(key)
+        if not isinstance(nested, dict):
+            continue
+        nested_name = str(nested.get("event") or nested.get("type") or "")
+        if nested_name in _APPROVAL_EVENTS:
+            return nested
+    return None
+
+
+def approval_undeliverable(payload: dict) -> bool:
+    """True when the gateway tried to prompt and the API server cannot deliver it."""
+    try:
+        blob = json.dumps(payload, ensure_ascii=False).lower()
+    except (TypeError, ValueError):
+        return False
+    return "not send()" in blob or "prompt send failed" in blob
+
+
+def stall_expired(last_real: float, now: float, limit: float = STALL_TIMEOUT_S) -> bool:
+    return now - last_real >= limit
+
+
 def interpret_event(event: dict[str, Any]) -> dict[str, Any] | None:
     """Normalize one SSE frame from chat completions or the runs API.
 
@@ -131,6 +176,12 @@ def interpret_event(event: dict[str, Any]) -> dict[str, Any] | None:
     sse_name = str(event.get("event") or "")
     body_name = str(payload.get("event") or payload.get("type") or "")
     name = body_name if sse_name in {"", "message"} and body_name else (sse_name or body_name)
+    if approval_undeliverable(payload):
+        return {
+            "kind": "approval_blocked",
+            "run_id": _event_run_id(payload),
+            "detail": APPROVAL_DENIED_MESSAGE,
+        }
     if name in {"tool.started", "tool.progress", "tool.completed", "tool.failed", "hermes.tool.progress", "tool.progress"}:
         phase = "started"
         if "failed" in name:
@@ -148,10 +199,15 @@ def interpret_event(event: dict[str, Any]) -> dict[str, Any] | None:
             "kind": "tool",
             "name": tool,
             "phase": phase,
-            "preview": str(payload.get("preview") or "")[:240],
+            "preview": str(payload.get("preview") or payload.get("message") or "")[:240],
             "duration": duration,
             "error": bool(payload.get("error") or payload.get("is_error")),
+            "child_run_id": _event_run_id(payload) if payload.get("child_run_id") or payload.get("approval_run_id") else "",
         }
+    approval_payload = _approval_source(name, payload)
+    if approval_payload is not None:
+        payload = approval_payload
+        name = "approval.request"
     if name == "approval.request":
         choices = payload.get("choices") if isinstance(payload.get("choices"), list) else ["once", "deny"]
         clean = [str(item).strip().lower() for item in choices if str(item).strip()]
@@ -166,7 +222,7 @@ def interpret_event(event: dict[str, Any]) -> dict[str, Any] | None:
             summary = f"{tool}: {command}"
         return {
             "kind": "approval",
-            "run_id": str(payload.get("run_id") or ""),
+            "run_id": _event_run_id(payload),
             "tool": tool,
             "summary": summary[:500],
             "choices": clean or ["once", "deny"],

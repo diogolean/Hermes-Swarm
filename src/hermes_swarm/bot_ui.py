@@ -1012,6 +1012,11 @@ class BotHandler(BaseHTTPRequestHandler):
         if kind == "steered":
             self._sse_event("steer", {"text": str(info.get("text") or "")})
             return
+        if kind == "notice":
+            label = str(info.get("label") or "")
+            self._write_progress(progress, "notice", label=label, event_at=now, model=model)
+            self._sse_event("status", {"phase": "notice", "label": label, "event_at": now})
+            return
         if kind == "terminal":
             pending = [str(item) for item in (info.get("pending_steer") or []) if str(item).strip()]
             if pending:

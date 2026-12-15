@@ -10,14 +10,46 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 import urllib.error
 import urllib.request
 
 from hermes_swarm.bot_ui import profile_api_root
 from hermes_swarm.redact import redact
-from hermes_swarm.stream_reply import DsmlStream, interpret_event, parse_sse_events
+from hermes_swarm.stream_reply import (
+    STALL_TIMEOUT_MESSAGE,
+    STALL_TIMEOUT_S,
+    DsmlStream,
+    interpret_event,
+    parse_sse_events,
+    stall_expired,
+)
 
 _RUNS_FALLBACK = frozenset({404, 405, 501})
+
+
+def answer_run(api_base: str, api_key: str, profile: str, run_id: str, choice: str, opener) -> bool:
+    """POST a choice to a run. The key is not logged."""
+    if not run_id or any(char in run_id for char in "\r\n/ ") or choice not in {"once", "session", "always", "deny"}:
+        return False
+    root = profile_api_root(api_base, profile)
+    request = urllib.request.Request(
+        f"{root}/v1/runs/{run_id}/approval",
+        data=json.dumps({"choice": choice}).encode(),
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with opener(request, timeout=20) as response:
+            response.read()
+            status = int(getattr(response, "status", 200) or 200)
+    except urllib.error.HTTPError as exc:
+        print(f"gateway approval status={exc.code}", file=sys.stderr)
+        return False
+    except Exception:
+        print("gateway approval status=error", file=sys.stderr)
+        return False
+    return status < 400
 
 
 def stream_run(
@@ -31,6 +63,7 @@ def stream_run(
     sink,
     *,
     session_id: str = "",
+    stall_after: float = STALL_TIMEOUT_S,
 ) -> tuple[str, str, dict[str, str]] | None:
     """Run one turn. None means this gateway has no runs API, so the caller should fall back."""
     history: list[dict[str, str]] = []
@@ -94,7 +127,18 @@ def stream_run(
         headers={"Authorization": f"Bearer {api_key}", "Accept": "text/event-stream"},
         method="GET",
     )
-    return _read_events(events, opener, api_key, sink, provider, model, run_id)
+    return _read_events(
+        events,
+        opener,
+        api_key,
+        sink,
+        provider,
+        model,
+        run_id,
+        api_base=api_base,
+        profile=profile,
+        stall_after=stall_after,
+    )
 
 
 def _remember_history(history: list[dict[str, str]], role: str, content: str) -> None:
@@ -213,7 +257,19 @@ def _runs_http_failure(status: int, raw: str, api_key: str, provider: str, model
     }
 
 
-def _read_events(request, opener, api_key: str, sink, provider: str, model: str, run_id: str) -> tuple[str, str, dict[str, str]]:
+def _read_events(
+    request,
+    opener,
+    api_key: str,
+    sink,
+    provider: str,
+    model: str,
+    run_id: str,
+    *,
+    api_base: str = "",
+    profile: str = "",
+    stall_after: float = STALL_TIMEOUT_S,
+) -> tuple[str, str, dict[str, str]]:
     runtime = {"provider": provider, "model": model, "source": "runs", "run_id": run_id}
     stream = DsmlStream()
     output = ""
@@ -226,7 +282,13 @@ def _read_events(request, opener, api_key: str, sink, provider: str, model: str,
             if content_type and "event-stream" not in content_type.lower():
                 return "", "The runs stream was not available.", runtime
             pending = ""
+            last_real = time.monotonic()
             while True:
+                if stall_expired(last_real, time.monotonic(), stall_after):
+                    failure = STALL_TIMEOUT_MESSAGE
+                    runtime["stop_fallback"] = "1"
+                    stop_run(api_base, api_key, profile, run_id, opener)
+                    break
                 chunk = response.read(4096)
                 if not chunk:
                     break
@@ -237,7 +299,11 @@ def _read_events(request, opener, api_key: str, sink, provider: str, model: str,
                     pending = pending.replace(api_key, "")
                 while "\n\n" in pending:
                     raw, pending = pending.split("\n\n", 1)
-                    done, output, failure, last_tool = _consume(raw + "\n\n", stream, sink, runtime, output, failure, last_tool)
+                    done, output, failure, last_tool, progressed = _consume(
+                        raw + "\n\n", stream, sink, runtime, output, failure, last_tool, api_base, profile, opener, api_key
+                    )
+                    if progressed:
+                        last_real = time.monotonic()
                     if done:
                         break
                 if output or failure:
@@ -258,17 +324,39 @@ def _read_events(request, opener, api_key: str, sink, provider: str, model: str,
     return "", failure, runtime
 
 
-def _consume(block: str, stream: DsmlStream, sink, runtime: dict, output: str, failure: str, last_tool: str) -> tuple[bool, str, str, str]:
+def _consume(
+    block: str,
+    stream: DsmlStream,
+    sink,
+    runtime: dict,
+    output: str,
+    failure: str,
+    last_tool: str,
+    api_base: str = "",
+    profile: str = "",
+    opener=None,
+    api_key: str = "",
+) -> tuple[bool, str, str, str, bool]:
     events, _rest = parse_sse_events(block if block.endswith("\n\n") else block + "\n\n")
     done = False
+    progressed = False
     for event in events:
         info = interpret_event(event)
         if not info:
             continue
+        progressed = True
         if info["kind"] == "tool" and info.get("name"):
             last_tool = str(info["name"])
+        if info.get("child_run_id"):
+            runtime["child_run_id"] = str(info["child_run_id"])
         if info["kind"] == "approval" and not info.get("run_id"):
-            info["run_id"] = str(runtime.get("run_id") or "")
+            info["run_id"] = str(runtime.get("child_run_id") or runtime.get("run_id") or "")
+        if info["kind"] == "approval_blocked" and opener is not None:
+            target = str(info.get("run_id") or runtime.get("child_run_id") or "")
+            if target:
+                answer_run(api_base, api_key, profile, target, "deny", opener)
+            sink({"kind": "notice", "label": str(info.get("detail") or "")})
+            continue
         if info["kind"] == "text" and info.get("text"):
             sink({"kind": "text", "text": stream.push(info["text"])})
             continue
@@ -291,4 +379,4 @@ def _consume(block: str, stream: DsmlStream, sink, runtime: dict, output: str, f
                 failure = "The turn was cancelled."
             done = True
         sink(info)
-    return done, output, failure, last_tool
+    return done, output, failure, last_tool, progressed

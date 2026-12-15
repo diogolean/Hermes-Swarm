@@ -3,11 +3,21 @@
 from __future__ import annotations
 
 import json
+import time
 
 from hermes_swarm.bot_ui import completion_request, gateway_stream
 from hermes_swarm.dsml import display_assistant_text
 from hermes_swarm.gateway_runs import stream_run
-from hermes_swarm.stream_reply import DsmlStream, choice_label, interpret_event, relay_chunks, stall_label, tool_status_label
+from hermes_swarm.stream_reply import (
+    STALL_TIMEOUT_MESSAGE,
+    DsmlStream,
+    choice_label,
+    interpret_event,
+    relay_chunks,
+    stall_expired,
+    stall_label,
+    tool_status_label,
+)
 
 DSML = (
     '<｜DSML｜calls><｜DSML｜invoke name="bash">'
@@ -201,3 +211,151 @@ def test_run_events_drive_tools_approvals_and_the_final_reply():
         return gone
 
     assert stream_run("http://127.0.0.1:9", "gw", "default", "deepseek-flash", "deepseek", [{"role": "user", "content": "hi"}], missing, seen.append) is None
+
+
+def test_child_approval_is_shown_and_an_undeliverable_prompt_is_denied(capsys):
+    child = interpret_event(
+        {
+            "event": "message",
+            "data": json.dumps(
+                {
+                    "event": "subagent.event",
+                    "child": {"event": "approval.request", "run_id": "run_child9", "command": "ls /tmp", "choices": ["once", "deny"]},
+                }
+            ),
+        }
+    )
+    assert child["kind"] == "approval"
+    assert child["run_id"] == "run_child9"
+    assert child["summary"] == "ls /tmp"
+    blocked = interpret_event(
+        {
+            "event": "message",
+            "data": json.dumps(
+                {
+                    "event": "error",
+                    "child_run_id": "run_child9",
+                    "message": "Prompt send failed: API server uses HTTP request/response, not send()",
+                }
+            ),
+        }
+    )
+    assert blocked["kind"] == "approval_blocked"
+    assert blocked["run_id"] == "run_child9"
+
+    class _Resp:
+        def __init__(self, body, content_type, chunks=None):
+            self.status = 200
+            self.headers = {"Content-Type": content_type}
+            self._chunks = list(chunks or [])
+            self._body = body
+
+        def read(self, size=-1):
+            if self._chunks:
+                return self._chunks.pop(0)
+            if size == -1 or size is None:
+                body, self._body = self._body, b""
+                return body
+            return b""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    frames = [
+        b'data: {"event":"tool.started","tool":"delegate_task","child_run_id":"run_child9"}\n\n',
+        b'data: {"event":"error","child_run_id":"run_child9","message":"Prompt send failed: API server uses HTTP request/response, not send()"}\n\n',
+        b'data: {"event":"run.completed","output":"The child was denied and continued."}\n\n',
+    ]
+    posts: list[tuple[str, dict]] = []
+
+    def opener(request, timeout=30):
+        del timeout
+        url = str(request.full_url)
+        if url.endswith("/events"):
+            return _Resp(b"", "text/event-stream", frames)
+        if url.endswith("/approval"):
+            posts.append((url, json.loads(request.data.decode())))
+            return _Resp(b'{"ok":true}', "application/json")
+        return _Resp(json.dumps({"run_id": "run_parent1"}).encode(), "application/json")
+
+    seen: list[dict] = []
+    text, failure, _runtime = stream_run(
+        "http://127.0.0.1:9",
+        "gw-secret-value",
+        "automation",
+        "deepseek-flash",
+        "deepseek",
+        [{"role": "user", "content": "do it"}],
+        opener,
+        seen.append,
+        session_id="swarm-panel-automation",
+    )
+    assert failure == ""
+    assert "continued" in text
+    assert posts == [("http://127.0.0.1:9/p/automation/v1/runs/run_child9/approval", {"choice": "deny"})]
+    assert any(item.get("kind") == "notice" and "could not be shown" in item.get("label", "") for item in seen)
+    assert "gw-secret-value" not in capsys.readouterr().err
+
+
+def test_quiet_stream_ends_after_the_stall_limit():
+    assert stall_expired(0, 599, 600) is False
+    assert stall_expired(0, 600, 600) is True
+
+    class _Slow:
+        def __init__(self):
+            self.headers = {"Content-Type": "text/event-stream"}
+            self.status = 200
+            self._sent = False
+
+        def read(self, size=-1):
+            del size
+            if not self._sent:
+                self._sent = True
+                time.sleep(0.05)
+                return b": keepalive\n\n"
+            return b""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    class _Start:
+        status = 200
+
+        def read(self, size=-1):
+            del size
+            return json.dumps({"run_id": "run_parent1"}).encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    def opener(request, timeout=30):
+        del timeout
+        if str(request.full_url).endswith("/events"):
+            return _Slow()
+        if str(request.full_url).endswith("/stop"):
+            return _Start()
+        return _Start()
+
+    text, failure, runtime = stream_run(
+        "http://127.0.0.1:9",
+        "gw",
+        "default",
+        "deepseek-flash",
+        "deepseek",
+        [{"role": "user", "content": "wait"}],
+        opener,
+        lambda _info: None,
+        stall_after=0.04,
+    )
+    assert text == ""
+    assert failure == STALL_TIMEOUT_MESSAGE
+    assert runtime.get("stop_fallback") == "1"

@@ -556,7 +556,19 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   padding-right: 2.25rem;
 }
 .bubble-user-text {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: max-content;
+  max-width: 100%;
+  min-width: 0;
+}
+.bubble-user-copy {
   display: block;
+  min-width: min(100%, 12rem);
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 .bubble.assistant .bubble-body {
   display: block;
@@ -657,20 +669,28 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 .vision-seal { margin: 10px 0 0; color: var(--muted); font-size: 0.75rem; letter-spacing: 0.01em; }
 .intake-tag {
   display: block;
+  width: 0;
+  min-width: 100%;
   margin-top: 6px;
   color: var(--muted);
   font-size: 0.75rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .bubble.user {
   align-self: flex-end;
   width: max-content;
   max-width: min(80%, 36rem);
+  min-width: min(100%, 12rem);
   margin-left: auto;
   padding: 12px 14px;
   background: var(--bubble-user-bg);
   border: 1px solid var(--shell-line);
   box-shadow: none;
   text-align: left;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 .chat-turn {
   display: flex;
@@ -689,12 +709,25 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
 }
 .chat-turn .bubble.user {
   align-self: flex-end;
-  width: auto;
-  max-width: min(88%, 50rem);
+  width: max-content;
+  max-width: min(80%, 36rem);
+  min-width: min(100%, 12rem);
   margin-left: auto;
   margin-right: 0;
   text-align: left;
 }
+.bubble.assistant.is-pending {
+  width: auto;
+  min-width: min(72%, 18rem);
+  max-width: min(80%, 36rem);
+}
+.bubble.assistant.is-pending .transcript-loading {
+  display: flex;
+  align-items: center;
+  min-height: 1.6rem;
+}
+.think-bars--bubble { height: 14px; gap: 3px; margin: 0; }
+.think-bars--bubble i { width: 3px; height: 8px; background: #9aa8a6; }
 .see-more {
   border: 0;
   background: transparent;
@@ -879,6 +912,7 @@ button.turn-meta-download {
 .send-status.is-error { color: var(--danger); }
 .send-status.is-error .dots { display: none; }
 .send-status.is-stall { color: #c4a15a; }
+.send-status.is-stall .dots { display: none; animation: none; }
 .approval-card {
   margin-top: 10px; padding: 12px; border: 1px solid #6a5a32; border-radius: 12px; background: #16140e;
 }
@@ -1483,7 +1517,7 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
   .chat-turn { max-width: 100%; }
   .bubble { max-width: 94%; }
   .bubble.assistant { max-width: min(94%, 50rem); }
-  .bubble.user { max-width: 88%; }
+  .bubble.user, .chat-turn .bubble.user { max-width: min(88%, 36rem); min-width: min(100%, 12rem); }
   .composer { padding: 0 10px max(10px, env(safe-area-inset-bottom)); }
   .composer textarea, .model-query, .login input { font-size: 16px; }
   .model-menu { padding: 8px; gap: 6px; border-radius: 14px; }

@@ -1160,7 +1160,8 @@ function userBubbleHtml(item, index) {
     ? escapeHtml(text)
     : `${escapeHtml(text.slice(0, USER_PREVIEW_CHARS))}… <button type="button" class="see-more" data-expand-user="${escapeHtml(key)}">See more</button>`;
   const tag = item.tag || (item.intake === "steer" ? "Added to current task" : item.intake === "next" ? "Next turn" : "");
-  return tag ? `${body}<span class="intake-tag">${escapeHtml(tag)}</span>` : body;
+  const copy = `<span class="bubble-user-copy">${body}</span>`;
+  return tag ? `${copy}<span class="intake-tag">${escapeHtml(tag)}</span>` : copy;
 }
 
 const DSML_BLOCK = /<\s*(?:｜|\|)\s*(?:｜|\|)?\s*DSML\s*(?:｜|\|)\s*(?:｜|\|)?\s*(?:tool_)?calls\s*>[\s\S]*?<\s*\/\s*(?:｜|\|)\s*(?:｜|\|)?\s*DSML\s*(?:｜|\|)\s*(?:｜|\|)?\s*(?:tool_)?calls\s*>/gi;
@@ -1415,7 +1416,7 @@ function bubbleHtml(item, index, userItem = null) {
       const bodyText = split.body.trim();
       const body = bodyText
         ? `<div class="bubble-body">${renderMarkdown(split.body)}${approval}</div>`
-        : `<div class="bubble-body"><p class="transcript-loading" aria-live="polite"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span></p>${approval}</div>`;
+        : `<div class="bubble-body"><p class="transcript-loading" aria-live="polite"><span class="think-bars think-bars--bubble" aria-hidden="true"><i></i><i></i><i></i></span></p>${approval}</div>`;
       return `<div class="bubble-body-wrap">${bubbleTopActions(item, index)}${body}</div>`;
     }
     const rendered = `<div class="bubble-body-wrap">${bubbleTopActions(item, index)}<div class="bubble-body">${renderMarkdown(split.body)}</div></div>`;
@@ -1459,7 +1460,8 @@ function turnToHtml(turn) {
 }
 
 function bubbleArticle(item, index, userItem = null) {
-  return `<article class="bubble ${item.role}" ${item.id ? `data-id="${escapeHtml(item.id)}"` : ""}>${bubbleHtml(item, index, userItem)}</article>`;
+  const pending = item.pending ? " is-pending" : "";
+  return `<article class="bubble ${item.role}${pending}" ${item.id ? `data-id="${escapeHtml(item.id)}"` : ""}>${bubbleHtml(item, index, userItem)}</article>`;
 }
 
 function drawTranscript({ preserveScroll, prevHeight, prevTop } = {}) {
@@ -1489,16 +1491,16 @@ function syncChatTurnWidths() {
     const box = $("transcript");
     if (!box) return;
     for (const turn of box.querySelectorAll(".chat-turn")) {
-      const assistant = turn.querySelector(".bubble.assistant");
       const user = turn.querySelector(".bubble.user");
-      if (!assistant || !user) continue;
-      user.style.width = "";
+      const assistant = turn.querySelector(".bubble.assistant");
+      if (user) user.style.width = "";
+      if (!assistant) continue;
       assistant.style.width = "";
+      const pending = assistant.classList.contains("is-pending") || assistant.querySelector(".transcript-loading");
+      if (pending) continue;
       const width = Math.ceil(assistant.getBoundingClientRect().width);
-      if (width > 0) {
-        assistant.style.width = `${width}px`;
-        user.style.width = `${width}px`;
-      }
+      const cap = Math.floor(box.clientWidth * 0.8);
+      if (width >= 240 && cap > 0) assistant.style.width = `${Math.min(width, cap)}px`;
     }
   };
   apply();
@@ -2667,7 +2669,15 @@ let liveStatusTimer = 0;
 function paintLiveStatus() {
   if (!state.liveStep) return;
   const quiet = state.liveStep.event_at ? Date.now() / 1000 - Number(state.liveStep.event_at) : 0;
-  setStatus(phaseLabel(state.liveStep), false, state.liveStep.phase === "tool" && quiet >= 45 ? "stall" : "");
+  const approval = Boolean(state.liveApproval) || state.liveStep.phase === "approval";
+  const stalled = !approval && state.liveStep.phase === "tool" && quiet >= 45;
+  setStatus(approval ? "Waiting for approval" : phaseLabel(state.liveStep), false, stalled ? "stall" : "");
+  const chat = currentChat();
+  if (!approval && quiet >= 600 && chat && !chat.timedOut) {
+    chat.timedOut = true;
+    setStatus("This run stopped after 10 minutes with no progress.", true);
+    chat.abort.abort();
+  }
   const left = document.querySelector("[data-approval-left]");
   if (left && state.liveApproval) left.textContent = `Time left ${approvalLeft(state.liveApproval)}`;
 }
@@ -2704,6 +2714,7 @@ function phaseLabel(data) {
   if (data.phase === "cancelled") {
     return `Stopped.`;
   }
+  if (data.phase === "notice" && data.label) return data.label;
   const quiet = data.event_at ? Date.now() / 1000 - Number(data.event_at) : 0;
   if (data.phase === "tool" && (data.tool || data.detail) && quiet >= 45) {
     return `No progress for ${Math.round(quiet)}s — waiting on ${data.tool || data.detail}`;
@@ -2995,6 +3006,13 @@ async function sendComposerMessage(text, files, options = {}) {
     refreshRunLogIfOpen();
   } catch (error) {
     if (error && error.name === "AbortError") {
+      if (chat.timedOut) {
+        const reason = "This run stopped after 10 minutes with no progress.";
+        setStatus(reason, true);
+        state.transcript = prior.concat([{ role: "user", text: shown }, { role: "error", text: reason }]);
+        drawTranscript();
+        return;
+      }
       if (!chat.stopping) setStatus("Stopped — the run ended.", true);
       const recovered = await tryRecoverCompletedReply(shown, prior);
       if (!recovered) {
