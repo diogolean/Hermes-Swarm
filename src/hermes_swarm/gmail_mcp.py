@@ -184,6 +184,8 @@ TOOLS = (
         "name": "web_screenshot",
         "description": (
             "Open a public http or https URL in the bundled headless Chromium and save a full-page PNG. "
+            "Tall pages are joined from sections. truncated is true, with height, when the page is longer than 20000px. "
+            "warning is set for HTTP 400 or above, and when a short fallback image was saved instead. "
             "Set pdf to true to also save a PDF. file:// and private or internal addresses are refused. "
             "Use this instead of the native browser tools: this profile has no terminal toolset, "
             "so Hermes only offers browser_vault, not navigation or screenshots."
@@ -1073,33 +1075,46 @@ def _web_screenshot(home: Path, profile: str, arguments: dict) -> dict:
     png = folder / f"{stem}.png"
     pdf = folder / f"{stem}.pdf" if want_pdf else None
     try:
-        render_url(safe, png, pdf, home=home)
+        info = render_url(safe, png, pdf, home=home)
     except RenderError as exc:
         return _tool({"error": str(exc)}, error=True)
     files = []
-    for path in (png, pdf):
-        if path is not None and path.is_file():
+    names = [png.name, *[str(name) for name in info.get("parts") or []]]
+    if pdf is not None:
+        names.append(pdf.name)
+    meta = {
+        "message_id": "",
+        "thread_id": "",
+        "from": "",
+        "to": "",
+        "date": "",
+        "subject": "",
+        "attachment_filename": "",
+        "source_url": safe,
+    }
+    seen: set[str] = set()
+    for name in names:
+        if name in seen:
+            continue
+        seen.add(name)
+        path = folder / name
+        if path.is_file():
             own_path(path, directory=False)
             files.append(write_bytes(home, profile, run_id, path.name, path.read_bytes()))
-            write_meta(
-                home,
-                profile,
-                run_id,
-                path.name,
-                {
-                    "message_id": "",
-                    "thread_id": "",
-                    "from": "",
-                    "to": "",
-                    "date": "",
-                    "subject": "",
-                    "attachment_filename": "",
-                    "source_url": safe,
-                },
-            )
+            write_meta(home, profile, run_id, path.name, meta)
     if not files:
         return _tool({"error": "Chromium did not write a screenshot"}, error=True)
-    return _tool({"url": safe, "files": files})
+    body: dict = {"url": safe, "files": files}
+    if info.get("fallback"):
+        body["fallback"] = True
+    if info.get("truncated"):
+        body["truncated"] = True
+        body["height"] = info.get("height")
+    if info.get("warning"):
+        body["warning"] = info["warning"]
+    if info.get("status"):
+        body["status"] = info["status"]
+    return _tool(body)
 
 
 def _shot_stem(url: str) -> str:

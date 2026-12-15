@@ -292,16 +292,23 @@ def test_gmail_export_uses_docker_exec_when_the_host_has_no_chromium(tmp_path: P
 def _cdp_chrome(path: Path) -> None:
     path.write_text(
         "#!/usr/bin/env python3\n"
-        "import base64, json, os, sys\n"
+        "import base64, json, os, struct, sys, zlib\n"
         "from pathlib import Path\n"
-        "png = base64.b64encode(b'\\x89PNG\\r\\n').decode()\n"
+        "def chunk(tag, data):\n"
+        "    return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data) & 0xffffffff)\n"
+        "raw = b'\\x00' + b'\\x00\\x00\\x00\\xff'\n"
+        "ihdr = struct.pack('>IIBBBBB', 1, 1, 8, 6, 0, 0, 0)\n"
+        "png_bytes = b'\\x89PNG\\r\\n\\x1a\\n' + chunk(b'IHDR', ihdr) + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b'')\n"
+        "png = base64.b64encode(png_bytes).decode()\n"
         "pdf = base64.b64encode(b'%PDF-1.4\\n').decode()\n"
         "log = None\n"
         "for arg in sys.argv[1:]:\n"
         "    if arg.startswith('--screenshot='):\n"
-        "        Path(arg.split('=', 1)[1]).write_bytes(b'\\x89PNG\\r\\n')\n"
+        "        Path(arg.split('=', 1)[1]).write_bytes(png_bytes)\n"
         "    if arg.startswith('--print-to-pdf='):\n"
         "        Path(arg.split('=', 1)[1]).write_bytes(b'%PDF-1.4\\n')\n"
+        "    if arg.startswith('--user-data-dir='):\n"
+        "        (Path(sys.argv[0]).resolve().parent / 'user-data.txt').write_text(arg.split('=', 1)[1], encoding='utf-8')\n"
         "root = Path(sys.argv[0]).resolve().parent\n"
         "log = root / 'seen.json'\n"
         "if '--remote-debugging-pipe' not in sys.argv:\n"
@@ -352,6 +359,8 @@ def _cdp_chrome(path: Path) -> None:
         "        if 'scrollHeight' in expr:\n"
         "            value = heights.pop(0) if len(heights) > 1 else (heights[0] if heights else 624)\n"
         "            send({'id': mid, 'result': {'result': {'type': 'number', 'value': value}}})\n"
+        "        elif 'responseStatus' in expr:\n"
+        "            send({'id': mid, 'result': {'result': {'type': 'number', 'value': int(os.environ.get('HERDZ_HTTP', '200'))}}})\n"
         "        else:\n"
         "            send({'id': mid, 'result': {'result': {'type': 'boolean', 'value': True}}})\n"
         "    elif method == 'Page.captureScreenshot':\n"
@@ -505,6 +514,9 @@ def test_capture_uses_the_measured_document_height(tmp_path: Path, monkeypatch):
     assert panel and panel[0][1] in (None, ())
     assert "--remote-debugging-pipe" not in panel[0][0]
     assert "herdz-chrome-capture" in " ".join(panel[0][0])
+    profile = (png.parent / "user-data.txt").read_text(encoding="utf-8")
+    assert profile.startswith("/tmp/herdz-chrome-")
+    assert not Path(profile).exists()
     meta = json.loads((png.parent / (png.name + ".meta.json")).read_text(encoding="utf-8"))
     assert meta["source_url"] == "https://example.com/pricing"
 
@@ -524,17 +536,22 @@ def test_capture_pads_and_remeasures_after_the_viewport(tmp_path: Path, monkeypa
         method = item.get("method")
         if method == "Runtime.evaluate" and "scrollHeight" in item["params"]["expression"]:
             steps.append("measure")
+        elif method == "Runtime.evaluate" and "responseStatus" in item["params"]["expression"]:
+            steps.append("status")
         elif method == "Runtime.evaluate":
             steps.append("frame")
         elif method == "Emulation.setDeviceMetricsOverride":
             steps.append(item["params"]["height"])
         elif method == "Page.captureScreenshot":
             steps.append("shot")
-    assert steps == ["measure", 786, "frame", "measure", 798, "shot"]
+    assert steps == ["status", "measure", 786, "frame", "measure", 798, "shot"]
     shot = next(item["params"] for item in seen if item.get("method") == "Page.captureScreenshot")
     assert shot["clip"]["height"] == 798
     assert shot["captureBeyondViewport"] is True
     assert not (tmp_path / ".chrome-pipe").exists()
+    profile = (tmp_path / "user-data.txt").read_text(encoding="utf-8")
+    assert profile.startswith("/tmp/herdz-chrome-")
+    assert not Path(profile).exists()
     owned = []
     monkeypatch.setattr("hermes_swarm.chromium_render.os.chown", lambda path, uid, gid: owned.append(Path(path)))
     (tmp_path / "bin" / "herdz-chrome-capture").unlink()
@@ -549,6 +566,68 @@ def test_capture_pads_and_remeasures_after_the_viewport(tmp_path: Path, monkeypa
     assert owned == []
     pdf_argv = chrome_argv(str(binary), html="index.html", pdf="index.pdf")
     assert "--no-pdf-header-footer" in pdf_argv
+
+
+def test_tall_pages_are_tiled_and_errors_are_not_silent(tmp_path: Path, monkeypatch):
+    import importlib.util
+    import struct
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "herdz-chrome-capture.py"
+    spec = importlib.util.spec_from_file_location("herdz_chrome_capture", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.capture_limit(782) == (798, False)
+    assert module.capture_limit(25000) == (20000, True)
+    assert module.tile_spans(9016) == [(0, 4000), (4000, 4000), (8000, 1016)]
+    sample = _png(1)
+    joined = module.stitch_pngs([sample, sample])
+    assert struct.unpack(">I", joined[16:20])[0] == 1
+    assert struct.unpack(">I", joined[20:24])[0] == 2
+
+    from hermes_swarm.chromium_render import render_url
+
+    binary = tmp_path / "chrome"
+    _cdp_chrome(binary)
+    monkeypatch.setenv("HERMES_BROWSER_EXECUTABLE", str(binary))
+    monkeypatch.setenv("HERDZ_MEASURE", "9000")
+    png = tmp_path / "tall.png"
+    info = render_url("https://example.com/wiki/Franchising", png, None, home=tmp_path)
+    shots = [item["params"]["clip"] for item in json.loads((tmp_path / "seen.json").read_text(encoding="utf-8")) if item.get("method") == "Page.captureScreenshot"]
+    assert [item["y"] for item in shots] == [0, 4000, 8000]
+    assert [item["height"] for item in shots] == [4000, 4000, 1016]
+    assert all(item["height"] <= 4000 for item in shots)
+    assert info["truncated"] is False
+    assert info["height"] == 9000
+    assert info["fallback"] is False
+    assert struct.unpack(">I", png.read_bytes()[20:24])[0] == 3
+    monkeypatch.setenv("HERDZ_MEASURE", "25000")
+    (tmp_path / "seen.json").unlink()
+    long = tmp_path / "long.png"
+    info = render_url("https://example.com/wiki/Franchising", long, None, home=tmp_path)
+    assert info["truncated"] is True
+    assert info["height"] == 25000
+    assert info["captured"] == 20000
+    shots = [item["params"]["clip"] for item in json.loads((tmp_path / "seen.json").read_text(encoding="utf-8")) if item.get("method") == "Page.captureScreenshot"]
+    assert len(shots) == 5
+    assert shots[-1]["y"] == 16000
+    monkeypatch.setenv("HERDZ_MEASURE", "624")
+    monkeypatch.setenv("HERDZ_HTTP", "429")
+    warned = render_url("https://example.com/wiki/Franchising", tmp_path / "denied.png", None, home=tmp_path)
+    assert warned["status"] == 429
+    assert warned["warning"] == "HTTP 429"
+    assert warned["fallback"] is False
+
+
+def _png(height: int) -> bytes:
+    import struct
+    import zlib
+
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    raw = b"".join(b"\x00" + b"\x00\x00\x00\xff" for _ in range(height))
+    ihdr = struct.pack(">IIBBBBB", 1, height, 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
 
 
 def test_screenshot_command_does_not_use_host_pipe_fds(tmp_path: Path, monkeypatch):
@@ -582,8 +661,10 @@ def test_screenshot_command_does_not_use_host_pipe_fds(tmp_path: Path, monkeypat
 
     monkeypatch.setattr("hermes_swarm.chromium_render.subprocess.run", run)
     png = tmp_path / "shot.png"
-    render_url("https://example.com/pricing", png, None, home=tmp_path)
+    calls_result = render_url("https://example.com/pricing", png, None, home=tmp_path)
     assert png.read_bytes().startswith(b"\x89PNG")
+    assert calls_result["fallback"] is True
+    assert "1600" in calls_result["warning"]
     assert "herdz-chrome-capture" in " ".join(calls[0][0])
     fallback = " ".join(calls[-1][0])
     assert "--screenshot=" in fallback

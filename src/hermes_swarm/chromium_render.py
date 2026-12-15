@@ -11,9 +11,11 @@ import hashlib
 import ipaddress
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -197,8 +199,8 @@ def render_url(
     home: Path,
     height: int | None = None,
     runner=None,
-) -> None:
-    """Capture a public URL at its document height. ``height`` is ignored."""
+) -> dict:
+    """Capture a public URL. The result says when the image was shortened or the short fallback was used."""
     del height
     if not url.startswith(("http://", "https://")):
         raise RenderError("only http and https URLs can be captured")
@@ -207,7 +209,7 @@ def render_url(
         install_capture_helper(home)
     except (OSError, RenderError):
         _screenshot_fallback(url, png_path, pdf_path, home=home, run=run)
-        return
+        return {"fallback": True, "truncated": False, "height": 0, "captured": FALLBACK_WINDOW, "warning": _FALLBACK_WARNING, "status": 0, "parts": []}
     binary = host_chromium()
     chrome = binary or CONTAINER_CHROME
     png = str(png_path) if binary else to_container_path(png_path, home)
@@ -215,18 +217,39 @@ def render_url(
     if pdf_path is not None:
         pdf = str(pdf_path) if binary else to_container_path(pdf_path, home)
     argv = helper_argv(home, chrome, url, png, pdf)
-    if _helper_ok(argv, png_path, pdf_path, run):
-        return
+    result = _helper_result(argv, png_path, pdf_path, run)
+    if result is not None:
+        return _notes(result)
     _screenshot_fallback(url, png_path, pdf_path, home=home, run=run)
+    return {"fallback": True, "truncated": False, "height": 0, "captured": FALLBACK_WINDOW, "warning": _FALLBACK_WARNING, "status": 0, "parts": []}
 
 
-def _helper_ok(argv: list[str], png_path: Path, pdf_path: Path | None, run) -> bool:
+_FALLBACK_WARNING = "full-page capture failed; saved a 1600px screenshot instead"
+
+
+def _notes(result: dict) -> dict:
+    warning = str(result.get("warning") or "")
+    status = int(result.get("status") or 0)
+    if status >= 400 and "HTTP" not in warning:
+        warning = f"HTTP {status}"
+    return {
+        "fallback": bool(result.get("fallback")),
+        "truncated": bool(result.get("truncated")),
+        "height": int(result.get("height") or 0),
+        "captured": int(result.get("captured") or 0),
+        "warning": warning,
+        "status": status,
+        "parts": [str(name) for name in result.get("parts") or []],
+    }
+
+
+def _helper_result(argv: list[str], png_path: Path, pdf_path: Path | None, run) -> dict | None:
     if any(not isinstance(part, str) for part in argv):
-        return False
+        return None
     try:
-        completed = run(argv, check=False, timeout=50, capture_output=True)
+        completed = run(argv, check=False, timeout=90, capture_output=True)
     except (OSError, subprocess.TimeoutExpired):
-        return False
+        return None
     stdout = getattr(completed, "stdout", b"") or b""
     if isinstance(stdout, str):
         stdout = stdout.encode()
@@ -241,12 +264,14 @@ def _helper_ok(argv: list[str], png_path: Path, pdf_path: Path | None, run) -> b
             if isinstance(payload, dict):
                 result = payload
     if not result.get("ok"):
-        return False
-    if not png_path.is_file() or not png_path.read_bytes().startswith(b"\x89PNG"):
-        return False
+        return None
+    png_ok = png_path.is_file() and png_path.read_bytes().startswith(b"\x89PNG")
+    part_ok = any((png_path.parent / str(name)).is_file() for name in result.get("parts") or [])
+    if not png_ok and not part_ok:
+        return None
     if pdf_path is not None and (not pdf_path.is_file() or not pdf_path.read_bytes().startswith(b"%PDF")):
-        return False
-    return True
+        return None
+    return result
 
 
 def _screenshot_fallback(url: str, png_path: Path, pdf_path: Path | None, *, home: Path, run) -> None:
@@ -275,10 +300,14 @@ def _local(binary: str, html_path: Path, pdf_path: Path | None, png_path: Path |
 
 
 def _local_url(binary: str, url: str, png_path: Path, pdf_path: Path | None, height: int, run) -> None:
-    data = str(png_path.parent / ".chrome")
-    if pdf_path is not None:
-        _exec(chrome_argv(binary, html=url, pdf=str(pdf_path), height=height, user_data=data), run)
-    _exec(chrome_argv(binary, html=url, png=str(png_path), height=height, user_data=data + "-png"), run)
+    data = tempfile.mkdtemp(prefix="herdz-chrome-", dir="/tmp")
+    try:
+        if pdf_path is not None:
+            _exec(chrome_argv(binary, html=url, pdf=str(pdf_path), height=height, user_data=data), run)
+        _exec(chrome_argv(binary, html=url, png=str(png_path), height=height, user_data=data + "-png"), run)
+    finally:
+        shutil.rmtree(data, ignore_errors=True)
+        shutil.rmtree(data + "-png", ignore_errors=True)
 
 
 def _docker(html_path: Path, pdf_path: Path | None, png_path: Path | None, home: Path, height: int, run) -> None:

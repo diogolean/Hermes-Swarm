@@ -14,12 +14,17 @@ import json
 import os
 import select
 import shutil
+import signal
+import struct
 import subprocess
 import sys
+import tempfile
 import time
+import zlib
 from pathlib import Path
 
-CAPTURE_CAP = 8000
+CAPTURE_CAP = 20000
+TILE_HEIGHT = 4000
 CAPTURE_FALLBACK = 800
 CAPTURE_PAD = 16
 SCROLL_EXPR = (
@@ -158,6 +163,117 @@ def _decode(data, prefix: bytes) -> bytes:
     return raw
 
 
+def tile_spans(height: int, tile: int = TILE_HEIGHT) -> list[tuple[int, int]]:
+    spans = []
+    offset = 0
+    while offset < height:
+        span = min(tile, height - offset)
+        spans.append((offset, span))
+        offset += span
+    return spans
+
+
+def capture_limit(raw: int) -> tuple[int, bool]:
+    """Return (pixels to save, truncated). The real document may be taller than the cap."""
+    try:
+        measured = int(raw)
+    except (TypeError, ValueError):
+        measured = 0
+    if measured <= 0:
+        return CAPTURE_FALLBACK, False
+    wanted = measured + CAPTURE_PAD
+    if wanted > CAPTURE_CAP:
+        return CAPTURE_CAP, True
+    return wanted, False
+
+
+def _png_chunk(tag: bytes, data: bytes) -> bytes:
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+
+def _paeth(left: int, up: int, upper_left: int) -> int:
+    estimate = left + up - upper_left
+    if abs(estimate - left) <= abs(estimate - up) and abs(estimate - left) <= abs(estimate - upper_left):
+        return left
+    if abs(estimate - up) <= abs(estimate - upper_left):
+        return up
+    return upper_left
+
+
+def _decode_png(blob: bytes) -> tuple[int, int, int, int, list[bytes]]:
+    if not blob.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("png")
+    pos = 8
+    width = height = color = 0
+    idat = b""
+    while pos + 8 <= len(blob):
+        length = struct.unpack(">I", blob[pos : pos + 4])[0]
+        tag = blob[pos + 4 : pos + 8]
+        data = blob[pos + 8 : pos + 8 + length]
+        pos += 12 + length
+        if tag == b"IHDR":
+            width, height, depth, color, compression, filtering, interlace = struct.unpack(">IIBBBBB", data)
+            if depth != 8 or compression or filtering or interlace or color not in {2, 6}:
+                raise ValueError("png")
+        elif tag == b"IDAT":
+            idat += data
+        elif tag == b"IEND":
+            break
+    channels = 4 if color == 6 else 3
+    stride = width * channels
+    raw = zlib.decompress(idat)
+    rows: list[bytes] = []
+    cursor = 0
+    previous = bytearray(stride)
+    for _ in range(height):
+        filt = raw[cursor]
+        scan = bytearray(raw[cursor + 1 : cursor + 1 + stride])
+        cursor += 1 + stride
+        if filt == 1:
+            for index in range(stride):
+                left = scan[index - channels] if index >= channels else 0
+                scan[index] = (scan[index] + left) & 255
+        elif filt == 2:
+            for index in range(stride):
+                scan[index] = (scan[index] + previous[index]) & 255
+        elif filt == 3:
+            for index in range(stride):
+                left = scan[index - channels] if index >= channels else 0
+                scan[index] = (scan[index] + ((left + previous[index]) // 2)) & 255
+        elif filt == 4:
+            for index in range(stride):
+                left = scan[index - channels] if index >= channels else 0
+                up = previous[index]
+                upper_left = previous[index - channels] if index >= channels else 0
+                scan[index] = (scan[index] + _paeth(left, up, upper_left)) & 255
+        elif filt != 0:
+            raise ValueError("png")
+        previous = scan
+        rows.append(bytes(scan))
+    return width, height, color, channels, rows
+
+
+def stitch_pngs(parts: list[bytes]) -> bytes:
+    """Join same-width PNGs vertically. Stdlib only."""
+    rows: list[bytes] = []
+    width = color = channels = 0
+    for blob in parts:
+        part_width, _part_height, part_color, part_channels, part_rows = _decode_png(blob)
+        if not rows:
+            width, color, channels = part_width, part_color, part_channels
+        elif part_width != width or part_color != color or part_channels != channels:
+            raise ValueError("png")
+        rows.extend(part_rows)
+    raw = b"".join(b"\x00" + row for row in rows)
+    ihdr = struct.pack(">IIBBBBB", width, len(rows), 8, color, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", ihdr)
+        + _png_chunk(b"IDAT", zlib.compress(raw))
+        + _png_chunk(b"IEND", b"")
+    )
+
+
 def _own(path: Path) -> None:
     try:
         os.chmod(path, 0o644)
@@ -169,8 +285,7 @@ def capture(chrome: str, url: str, png: Path, pdf: Path | None) -> dict:
     if not url.startswith(("http://", "https://")):
         raise RuntimeError("only http and https URLs can be captured")
     png.parent.mkdir(parents=True, exist_ok=True)
-    user_data = str(png.parent / ".chrome-pipe")
-    Path(user_data).mkdir(parents=True, exist_ok=True)
+    profile = Path(tempfile.mkdtemp(prefix="herdz-chrome-", dir="/tmp"))
     helper_read, helper_write = _chrome_ends()
     argv = [
         chrome,
@@ -181,21 +296,23 @@ def capture(chrome: str, url: str, png: Path, pdf: Path | None) -> dict:
         "--disable-dev-shm-usage",
         "--hide-scrollbars",
         "--remote-debugging-pipe",
-        f"--user-data-dir={user_data}",
+        f"--user-data-dir={profile}",
         "--window-size=1280,800",
         "about:blank",
     ]
-    proc = subprocess.Popen(
-        argv,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        pass_fds=(3, 4),
-    )
-    os.close(3)
-    os.close(4)
+    proc = None
     try:
-        session = _Session(proc, helper_read, helper_write, time.monotonic() + 40)
+        proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            pass_fds=(3, 4),
+            start_new_session=True,
+        )
+        os.close(3)
+        os.close(4)
+        session = _Session(proc, helper_read, helper_write, time.monotonic() + 80)
         targets = session.call("Target.getTargets")
         infos = (targets.get("result") or {}).get("targetInfos") or []
         target = next((item.get("targetId") for item in infos if isinstance(item, dict) and item.get("type") == "page"), "")
@@ -208,28 +325,32 @@ def capture(chrome: str, url: str, png: Path, pdf: Path | None) -> dict:
         session.call("Page.enable", session=sid)
         session.call("Page.navigate", {"url": url}, session=sid)
         session.wait_for("Page.loadEventFired")
-        height = _page_height(session, sid)
-        _set_viewport(session, sid, height)
+        status = _http_status(session, sid)
+        first = _raw_height(session, sid)
+        _set_viewport(session, sid, min(padded_height(first), TILE_HEIGHT))
         session.call(
             "Runtime.evaluate",
             {"expression": FRAME_EXPR, "awaitPromise": True, "returnByValue": True},
             session=sid,
         )
-        again = _page_height(session, sid)
-        if again != height:
-            height = again
-            _set_viewport(session, sid, height)
-        shot = session.call(
-            "Page.captureScreenshot",
-            {
-                "format": "png",
-                "captureBeyondViewport": True,
-                "clip": {"x": 0, "y": 0, "width": 1280, "height": height, "scale": 1},
-            },
-            session=sid,
-        )
-        png.write_bytes(_decode((shot.get("result") or {}).get("data"), b"\x89PNG"))
-        _own(png)
+        second = _raw_height(session, sid)
+        real = max(first, second)
+        captured, truncated = capture_limit(real)
+        viewport = min(captured, TILE_HEIGHT)
+        if viewport != min(padded_height(first), TILE_HEIGHT):
+            _set_viewport(session, sid, viewport)
+        tiles = [_clip(session, sid, top, span) for top, span in tile_spans(captured)]
+        parts: list[str] = []
+        try:
+            png.write_bytes(tiles[0] if len(tiles) == 1 else stitch_pngs(tiles))
+            _own(png)
+        except (ValueError, zlib.error, OSError):
+            stem = png.stem
+            for index, blob in enumerate(tiles, start=1):
+                part = png.parent / f"{stem}-{index}.png"
+                part.write_bytes(blob)
+                _own(part)
+                parts.append(part.name)
         if pdf is not None:
             printed = session.call(
                 "Page.printToPDF",
@@ -255,10 +376,25 @@ def capture(chrome: str, url: str, png: Path, pdf: Path | None) -> dict:
             session.call("Browser.close")
         except (RuntimeError, TimeoutError, EOFError, json.JSONDecodeError):
             pass
-        return {"ok": True, "height": height, "png": str(png), "pdf": str(pdf or "")}
+        warning = f"HTTP {status}" if status >= 400 else ""
+        return {
+            "ok": True,
+            "height": real,
+            "captured": captured,
+            "truncated": truncated,
+            "fallback": False,
+            "status": status,
+            "warning": warning,
+            "parts": parts,
+            "png": str(png),
+            "pdf": str(pdf or ""),
+        }
     finally:
-        if proc.poll() is None:
-            proc.kill()
+        if proc is not None and proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
@@ -268,17 +404,60 @@ def capture(chrome: str, url: str, png: Path, pdf: Path | None) -> dict:
                 os.close(fd)
             except OSError:
                 pass
-        shutil.rmtree(user_data, ignore_errors=True)
+        _remove_profile(profile)
 
 
-def _page_height(session: _Session, sid: str) -> int:
+def _evaluated(session: _Session, sid: str, expression: str):
     measured = session.call(
         "Runtime.evaluate",
-        {"expression": SCROLL_EXPR, "returnByValue": True},
+        {"expression": expression, "returnByValue": True},
         session=sid,
     )
-    value = ((measured.get("result") or {}).get("result") or {}).get("value")
-    return padded_height(value)
+    return ((measured.get("result") or {}).get("result") or {}).get("value")
+
+
+def _raw_height(session: _Session, sid: str) -> int:
+    try:
+        return max(0, int(_evaluated(session, sid, SCROLL_EXPR)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _http_status(session: _Session, sid: str) -> int:
+    try:
+        return int(
+            _evaluated(
+                session,
+                sid,
+                "(() => { const nav = performance.getEntriesByType('navigation')[0]; return nav ? (nav.responseStatus || 0) : 0; })()",
+            )
+        )
+    except (TypeError, ValueError):
+        return 0
+
+
+def _clip(session: _Session, sid: str, top: int, span: int) -> bytes:
+    shot = session.call(
+        "Page.captureScreenshot",
+        {
+            "format": "png",
+            "captureBeyondViewport": True,
+            "clip": {"x": 0, "y": top, "width": 1280, "height": span, "scale": 1},
+        },
+        session=sid,
+    )
+    return _decode((shot.get("result") or {}).get("data"), b"\x89PNG")
+
+
+def _remove_profile(path: Path) -> None:
+    for _ in range(5):
+        if not path.exists():
+            return
+        try:
+            shutil.rmtree(path)
+        except OSError:
+            time.sleep(0.05)
+    shutil.rmtree(path, ignore_errors=True)
 
 
 def _set_viewport(session: _Session, sid: str, height: int) -> None:
