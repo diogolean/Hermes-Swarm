@@ -721,6 +721,11 @@ button[type="submit"]:hover, .new-agent:hover, .new-agent.is-active {
   min-width: min(72%, 18rem);
   max-width: min(80%, 36rem);
 }
+.artifact-shot img { display: block; max-width: min(240px, 100%); height: auto; border-radius: 8px; margin-top: 8px; }
+.artifact-file {
+  display: inline-flex; margin: 6px 6px 0 0; padding: 4px 8px; border-radius: 999px;
+  border: 1px solid #2a2a2a; color: #d7e6e4; font-size: 12px; text-decoration: none;
+}
 .bubble.assistant.is-pending .transcript-loading {
   display: flex;
   align-items: center;

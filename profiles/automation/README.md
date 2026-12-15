@@ -14,7 +14,7 @@ Define cron jobs and webhook contracts. Execute only the actions those native He
 
 ## Tools
 
-Web, files, memory, skills, todos, cron, and session search. Terminal, browser, media generation, and computer use are disabled.
+Web, the native headless browser, files, memory, skills, todos, cron, and session search. Terminal, media generation, and computer use stay disabled. Browser screenshots belong in `/opt/data/artifacts/automation/<run-id>/`.
 
 ## Permissions
 

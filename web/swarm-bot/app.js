@@ -241,12 +241,15 @@ function escapeHtml(text) {
 function renderMarkdown(text) {
   const escaped = escapeHtml(text);
   const blocks = escaped.split(/```/);
-  return blocks.map((block, index) => {
+  const rendered = blocks.map((block, index) => {
     if (index % 2 === 1) return `<pre><code>${block.replace(/^\w+\n/, "")}</code></pre>`;
     return block
       .replace(/`([^`]+)`/g, "<code>$1</code>")
       .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   }).join("");
+  return typeof HerdzIntake !== "undefined" && HerdzIntake.decorateArtifacts
+    ? HerdzIntake.decorateArtifacts(rendered)
+    : rendered;
 }
 
 function errorFromResponse(status, text, data) {

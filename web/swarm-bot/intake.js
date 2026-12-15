@@ -92,6 +92,18 @@ const HerdzIntake = {
     return `Failed: ${text || "the run failed"}`;
   },
 
+  decorateArtifacts(html) {
+    return String(html || "").replace(/\/api\/artifacts\/file\?[^\s<"']+/g, (raw) => {
+      const url = raw.replace(/&amp;/g, "&");
+      const name = decodeURIComponent((url.match(/[?&]name=([^&]+)/) || ["", "file"])[1]);
+      const image = /\.(png|jpe?g|gif|webp)$/i.test(name);
+      if (image) {
+        return `<a class="artifact-shot" href="${raw}" target="_blank" rel="noopener"><img src="${raw}" alt="${name}"></a>`;
+      }
+      return `<a class="artifact-file" href="${raw}" download>${name}</a>`;
+    });
+  },
+
   userAlreadyShown(ordered, row) {
     const text = String((row && row.text) || "").trim();
     if (!text) return false;

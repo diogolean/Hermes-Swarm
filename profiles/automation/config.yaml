@@ -12,7 +12,6 @@ group_sessions_per_user: true
 agent:
   disabled_toolsets:
     - terminal
-    - browser
     - computer_use
     - image_gen
     - video_gen
@@ -20,9 +19,21 @@ agent:
     - tts
     - kanban
 
+# Local Chromium only. headed stays false. cdp_url stays empty so no debug port is opened.
+# Hermes uses browser.executable_path, then its packaged Chromium, then
+# /etc/hermes/chromium-executable-path in the official image. Leave executable_path
+# empty unless that file is missing.
+browser:
+  headed: false
+  cloud_provider: local
+  cdp_url: ""
+  executable_path: ""
+  inactivity_timeout: 120
+
 platform_toolsets:
   cli:
     - web
+    - browser
     - file
     - memory
     - skills

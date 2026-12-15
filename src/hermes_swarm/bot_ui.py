@@ -1202,6 +1202,9 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/chat/progress":
             self._guard(self._chat_progress)
             return
+        if path == "/api/artifacts/file":
+            self._guard(self._artifact_file)
+            return
         if path == "/api/attachments/browse":
             self._guard(self._attachments_browse)
             return
@@ -2312,6 +2315,30 @@ class BotHandler(BaseHTTPRequestHandler):
             if profile in self.directory.agents:
                 add_step(home, profile, token, "cancel", "ok", detail="stopped by operator", secrets=self._run_log_secrets())
         self._json(200, {"ok": True, "id": token})
+
+    def _artifact_file(self) -> None:
+        from hermes_swarm.artifacts import ArtifactError, content_type, resolve_artifact
+
+        home = getattr(self, "hermes_home", None)
+        if home is None:
+            raise BotUIError("artifacts are not available")
+        query = parse_qs(urlparse(self.path).query)
+        agent = (query.get("agent") or [""])[0]
+        run_id = (query.get("run") or [""])[0]
+        name = (query.get("name") or [""])[0]
+        try:
+            path = resolve_artifact(Path(home), agent, run_id, name)
+        except ArtifactError as exc:
+            raise BotUIError(str(exc)) from None
+        data = path.read_bytes()
+        kind = content_type(name)
+        disposition = "inline" if kind.startswith("image/") or kind == "application/pdf" else "attachment"
+        self._send(
+            200,
+            data,
+            kind,
+            extra={"Content-Disposition": f'{disposition}; filename="{name}"', "X-Content-Type-Options": "nosniff"},
+        )
 
     def _attachments_browse(self) -> None:
         from hermes_swarm.attachments import AttachmentError, load_staged
