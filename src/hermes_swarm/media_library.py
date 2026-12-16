@@ -79,21 +79,32 @@ def list_images(home: Path, *, agent: str = "", day: str = "", batch: str = "") 
     return found
 
 
-def zip_images(home: Path, *, agent: str = "", day: str = "", batch: str = "") -> tuple[bytes, str]:
-    rows = list_images(home, agent=agent, day=day, batch=batch)
-    if not rows:
+def zip_images(home: Path, *, agent: str = "", day: str = "", batch: str = "", files: list[str] | None = None) -> tuple[bytes, str]:
+    chosen: list[tuple[str, Path]] = []
+    if files:
+        if len(files) > 40:
+            raise MediaError("too many images")
+        for name in files:
+            target = resolve_media(home, name)
+            arcname = name.replace("\\", "/").lstrip("/")
+            if ".." in Path(arcname).parts:
+                raise MediaError("image not found")
+            chosen.append((arcname, target))
+    else:
+        for row in list_images(home, agent=agent, day=day, batch=batch):
+            relative = str(row.get("path") or "")
+            chosen.append((relative, resolve_media(home, relative)))
+    if not chosen:
         raise MediaError("no images to download")
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as archive:
         used: set[str] = set()
-        for row in rows:
-            target = resolve_media(home, str(row.get("path") or ""))
-            arcname = str(row.get("path") or target.name).replace("\\", "/")
-            if arcname in used or ".." in Path(arcname).parts:
+        for arcname, target in chosen:
+            if arcname in used:
                 continue
             used.add(arcname)
             archive.write(target, arcname=arcname)
-    label = batch or day or agent or "images"
+    label = "selection" if files else (batch or day or agent or "images")
     return buffer.getvalue(), f"herdz-{label}.zip"
 
 

@@ -242,7 +242,63 @@ function imageCard(name) {
   const file = String(name || "").split("/").pop() || "image.jpg";
   const view = `/api/media/file?name=${encodeURIComponent(name)}`;
   const save = `${view}&download=1`;
-  return `<figure class="gen-image"><img class="chat-image" src="${view}" alt="${escapeHtml(file)}"><a class="gen-download" href="${save}" download="${escapeHtml(file)}">Download</a></figure>`;
+  return `<figure class="gen-image"><button type="button" class="gen-open" data-full="${escapeHtml(view)}" data-alt="${escapeHtml(file)}"><img class="chat-image" src="${escapeHtml(view)}" alt="${escapeHtml(file)}" loading="lazy"></button><a class="gen-download" href="${escapeHtml(save)}" download="${escapeHtml(file)}">Download</a></figure>`;
+}
+
+function imageGroup(names) {
+  const cards = names.map((name) => imageCard(name)).join("");
+  if (names.length < 2) return `<div class="gen-single">${cards}</div>`;
+  const files = encodeURIComponent(names.join(","));
+  return `<div class="gen-grid">${cards}</div><p class="gen-zip"><a class="gen-download gen-download-all" href="/api/media/zip?files=${files}">Download all (.zip)</a></p>`;
+}
+
+function renderImageRuns(text) {
+  const pattern = /\[\[civitai-image:(\d{4}-\d{2}-\d{2}\/[A-Za-z0-9._-]+)\]\]|\[\[herdz-image:([A-Za-z0-9_./-]+)\]\]/g;
+  let html = "";
+  let cursor = 0;
+  let run = [];
+  let runFrom = 0;
+  let previousEnd = 0;
+  const flush = (end) => {
+    if (!run.length) return;
+    html += text.slice(cursor, runFrom);
+    html += imageGroup(run);
+    cursor = end;
+    run = [];
+  };
+  let match = pattern.exec(text);
+  while (match) {
+    const between = text.slice(previousEnd, match.index);
+    if (run.length && between.trim()) flush(previousEnd);
+    if (!run.length) runFrom = match.index;
+    run.push(match[1] ? `civitai/${match[1]}` : match[2]);
+    previousEnd = pattern.lastIndex;
+    match = pattern.exec(text);
+  }
+  flush(previousEnd);
+  return html + text.slice(cursor);
+}
+
+function openLightbox(src, alt) {
+  let box = document.getElementById("lightbox");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "lightbox";
+    box.className = "lightbox";
+    box.hidden = true;
+    box.innerHTML = '<button type="button" class="lightbox-close">Close</button><img alt="">';
+    box.addEventListener("click", (event) => {
+      if (event.target === box || event.target.closest(".lightbox-close")) box.hidden = true;
+    });
+    document.body.appendChild(box);
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && box && !box.hidden) box.hidden = true;
+    });
+  }
+  const image = box.querySelector("img");
+  image.src = src;
+  image.alt = alt || "Image";
+  box.hidden = false;
 }
 
 function renderMarkdown(text) {
@@ -250,13 +306,11 @@ function renderMarkdown(text) {
   const blocks = escaped.split(/```/);
   const rendered = blocks.map((block, index) => {
     if (index % 2 === 1) return `<pre><code>${block.replace(/^\w+\n/, "")}</code></pre>`;
-    return block
+    return renderImageRuns(block)
       .replace(/`([^`]+)`/g, "<code>$1</code>")
       .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-      .replace(/\[\[civitai-image:(\d{4}-\d{2}-\d{2}\/[A-Za-z0-9._-]+)\]\]/g, (_, name) => imageCard(`civitai/${name}`))
-      .replace(/\[\[herdz-image:([A-Za-z0-9_./-]+)\]\]/g, (_, name) => imageCard(name))
-      .replace(/\[\[herdz-zip:([A-Za-z0-9=&_.-]*)\]\]/g, (_, query) => `<p class="gen-zip"><a class="gen-download" href="/api/media/zip?${query}">Download all (.zip)</a></p>`)
-      .replace(/\[\[herdz-batch:([a-f0-9]{8,32})\]\]/g, (_, id) => `<aside class="gen-batch" data-batch="${id}"><p>Batch <span class="gen-batch-status">starting</span></p><a class="gen-download" href="/api/media/zip?batch=${id}">Download all (.zip)</a></aside>`);
+      .replace(/\[\[herdz-zip:([A-Za-z0-9=&_.-]*)\]\]/g, (_, query) => `<p class="gen-zip"><a class="gen-download gen-download-all" href="/api/media/zip?${query}">Download all (.zip)</a></p>`)
+      .replace(/\[\[herdz-batch:([a-f0-9]{8,32})\]\]/g, (_, id) => `<aside class="gen-batch" data-batch="${id}"><p>Batch <span class="gen-batch-status">starting</span></p><a class="gen-download gen-download-all" href="/api/media/zip?batch=${id}">Download all (.zip)</a></aside>`);
   }).join("");
   return typeof HerdzIntake !== "undefined" && HerdzIntake.decorateArtifacts
     ? HerdzIntake.decorateArtifacts(rendered)
@@ -3756,6 +3810,12 @@ $("transcript").addEventListener("scroll", () => {
 }, { passive: true });
 
 $("transcript").addEventListener("click", async (event) => {
+  const opener = event.target.closest(".gen-open");
+  if (opener) {
+    event.preventDefault();
+    openLightbox(opener.dataset.full || "", opener.dataset.alt || "");
+    return;
+  }
   const summary = event.target.closest(".swarm-summary");
   if (summary) {
     const block = summary.closest(".swarm-block");

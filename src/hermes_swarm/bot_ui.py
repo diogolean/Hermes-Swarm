@@ -2359,12 +2359,15 @@ class BotHandler(BaseHTTPRequestHandler):
         if home is None:
             raise BotUIError("no images to download")
         query = parse_qs(urlparse(self.path).query)
+        raw_files = (query.get("files") or [""])[0]
+        names = [part for part in raw_files.split(",") if part.strip()] if raw_files else None
         try:
             payload, filename = zip_images(
                 Path(home),
                 agent=(query.get("agent") or [""])[0],
                 day=(query.get("date") or [""])[0],
                 batch=(query.get("batch") or [""])[0],
+                files=names,
             )
         except MediaError as exc:
             raise BotUIError(str(exc)) from None

@@ -447,8 +447,14 @@ def test_zip_stays_inside_media_and_filters_the_batch(tmp_path):
     assert filename == "herdz-abc12345.zip"
     with zipfile.ZipFile(io.BytesIO(payload)) as archive:
         assert archive.namelist() == ["civitai/2026-12-16/a.jpg"]
+    selected, name = zip_images(tmp_path, files=["civitai/2026-12-16/a.jpg", "civitai/2026-12-16/b.jpg"])
+    assert name == "herdz-selection.zip"
+    with zipfile.ZipFile(io.BytesIO(selected)) as archive:
+        assert archive.namelist() == ["civitai/2026-12-16/a.jpg", "civitai/2026-12-16/b.jpg"]
     with pytest.raises(MediaError):
         resolve_media(tmp_path, "../secrets/hermes.env")
+    with pytest.raises(MediaError):
+        zip_images(tmp_path, files=["../secrets/hermes.env"])
 
 
 def test_media_zip_requires_a_session(tmp_path):
