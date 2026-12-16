@@ -245,7 +245,8 @@ function renderMarkdown(text) {
     if (index % 2 === 1) return `<pre><code>${block.replace(/^\w+\n/, "")}</code></pre>`;
     return block
       .replace(/`([^`]+)`/g, "<code>$1</code>")
-      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/\[\[civitai-image:(\d{4}-\d{2}-\d{2}\/[A-Za-z0-9._-]+)\]\]/g, (_, name) => `<img class="chat-image" src="/api/media/civitai/file?name=${name}" alt="Civitai image">`);
   }).join("");
   return typeof HerdzIntake !== "undefined" && HerdzIntake.decorateArtifacts
     ? HerdzIntake.decorateArtifacts(rendered)

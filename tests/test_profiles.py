@@ -33,6 +33,7 @@ KNOWN_TOOLSETS = {
     "computer_use",
     "kanban",
     "code_execution",
+    "civitai",
 }
 
 
@@ -40,6 +41,7 @@ def test_profiles_match_the_expected_set():
     profiles = iter_profiles()
     assert [profile.name for profile in profiles] == [
         "automation",
+        "civitai-expert",
         "developer",
         "general",
         "media",

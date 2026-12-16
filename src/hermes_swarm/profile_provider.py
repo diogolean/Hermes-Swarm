@@ -180,6 +180,83 @@ def copy_profile_gateway_key(home: Path, profile: str, gateway_key: str) -> None
         env_path.chmod(0o600)
 
 
+PROFILE_ENV_KEYS = ("CIVITAI_API_KEY",)
+
+
+def resolve_profile_env_key(home: Path, name: str) -> str:
+    """Read one synced key from the process environment or the home env files."""
+    if name not in PROFILE_ENV_KEYS:
+        return ""
+    value = os.environ.get(name, "").strip()
+    if value:
+        return value
+    root = home
+    for path in (root / ".env", root / "secrets" / "hermes.env"):
+        found = read_env_value(path, name)
+        if found:
+            return found
+    return ""
+
+
+def copy_profile_env_key(home: Path, profile: str, name: str, value: str) -> None:
+    """Copy one existing key when the profile ``.env`` does not have it.
+
+    Does not create or replace a key. Captain profiles are not opened.
+    """
+    if _excluded(profile) or name not in PROFILE_ENV_KEYS:
+        return
+    secret = (value or "").strip()
+    if not secret or "\n" in secret or "\r" in secret:
+        return
+    root = assert_profile_home(home)
+    folder = root / "profiles" / profile
+    if not folder.is_dir():
+        return
+    config = folder / "config.yaml"
+    if config.is_file() and secret in config.read_text(encoding="utf-8"):
+        return
+    env_path = folder / ".env"
+    if read_env_value(env_path, name):
+        return
+    from hermes_swarm.secret_files import write_secret_text
+
+    lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.is_file() else []
+    prefix = name + "="
+    kept = [line for line in lines if not line.startswith(prefix) and not line.startswith("export " + prefix)]
+    kept.append(prefix + secret)
+    write_secret_text(env_path, "\n".join(kept) + "\n")
+    if env_path.is_file():
+        try:
+            os.chown(env_path, 10000, 10000)
+        except OSError:
+            pass
+        env_path.chmod(0o600)
+
+
+def sync_profile_env_keys(home: Path) -> list[str]:
+    """Copy missing profile env keys. Values are not logged."""
+    root = assert_profile_home(home)
+    profiles = root / "profiles"
+    if not profiles.is_dir():
+        return []
+    names = []
+    for path in sorted(profiles.iterdir()):
+        if not path.is_dir() or not (path / "config.yaml").is_file() or _excluded(path.name):
+            continue
+        wrote = False
+        for name in PROFILE_ENV_KEYS:
+            secret = resolve_profile_env_key(root, name)
+            if not secret:
+                continue
+            before = read_env_value(path / ".env", name)
+            copy_profile_env_key(root, path.name, name, secret)
+            if not before and read_env_value(path / ".env", name):
+                wrote = True
+        if wrote:
+            names.append(path.name)
+    return names
+
+
 def sync_profile_gateway_keys(home: Path, gateway_key: str) -> list[str]:
     root = assert_profile_home(home)
     profiles = root / "profiles"

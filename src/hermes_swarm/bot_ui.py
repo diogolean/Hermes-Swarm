@@ -1211,6 +1211,9 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/attachments/file":
             self._guard(self._attachments_file)
             return
+        if path == "/api/media/civitai/file":
+            self._guard(self._civitai_file)
+            return
         if path == "/api/attachments/archive":
             self._guard(self._attachments_archive)
             return
@@ -2316,6 +2319,21 @@ class BotHandler(BaseHTTPRequestHandler):
                 add_step(home, profile, token, "cancel", "ok", detail="stopped by operator", secrets=self._run_log_secrets())
         self._json(200, {"ok": True, "id": token})
 
+    def _civitai_file(self) -> None:
+        from hermes_swarm.civitai_gen import CivitaiError, resolve_image
+
+        home = getattr(self, "hermes_home", None)
+        if home is None:
+            raise BotUIError("image not found")
+        query = parse_qs(urlparse(self.path).query)
+        name = (query.get("name") or [""])[0]
+        try:
+            path = resolve_image(Path(home), name)
+        except CivitaiError as exc:
+            raise BotUIError(str(exc)) from None
+        kind = "image/jpeg" if path.suffix.lower() in {".jpg", ".jpeg"} else "image/png"
+        self._send(200, path.read_bytes(), kind, extra={"Content-Disposition": f'inline; filename="{path.name}"'})
+
     def _artifact_file(self) -> None:
         from hermes_swarm.artifacts import ArtifactError, content_type, resolve_artifact
 
@@ -2936,10 +2954,13 @@ class BotHandler(BaseHTTPRequestHandler):
         session_key = session_key or f"panel:{profile or 'general'}"
         home = getattr(self, "hermes_home", None)
         if home is not None and profile and self.api_key:
-            from hermes_swarm.profile_provider import copy_profile_gateway_key
+            from hermes_swarm.profile_provider import copy_profile_env_key, copy_profile_gateway_key, resolve_profile_env_key
 
             try:
                 copy_profile_gateway_key(Path(home), profile, self.api_key)
+                civitai_key = resolve_profile_env_key(Path(home), "CIVITAI_API_KEY")
+                if civitai_key:
+                    copy_profile_env_key(Path(home), profile, "CIVITAI_API_KEY", civitai_key)
             except Exception:
                 pass
         secrets = self._run_log_secrets()
@@ -5804,12 +5825,17 @@ def main() -> None:
         directory = live_directory(store, sessions)
     key_file = Path(os.environ.get("HERMES_SWARM_API_KEY_FILE", "/srv/hermes/secrets/api-server-key"))
     home = Path(os.environ.get("HERMES_SWARM_HOME", "/srv/hermes"))
-    from hermes_swarm.profile_provider import resolve_gateway_api_key, sync_profile_gateway_keys
+    from hermes_swarm.profile_provider import resolve_gateway_api_key, sync_profile_env_keys, sync_profile_gateway_keys
 
     api_key = resolve_gateway_api_key(home, key_file)
     if os.environ.get("HERMES_SWARM_BOT_LIVE") == "1" and api_key:
         try:
             sync_profile_gateway_keys(home, api_key)
+        except Exception:
+            pass
+    if os.environ.get("HERMES_SWARM_BOT_LIVE") == "1":
+        try:
+            sync_profile_env_keys(home)
         except Exception:
             pass
     if os.environ.get("HERMES_SWARM_BOT_LIVE") == "1":

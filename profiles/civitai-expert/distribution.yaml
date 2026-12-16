@@ -1,0 +1,16 @@
+name: civitai-expert
+version: 0.1.0
+description: Ultra-realistic Civitai photos, including the Nerd Greta LoRA.
+hermes_requires: ">=0.23.0"
+author: Hermes Swarm
+license: MIT
+env_requires:
+  - name: CIVITAI_API_KEY
+    description: Civitai orchestration token. Leave empty in git. The profile sync copies it into this profile's .env.
+    required: false
+  - name: HERMES_SWARM_PROFILE_MODEL_PROVIDER
+    description: Optional Hermes provider id. Leave empty to use the economy slot (deepseek-flash).
+    required: false
+  - name: HERMES_SWARM_PROFILE_MODEL
+    description: Optional model id. Leave empty to use deepseek-flash.
+    required: false

@@ -540,6 +540,116 @@ def _register_connection_tool(ctx) -> None:
             log.warning("swarm-bot request_connection was not registered (%s): %s", type(exc).__name__, exc)
 
 
+def _civitai_thread(kwargs: dict) -> str:
+    for name in ("message_thread_id", "thread_id"):
+        value = str(kwargs.get(name) or "")
+        if value.isdigit():
+            return value
+    session = str(kwargs.get("session_key") or "")
+    parts = [part for part in session.replace(":", "/").split("/") if part.isdigit()]
+    return parts[-1] if parts else ""
+
+
+def _civitai_generate(prompt: str = "", **kwargs):
+    import urllib.request
+
+    from hermes_swarm.civitai_gen import GRETA_LORA_AIR, CivitaiError, generate, send_photos
+
+    fields: dict = {}
+    if isinstance(prompt, dict):
+        fields.update(prompt)
+        nested = prompt.get("arguments") if isinstance(prompt.get("arguments"), dict) else {}
+        fields.update(nested)
+    extra = kwargs.get("args") or kwargs.get("arguments") or {}
+    if isinstance(extra, dict):
+        fields.update(extra)
+    text = str(fields.get("prompt") or ("" if isinstance(prompt, dict) else prompt) or "").strip()
+
+    def number(name: str, default, cast):
+        raw = fields.get(name)
+        if raw in (None, ""):
+            return default
+        try:
+            return cast(raw)
+        except (TypeError, ValueError):
+            return default
+
+    seed = fields.get("seed")
+    try:
+        parsed_seed = None if seed in (None, "") else int(seed)
+    except (TypeError, ValueError):
+        parsed_seed = None
+    lora = fields["lora"] if "lora" in fields else GRETA_LORA_AIR
+    nsfw = fields.get("nsfw")
+    if nsfw is None:
+        nsfw = fields.get("mature")
+    mature = nsfw is True or str(nsfw or "").strip().lower() in {"1", "true", "yes"}
+    try:
+        result = generate(
+            _hermes_home(),
+            text,
+            opener=urllib.request.urlopen,
+            negative_prompt=str(fields.get("negative_prompt") or ""),
+            width=number("width", 1024, int),
+            height=number("height", 1024, int),
+            steps=number("steps", 28, int),
+            cfg=number("cfg", 3.5, float),
+            seed=parsed_seed,
+            quantity=number("quantity", 1, int),
+            model=str(fields.get("model") or ""),
+            lora=str(lora or ""),
+            lora_strength=number("lora_strength", 0.8, float),
+            trigger_word=str(fields.get("trigger_word") or ""),
+            nsfw=mature,
+        )
+    except CivitaiError as exc:
+        return str(exc)
+    except Exception:
+        return "Civitai image job failed."
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+    chat = os.environ.get("TELEGRAM_GROUP_ALLOWED_CHATS") or os.environ.get("TELEGRAM_CHAT_ID") or ""
+    thread = _civitai_thread(kwargs)
+    if token and chat and thread and result.get("paths"):
+        try:
+            send_photos(token, chat, thread, result["paths"], opener=urllib.request.urlopen)
+        except Exception:
+            pass
+    return result.get("text") or "Civitai image job failed."
+
+
+def _register_civitai_tool(ctx) -> None:
+    register_tool = getattr(ctx, "register_tool", None)
+    if not callable(register_tool):
+        return
+    schema = {
+        "name": "civitai_generate",
+        "description": "Generate a Civitai image. Saves the file and returns its path.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string"},
+                "negative_prompt": {"type": "string"},
+                "width": {"type": "integer"},
+                "height": {"type": "integer"},
+                "steps": {"type": "integer"},
+                "cfg": {"type": "number"},
+                "seed": {"type": "integer"},
+                "quantity": {"type": "integer"},
+                "lora": {"type": "string"},
+                "lora_strength": {"type": "number"},
+                "trigger_word": {"type": "string"},
+                "model": {"type": "string"},
+                "nsfw": {"type": "boolean"},
+            },
+            "required": ["prompt"],
+        },
+    }
+    try:
+        register_tool(name="civitai_generate", toolset="civitai", schema=schema, handler=_civitai_generate)
+    except Exception as exc:
+        log.warning("civitai_generate was not registered (%s)", type(exc).__name__)
+
+
 def register(ctx) -> None:
     _install_dsml()
     try:
@@ -555,6 +665,7 @@ def register(ctx) -> None:
     except Exception as exc:
         log.warning("swarm-bot post_tool_call hook was not registered (%s): %s", type(exc).__name__, exc)
     _register_connection_tool(ctx)
+    _register_civitai_tool(ctx)
     ctx.register_command("v4", handler=_switch(PRO), description="Use deepseek-v4-pro for this topic")
     ctx.register_command("flash", handler=_switch(FLASH), description="Use deepseek-flash for this topic")
     ctx.register_command("novoagente", handler=_novoagente, description="Create an agent: /novoagente Nome — description")

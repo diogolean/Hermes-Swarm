@@ -104,6 +104,11 @@ def install_on_host(
     gateway = resolve_gateway_api_key(home, key_file if key_file.is_file() else None)
     if gateway:
         copy_profile_gateway_key(home, agent.id, gateway)
+    from hermes_swarm.profile_provider import copy_profile_env_key, resolve_profile_env_key
+
+    civitai_key = resolve_profile_env_key(home, "CIVITAI_API_KEY")
+    if civitai_key:
+        copy_profile_env_key(home, agent.id, "CIVITAI_API_KEY", civitai_key)
 
 
 def ensure_forum_topic(agent: Agent, *, token: str, chat_id: str, opener=None) -> str:
