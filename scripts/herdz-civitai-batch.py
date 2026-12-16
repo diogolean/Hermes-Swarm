@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """Submit a list of Civitai prompts with no model call.
 
+Each prompt should start with the fixed Greta description unless the operator
+asked to change her look: Nerd Greta, This is a photograph of a young adult
+woman with fair skin and freckles, brown hair tied in a messy bun, wearing
+black rectangular thick-rimmed glasses, curvy figure with a large bust, slim
+waist and wide hips with a full round butt. The submit path adds that sentence
+when it is missing. For a full body, include: full length photo, head to toe, feet visible.
+
 Reads CIVITAI_API_KEY from the environment. Does not print it.
 
     PYTHONPATH=src python3 scripts/herdz-civitai-batch.py --home /srv/hermes --prompts prompts.json --buzz-cap 40

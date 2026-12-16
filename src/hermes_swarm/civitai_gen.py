@@ -20,6 +20,18 @@ from urllib.request import Request
 # Private LoRA "Nerd Greta" (model 3069343, version 3495582) on Z-Image Turbo.
 GRETA_LORA_AIR = "urn:air:zimageturbo:lora:civitai:3069343@3495582"
 DEFAULT_TRIGGER = "Nerd Greta"
+GRETA_DESCRIPTION = (
+    "Nerd Greta, This is a photograph of a young adult woman with fair skin and freckles, "
+    "brown hair tied in a messy bun, wearing black rectangular thick-rimmed glasses, "
+    "curvy figure with a large bust, slim waist and wide hips with a full round butt,"
+)
+FULL_BODY_FRAMING = "full length photo, head to toe, feet visible"
+BATCH_PROMPT_GUIDE = (
+    "Write each prompt yourself, then submit the list with no further model calls. "
+    "Start every prompt with the fixed Greta description unless the operator asked to change her look: "
+    f"{GRETA_DESCRIPTION} Then the scene. "
+    f"When the operator asks for a full body, include '{FULL_BODY_FRAMING}' in every prompt."
+)
 ORCHESTRATION = "https://orchestration.civitai.com"
 KEY_NAME = "CIVITAI_API_KEY"
 _FAILED = {"failed", "expired", "canceled"}
@@ -584,11 +596,18 @@ def _trigger(explicit: str) -> str:
 
 def _with_trigger(prompt: str, word: str, use_lora: bool) -> str:
     text = (prompt or "").strip()
-    if not use_lora or not word:
+    if not use_lora:
         return text
-    if word.lower() in text.lower():
+    lowered = text.lower()
+    if "this is a photograph of a young adult woman" in lowered or "curvy figure with a large bust" in lowered:
         return text
-    return f"{word}, {text}"
+    scene = text
+    lead = (word or DEFAULT_TRIGGER).lower()
+    if lowered.startswith(lead):
+        scene = text[len(lead) :].lstrip(" ,")
+    if not scene:
+        return GRETA_DESCRIPTION.rstrip(",")
+    return f"{GRETA_DESCRIPTION} {scene}"
 
 
 def _is_flux(model: str) -> bool:

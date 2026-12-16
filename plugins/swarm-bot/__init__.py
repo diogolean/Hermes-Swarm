@@ -718,9 +718,11 @@ def _register_civitai_tool(ctx) -> None:
             "required": ["prompt"],
         },
     }
+    from hermes_swarm.civitai_gen import BATCH_PROMPT_GUIDE
+
     batch_schema = {
         "name": "civitai_batch",
-        "description": "Submit a list of prompts to Civitai one by one. No extra model calls. Stops at the Buzz cap.",
+        "description": BATCH_PROMPT_GUIDE + " Stops at the Buzz cap.",
         "parameters": {
             "type": "object",
             "properties": {

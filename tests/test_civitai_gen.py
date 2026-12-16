@@ -75,7 +75,15 @@ def test_request_body_is_zimage_and_clamps_quantity():
     assert payload["negativePrompt"] == "blur"
     assert payload["seed"] == 7
     assert payload["loras"] == {GRETA_LORA_AIR: 1.0}
-    assert payload["prompt"].startswith("Nerd Greta, ")
+    assert payload["prompt"].startswith("Nerd Greta, This is a photograph of a young adult woman")
+    assert "curvy figure with a large bust" in payload["prompt"]
+    assert payload["prompt"].endswith("standing by a window in afternoon light")
+    kept = text_to_image_request(
+        prompt="Nerd Greta, This is a photograph of a young adult woman with fair skin and freckles, short hair, no glasses, slim figure, on a roof",
+    )[1]["steps"][0]["input"]["prompt"]
+    assert kept.startswith("Nerd Greta, This is a photograph of a young adult woman with fair skin")
+    assert "slim figure" in kept
+    assert kept.count("This is a photograph") == 1
     assert "urn:air:flux" not in json.dumps(body)
     turbo_url, turbo = text_to_image_request(prompt="Nerd Greta on a platform", model="turbo", quantity=0, lora="")
     assert "whatif" not in turbo_url
@@ -254,6 +262,19 @@ def test_civitai_expert_is_not_a_captain_profile():
     assert "civitai_batch" in plugin
     assert "civitai_zip" in plugin
     assert "messy bun" in soul
+    assert "young adult woman" in soul
+    assert "curvy figure with a large bust, slim waist and wide hips with a full round butt" in soul
+    assert "full length photo, head to toe, feet visible" in soul
+    skill = (root / "skills" / "civitai-photo" / "SKILL.md").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src" / "hermes_swarm" / "civitai_gen.py").read_text(encoding="utf-8")
+    script = (Path(__file__).resolve().parents[1] / "scripts" / "herdz-civitai-batch.py").read_text(encoding="utf-8")
+    assert "curvy figure with a large bust" in skill
+    assert "full length photo, head to toe, feet visible" in skill
+    assert "curvy figure with a large bust" in source
+    assert "FULL_BODY_FRAMING" in source
+    assert "curvy figure with a large bust" in script
+    assert "full length photo, head to toe, feet visible" in script
+    assert "BATCH_PROMPT_GUIDE" in plugin
     assert "Z-Image Turbo" in soul
     assert "captain" not in config
     assert "civitai" in config
