@@ -232,6 +232,10 @@ def generate(
     lines.extend(markers)
     if cost:
         lines.append(f"Buzz cost: {cost}")
+    if markers and not batch:
+        from hermes_swarm.media_library import publish_chat
+
+        publish_chat(Path(home), agent, "\n".join(markers), kind="image")
     return {"paths": paths, "markers": markers, "buzz": cost, "text": "\n".join(lines)}
 
 
@@ -297,11 +301,13 @@ def run_batch(
             record["error"] = str(result["error"])
             break
         spent += _number(result.get("buzz"))
-        record["buzz"] = str(spent)
+        record["buzz"] = _buzz_label(spent)
         record["done"] = index + 1
-        record["files"] = list(record["files"]) + [_relative(path) for path in result.get("paths") or []]
+        fresh = [_relative(path) for path in result.get("paths") or []]
+        record["files"] = list(record["files"]) + fresh
         record["status"] = "running"
         write_batch(Path(home), record)
+        _announce_batch(Path(home), agent, ident, record, fresh)
         if index + 1 < len(rows) and spent < cap:
             sleeper(pause)
     else:
@@ -310,13 +316,42 @@ def run_batch(
         record["status"] = "done"
     write_batch(Path(home), record)
     marker = zip_marker(agent=agent, batch=ident)
-    record["text"] = (
+    from hermes_swarm.media_library import publish_chat
+
+    closing = (
         f"Batch {ident} {record['status']}. {record['done']} of {record['total']} images. "
         f"Buzz {record['buzz']} of {record['buzz_cap']}.\n{marker}"
     )
     if record["error"]:
-        record["text"] = record["error"] + "\n" + record["text"]
+        closing = record["error"] + "\n" + closing
+    publish_chat(
+        Path(home),
+        agent,
+        closing,
+        kind="batch",
+        key=f"batch:{ident}:done",
+        fields={"batch": ident, "done": record["done"], "total": record["total"], "buzz": record["buzz"], "status": record["status"]},
+    )
+    record["text"] = closing
     return record
+
+
+def _announce_batch(home: Path, agent: str, batch_id: str, record: dict, files: list[str]) -> None:
+    from hermes_swarm.media_library import publish_chat
+
+    fields = {
+        "batch": batch_id,
+        "done": record["done"],
+        "total": record["total"],
+        "buzz": record["buzz"],
+        "status": record["status"],
+    }
+    publish_chat(home, agent, "", kind="progress", fields=fields)
+    for relative in files:
+        if not relative:
+            continue
+        note = f"[[herdz-image:{relative}]]\n{record['done']}/{record['total']} · {record['buzz']} Buzz"
+        publish_chat(home, agent, note, kind="image", key=f"batch:{batch_id}:{relative}", fields=fields)
 
 
 def _batch_one(home, prompt, *, opener, agent, batch, model, lora, retries, pause, sleeper) -> dict:
@@ -344,6 +379,13 @@ def _batch_one(home, prompt, *, opener, agent, batch, model, lora, retries, paus
 def _permanent(message: str) -> bool:
     low = message.lower()
     return any(word in low for word in ("not enough buzz", "withheld", "moderation", "not connected", "prompt is required"))
+
+
+def _buzz_label(value: object) -> str:
+    number = _number(value)
+    if number == int(number):
+        return str(int(number))
+    return str(number)
 
 
 def _number(value: object) -> float:

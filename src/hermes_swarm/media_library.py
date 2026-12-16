@@ -186,6 +186,78 @@ def read_batch(home: Path, batch_id: str) -> dict:
     }
 
 
+def publish_chat(home: Path, agent: str, text: str, *, kind: str, key: str = "", fields: dict | None = None) -> dict:
+    """Record a live chat event. Persisted notes survive a reload. Captain is skipped."""
+    if _captain(agent) or not _token(agent):
+        return {}
+    message_id = ""
+    if key and text.strip():
+        message_id = _save_note(Path(home), agent, text.strip(), key)
+    event = {
+        "seq": time.time_ns(),
+        "agent": agent,
+        "kind": kind if kind in {"image", "progress", "batch"} else "progress",
+        "text": text.strip(),
+        "message_id": message_id,
+        "persisted": bool(message_id),
+    }
+    if fields:
+        for name in ("batch", "done", "total", "buzz", "status"):
+            if name in fields:
+                event[name] = fields[name]
+    _append_live(Path(home), agent, event)
+    return event
+
+
+def read_live(home: Path, agent: str, since: int = 0, *, backlog: bool = True) -> tuple[int, list[dict]]:
+    if _captain(agent) or not _token(agent):
+        return since, []
+    path = _live_path(home, agent)
+    latest = since
+    rows: list[dict] = []
+    if not path.is_file():
+        return latest, rows
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(row, dict) or str(row.get("agent") or "") != agent:
+            continue
+        seq = int(row.get("seq") or 0)
+        latest = max(latest, seq)
+        if backlog and seq > since:
+            rows.append(row)
+    if not backlog:
+        return latest, []
+    return latest, rows
+
+
+def _save_note(home: Path, agent: str, text: str, key: str) -> str:
+    from hermes_swarm.bot_agents import Agent, load_store
+    from hermes_swarm.hermes_transcript import append_assistant_note, db_for_profile, resolve_chat_target
+
+    store = home / "swarm-bot" / "agents.json"
+    found = load_store(store).get(agent) if store.is_file() else None
+    record = found or Agent(id=agent, name=agent, description="", instructions="")
+    profile, session_id = resolve_chat_target(home, record)
+    database = db_for_profile(home, profile)
+    return append_assistant_note(database, session_id, text, key=key)
+
+
+def _append_live(home: Path, agent: str, event: dict) -> None:
+    path = _live_path(home, agent)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(event, ensure_ascii=True) + "\n")
+
+
+def _live_path(home: Path, agent: str) -> Path:
+    return Path(home) / "media" / "live" / f"{agent}.jsonl"
+
+
 def zip_marker(*, agent: str = "", day: str = "", batch: str = "") -> str:
     parts = []
     if agent and _token(agent):

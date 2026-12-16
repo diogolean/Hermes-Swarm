@@ -282,6 +282,92 @@ def test_civitai_expert_is_not_a_captain_profile():
     assert 'name="civitai_generate"' in plugin
 
 
+def test_batch_posts_each_image_into_chat_history(tmp_path, monkeypatch):
+    import sqlite3
+
+    from hermes_swarm.civitai_gen import run_batch
+    from hermes_swarm.media_library import publish_chat, read_live
+
+    monkeypatch.setenv("CIVITAI_API_KEY", "cv-key-1")
+
+    def opener(request, timeout=30):
+        del timeout
+        if request.full_url.startswith("https://images.example/"):
+            return _Body(b"\xff\xd8\xffok")
+        return _Body(
+            json.dumps(
+                {
+                    "status": "succeeded",
+                    "cost": {"total": 10},
+                    "steps": [{"output": {"images": [{"url": "https://images.example/a.jpg"}]}}],
+                }
+            )
+        )
+
+    result = run_batch(tmp_path, ["one", "two"], opener=opener, buzz_cap=30, pause=0, sleeper=lambda _seconds: None)
+    database = tmp_path / "profiles" / "civitai-expert" / "state.db"
+    rows = sqlite3.connect(database).execute("select content from messages where role = 'assistant' order by id").fetchall()
+    texts = [row[0] for row in rows]
+    assert sum("[[herdz-image:" in text for text in texts) == 2
+    assert any("1/2 · 10 Buzz" in text for text in texts)
+    assert any("[[herdz-zip:" in text and "2 of 2" in text for text in texts)
+    assert result["status"] == "done"
+    cursor, events = read_live(tmp_path, "civitai-expert", 0)
+    assert any(event["kind"] == "image" and event["persisted"] for event in events)
+    assert any(event["kind"] == "batch" for event in events)
+    latest, empty = read_live(tmp_path, "civitai-expert", 0, backlog=False)
+    assert empty == []
+    assert latest == cursor
+    again = publish_chat(
+        tmp_path,
+        "civitai-expert",
+        texts[0],
+        kind="image",
+        key=f"batch:{result['id']}:{result['files'][0]}",
+    )
+    count = sqlite3.connect(database).execute("select count(*) from messages").fetchone()[0]
+    assert count == 3
+    assert again["message_id"]
+    assert publish_chat(tmp_path, "captain-first-mate", "no", kind="image", key="secret") == {}
+    assert not (tmp_path / "profiles" / "captain-first-mate").exists()
+
+
+def test_media_live_poll_requires_a_session(tmp_path):
+    import threading
+    import urllib.error
+    import urllib.request
+
+    from hermes_swarm.bot_ui import AgentDirectory, make_server
+    from hermes_swarm.media_library import publish_chat
+
+    publish_chat(tmp_path, "civitai-expert", "[[herdz-image:civitai/2026-12-16/a.jpg]]\n1/1 · 10 Buzz", kind="image", key="batch:abc12345:a")
+    directory = AgentDirectory(tmp_path / "agents.json", tmp_path / "sessions.json", hermes_home=tmp_path)
+    server = make_server("127.0.0.1", 0, directory, "ui-pass", b"session-secret", "http://127.0.0.1:9", "", hermes_home=tmp_path)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    try:
+        with pytest.raises(urllib.error.HTTPError) as denied:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/api/media/live?agent=civitai-expert&poll=1", timeout=5)
+        assert denied.value.code == 401
+        login = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/login",
+            data=json.dumps({"username": "diogo", "password": "ui-pass"}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(login, timeout=5) as response:
+            cookie = (response.headers.get("Set-Cookie") or "").split(";", 1)[0]
+        poll = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/media/live?agent=civitai-expert&poll=1&since=1",
+            headers={"Cookie": cookie},
+        )
+        with urllib.request.urlopen(poll, timeout=5) as response:
+            payload = json.loads(response.read().decode())
+        assert any("[[herdz-image:" in event["text"] for event in payload["events"])
+    finally:
+        server.shutdown()
+
+
 def test_cost_total_wins_over_other_buzz_fields():
     from hermes_swarm.civitai_gen import buzz_cost
 

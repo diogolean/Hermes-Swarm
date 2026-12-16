@@ -625,7 +625,6 @@ def _civitai_batch(prompts=None, **kwargs):
     import uuid
 
     from hermes_swarm.civitai_gen import CivitaiError, run_batch
-    from hermes_swarm.media_library import zip_marker
 
     fields: dict = {}
     if isinstance(prompts, dict):
@@ -663,11 +662,7 @@ def _civitai_batch(prompts=None, **kwargs):
             return
 
     threading.Thread(target=work, daemon=True).start()
-    try:
-        marker = zip_marker(agent="civitai-expert", batch=ident)
-    except Exception:
-        marker = ""
-    return f"Batch {ident} started. {len(rows)} prompts, Buzz cap {cap}.\n[[herdz-batch:{ident}]]\n{marker}".strip()
+    return f"Batch {ident} started. {len(rows)} prompts, Buzz cap {cap}.\n[[herdz-batch:{ident}]]"
 
 
 def _civitai_zip(agent: str = "", **kwargs):

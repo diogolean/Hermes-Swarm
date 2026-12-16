@@ -494,6 +494,59 @@ def bind_thread(db: Path, session_id: str, agent_id: str, chat_id: str, thread_i
         return
 
 
+def append_assistant_note(db: Path, session_id: str, text: str, *, key: str = "") -> str:
+    """Store one assistant message. A repeated key does not insert again."""
+    body = (text or "").strip()
+    if not body or not session_id or "captain-first-mate" in db.parts:
+        return ""
+    db.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with _write_conn(db) as connection:
+            existing = connection.execute(
+                "select name from sqlite_master where type = 'table' and name = 'messages'"
+            ).fetchone()
+            if not existing:
+                connection.execute(
+                    "create table messages ("
+                    "id integer primary key autoincrement, session_id text, role text, "
+                    "content text, timestamp real, active integer, platform_message_id text)"
+                )
+            columns = _columns(connection, "messages")
+            if key and "platform_message_id" in columns:
+                found = connection.execute(
+                    "select id from messages where session_id = ? and role = 'assistant' and platform_message_id = ? limit 1",
+                    (session_id, key),
+                ).fetchone()
+                if found:
+                    return str(found[0])
+            if "content" in columns:
+                found = connection.execute(
+                    "select id from messages where session_id = ? and role = 'assistant' and content = ? limit 1",
+                    (session_id, body),
+                ).fetchone()
+                if found:
+                    return str(found[0])
+            payload = {
+                "session_id": session_id,
+                "role": "assistant",
+                "content": body,
+                "timestamp": time.time(),
+                "active": 1,
+            }
+            if key and "platform_message_id" in columns:
+                payload["platform_message_id"] = key
+            names = [name for name in payload if name in columns]
+            connection.execute(
+                f"insert into messages ({', '.join(names)}) values ({', '.join('?' for _ in names)})",
+                tuple(payload[name] for name in names),
+            )
+            message_id = str(connection.execute("select last_insert_rowid()").fetchone()[0])
+            connection.commit()
+    except sqlite3.Error:
+        return ""
+    return message_id
+
+
 def append_turn(
     db: Path,
     session_id: str,

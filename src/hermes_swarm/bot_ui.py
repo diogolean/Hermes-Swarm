@@ -1223,6 +1223,9 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/media/batch":
             self._guard(self._media_batch)
             return
+        if path == "/api/media/live":
+            self._guard(self._media_live)
+            return
         if path == "/api/attachments/archive":
             self._guard(self._attachments_archive)
             return
@@ -2371,6 +2374,48 @@ class BotHandler(BaseHTTPRequestHandler):
             "application/zip",
             extra={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
+
+    def _media_live(self) -> None:
+        from hermes_swarm.media_library import read_live
+
+        home = getattr(self, "hermes_home", None)
+        if home is None:
+            raise BotUIError("agent is required")
+        query = parse_qs(urlparse(self.path).query)
+        agent = (query.get("agent") or [""])[0]
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,48}", agent):
+            raise BotUIError("agent is required")
+        since_raw = (query.get("since") or [""])[0]
+        backlog = bool(since_raw)
+        since = int(since_raw) if since_raw.isdigit() else 0
+        if (query.get("poll") or [""])[0] == "1":
+            cursor, events = read_live(Path(home), agent, since, backlog=backlog)
+            self._json(200, {"since": cursor, "events": events})
+            return
+        cursor, events = read_live(Path(home), agent, since, backlog=backlog)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-transform")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            for event in events:
+                name = str(event.get("kind") or "progress")
+                if name not in {"image", "progress", "batch"}:
+                    name = "progress"
+                body = json.dumps(event, ensure_ascii=False)
+                self.wfile.write(f"event: {name}\ndata: {body}\n\n".encode())
+                cursor = max(cursor, int(event.get("seq") or 0))
+            self.wfile.flush()
+            events = []
+            time.sleep(0.4)
+            cursor, events = read_live(Path(home), agent, cursor, backlog=True)
+        self.wfile.write(f"event: ping\ndata: {json.dumps({'since': cursor})}\n\n".encode())
+        self.wfile.flush()
+        self.close_connection = True
 
     def _media_batch(self) -> None:
         from hermes_swarm.media_library import MediaError, read_batch

@@ -1492,6 +1492,7 @@ function drawTranscript({ preserveScroll, prevHeight, prevTop } = {}) {
   hydrateSwarms();
   hydrateCouncils();
   hydrateBatches();
+  ensureMediaLive();
   syncChatTurnWidths();
   if (preserveScroll && prevHeight != null) {
     const box = $("transcript");
@@ -1499,6 +1500,117 @@ function drawTranscript({ preserveScroll, prevHeight, prevTop } = {}) {
   } else {
     scrollTranscriptToEnd();
   }
+}
+
+const mediaSince = {};
+let mediaLiveOn = false;
+
+function ensureMediaLive() {
+  if (mediaLiveOn) return;
+  mediaLiveOn = true;
+  const step = async () => {
+    const wait = document.hidden ? 3000 : 250;
+    try {
+      if (state.current) {
+        if (document.hidden) await pullMediaLive();
+        else await streamMediaLive();
+      }
+    } catch (error) {
+      try {
+        await pullMediaLive();
+      } catch (ignored) {
+        return;
+      }
+    } finally {
+      window.setTimeout(step, wait);
+    }
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) pullMediaLive().catch(() => {});
+  });
+  step();
+}
+
+async function pullMediaLive() {
+  const agent = state.current;
+  if (!agent) return;
+  const since = mediaSince[agent];
+  const data = await api(`/api/media/live?agent=${encodeURIComponent(agent)}&poll=1${since ? `&since=${since}` : ""}`);
+  if (data && data.since) mediaSince[agent] = data.since;
+  for (const event of (data && data.events) || []) applyLiveEvent(event);
+}
+
+async function streamMediaLive() {
+  const agent = state.current;
+  if (!agent) return;
+  const since = mediaSince[agent];
+  const response = await fetch(`/api/media/live?agent=${encodeURIComponent(agent)}${since ? `&since=${since}` : ""}`, {
+    credentials: "same-origin",
+    headers: { Accept: "text/event-stream" },
+  });
+  if (!response.ok || !response.body) {
+    await pullMediaLive();
+    return;
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (true) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    buffer += decoder.decode(chunk.value, { stream: true });
+    let split = buffer.indexOf("\n\n");
+    while (split >= 0) {
+      applyLiveBlock(buffer.slice(0, split));
+      buffer = buffer.slice(split + 2);
+      split = buffer.indexOf("\n\n");
+    }
+  }
+}
+
+function applyLiveBlock(raw) {
+  if (!raw.trim() || raw.trim().startsWith(":")) return;
+  let name = "message";
+  const dataLines = [];
+  for (const line of raw.split("\n")) {
+    if (line.startsWith("event:")) name = line.slice(6).trim();
+    else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+  }
+  if (!dataLines.length) return;
+  let payload = {};
+  try {
+    payload = JSON.parse(dataLines.join("\n"));
+  } catch (error) {
+    return;
+  }
+  if (name === "ping") {
+    if (payload.since && state.current) mediaSince[state.current] = payload.since;
+    return;
+  }
+  payload.kind = payload.kind || name;
+  if (payload.seq && state.current) mediaSince[state.current] = payload.seq;
+  applyLiveEvent(payload);
+}
+
+function applyLiveEvent(event) {
+  if (!event || (event.agent && event.agent !== state.current)) return;
+  if (event.batch) {
+    const status = document.querySelector(`.gen-batch[data-batch="${event.batch}"] .gen-batch-status`);
+    if (status) status.textContent = `${event.done || 0}/${event.total || 0} · ${event.buzz || "0"} Buzz`;
+  }
+  const text = String(event.text || "").trim();
+  if (!text) return;
+  const marker = text.split("\n").find((line) => line.startsWith("[["));
+  if (marker && chatHistory().some((item) => (item.text || "").includes(marker))) return;
+  const pending = chatHistory().find((item) => item.role === "assistant" && item.pending);
+  if (pending && !event.persisted) {
+    pending.text = `${pending.text || ""}\n${text}`.trim();
+    drawTranscript({ preserveScroll: true });
+    return;
+  }
+  state.transcript = chatHistory().concat([{ role: "assistant", text, id: event.message_id || "" }]);
+  drawTranscript();
+  scrollTranscriptToEnd();
 }
 
 function hydrateBatches() {
