@@ -580,27 +580,29 @@ def _civitai_generate(prompt: str = "", **kwargs):
     except (TypeError, ValueError):
         parsed_seed = None
     lora = fields["lora"] if "lora" in fields else GRETA_LORA_AIR
-    nsfw = fields.get("nsfw")
-    if nsfw is None:
-        nsfw = fields.get("mature")
-    mature = nsfw is True or str(nsfw or "").strip().lower() in {"1", "true", "yes"}
+
+    def flag(name: str) -> bool:
+        raw = fields.get(name)
+        return raw is True or str(raw or "").strip().lower() in {"1", "true", "yes"}
+
     try:
         result = generate(
             _hermes_home(),
             text,
             opener=urllib.request.urlopen,
             negative_prompt=str(fields.get("negative_prompt") or ""),
-            width=number("width", 1024, int),
-            height=number("height", 1024, int),
-            steps=number("steps", 28, int),
-            cfg=number("cfg", 3.5, float),
+            width=number("width", None, int),
+            height=number("height", None, int),
+            steps=number("steps", None, int),
+            cfg=number("cfg", None, float),
             seed=parsed_seed,
             quantity=number("quantity", 1, int),
-            model=str(fields.get("model") or ""),
+            model=str(fields.get("model") or "base"),
             lora=str(lora or ""),
-            lora_strength=number("lora_strength", 0.8, float),
+            lora_strength=number("lora_strength", 1.0, float),
             trigger_word=str(fields.get("trigger_word") or ""),
-            nsfw=mature,
+            preview=flag("preview"),
+            allow_mature=flag("allow_mature") or flag("nsfw"),
         )
     except CivitaiError as exc:
         return str(exc)
@@ -638,8 +640,9 @@ def _register_civitai_tool(ctx) -> None:
                 "lora": {"type": "string"},
                 "lora_strength": {"type": "number"},
                 "trigger_word": {"type": "string"},
-                "model": {"type": "string"},
-                "nsfw": {"type": "boolean"},
+                "model": {"type": "string", "description": "Z-Image base or turbo. A flux AIR urn selects the optional FLUX path."},
+                "preview": {"type": "boolean", "description": "Return a Buzz estimate and do not run the job."},
+                "allow_mature": {"type": "boolean", "description": "Set allowMatureContent. Default false."},
             },
             "required": ["prompt"],
         },

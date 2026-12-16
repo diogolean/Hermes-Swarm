@@ -17,7 +17,7 @@ Ultra-realistic Civitai photos. The default model is deepseek-flash.
 
 Set `CIVITAI_API_KEY` in the Hermes home environment or `secrets/hermes.env`. Leave it empty in git. Profile install copies it into this profile's `.env` when the line is missing. The token is never logged.
 
-Optional: `CIVITAI_BASE_MODEL` (FLUX checkpoint AIR) and `CIVITAI_LORA_TRIGGER` (Greta's trigger word).
+Optional: `CIVITAI_LORA_TRIGGER` overrides the default trigger word `Nerd Greta`. The tool model is `base` or `turbo`.
 
 ## Install
 

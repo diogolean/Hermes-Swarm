@@ -1,4 +1,4 @@
-"""Civitai text-to-image jobs.
+"""Civitai image jobs.
 
 ``text_to_image_request`` is the only place the orchestration URL and JSON
 body are built. A later live request can replace that function without
@@ -17,13 +17,16 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request
 
-# Private LoRA "Nerd Greta" (model 3069343, version 3495582). The AIR
-# ecosystem is flux1, so the default checkpoint is a FLUX.1 checkpoint.
-# Override with the model argument or CIVITAI_BASE_MODEL.
-GRETA_LORA_AIR = "urn:air:flux1:lora:civitai:3069343@3495582"
-DEFAULT_BASE_AIR = "urn:air:flux1:checkpoint:civitai:618692@691639"
+# Private LoRA "Nerd Greta" (model 3069343, version 3495582) on Z-Image Turbo.
+GRETA_LORA_AIR = "urn:air:zimageturbo:lora:civitai:3069343@3495582"
+DEFAULT_TRIGGER = "Nerd Greta"
 ORCHESTRATION = "https://orchestration.civitai.com"
 KEY_NAME = "CIVITAI_API_KEY"
+_FAILED = {"failed", "expired", "canceled"}
+_ZIMAGE = {
+    "base": {"cfg": 4.0, "steps": 25},
+    "turbo": {"cfg": 1.0, "steps": 10},
+}
 
 
 class CivitaiError(ValueError):
@@ -34,59 +37,85 @@ def text_to_image_request(
     *,
     prompt: str,
     negative_prompt: str = "",
-    width: int = 1024,
-    height: int = 1024,
-    steps: int = 28,
-    cfg: float = 3.5,
+    width: int | None = None,
+    height: int | None = None,
+    steps: int | None = None,
+    cfg: float | None = None,
     seed: int | None = None,
     quantity: int = 1,
     model: str = "",
     lora: str = GRETA_LORA_AIR,
-    lora_strength: float = 0.8,
+    lora_strength: float = 1.0,
     trigger_word: str = "",
+    preview: bool = False,
+    allow_mature: bool = False,
     nsfw: bool = False,
 ) -> tuple[str, dict]:
     """Return the submit URL and the workflow body."""
     count = max(1, min(4, int(quantity or 1)))
-    hide = "false" if nsfw else "true"
-    url = f"{ORCHESTRATION}/v2/consumer/workflows?whatif=false&wait=60&hideMatureContent={hide}"
-    step_input: dict = {
-        "prompt": prompt,
-        "negativePrompt": negative_prompt or "",
-        "model": (model or os.environ.get("CIVITAI_BASE_MODEL") or DEFAULT_BASE_AIR).strip(),
-        "width": int(width),
-        "height": int(height),
-        "steps": int(steps),
-        "cfgScale": float(cfg),
-        "quantity": count,
-    }
+    mature = bool(allow_mature or nsfw)
+    query = "wait=120&whatif=true" if preview else "wait=120"
+    url = f"{ORCHESTRATION}/v2/consumer/workflows?{query}"
+    chosen = (model or "base").strip()
+    word = _trigger(trigger_word)
+    text = _with_trigger(prompt, word, bool(lora))
+    if _is_flux(chosen):
+        step_input: dict = {
+            "prompt": text,
+            "model": chosen,
+            "width": int(width if width is not None else 1024),
+            "height": int(height if height is not None else 1024),
+            "steps": int(steps if steps is not None else 28),
+            "cfgScale": float(cfg if cfg is not None else 3.5),
+            "quantity": count,
+        }
+        if lora:
+            step_input["additionalNetworks"] = {lora: {"strength": float(lora_strength)}}
+        step_type = "textToImage"
+    else:
+        preset_name = "turbo" if chosen.lower() == "turbo" else "base"
+        preset = _ZIMAGE[preset_name]
+        step_input = {
+            "engine": "sdcpp",
+            "ecosystem": "zImage",
+            "model": preset_name,
+            "operation": "createImage",
+            "prompt": text,
+            "width": int(width if width is not None else 832),
+            "height": int(height if height is not None else 1216),
+            "cfgScale": float(cfg if cfg is not None else preset["cfg"]),
+            "steps": int(steps if steps is not None else preset["steps"]),
+            "quantity": count,
+        }
+        if lora:
+            step_input["loras"] = {lora: float(lora_strength)}
+        step_type = "imageGen"
+    if negative_prompt:
+        step_input["negativePrompt"] = negative_prompt
     if seed is not None and str(seed) != "":
         step_input["seed"] = int(seed)
-    if lora:
-        entry: dict = {"strength": float(lora_strength)}
-        word = (trigger_word or os.environ.get("CIVITAI_LORA_TRIGGER") or "").strip()
-        if word:
-            entry["triggerWord"] = word
-        step_input["additionalNetworks"] = {lora: entry}
     body = {
-        "steps": [
-            {
-                "$type": "textToImage",
-                "name": "step_0",
-                "timeout": "00:05:00",
-                "input": step_input,
-            }
-        ]
+        "allowMatureContent": mature,
+        "steps": [{"$type": step_type, "input": step_input}],
     }
     return url, body
+
+
+def cancel_workflow_request(job_id: str) -> tuple[str, dict]:
+    """Return the cancel URL and body. PUT status ``canceled`` stops the job."""
+    return f"{ORCHESTRATION}/v2/consumer/workflows/{job_id}", {"status": "canceled"}
+
+
+def workflow_poll_url(job_id: str) -> str:
+    return f"{ORCHESTRATION}/v2/consumer/workflows/{job_id}?wait=60"
 
 
 def public_error(status: int, text: str) -> str:
     low = (text or "").lower()
     if status == 402 or ("buzz" in low and any(word in low for word in ("insufficient", "not enough", "balance", "payment"))):
         return "Civitai refused the job: not enough Buzz."
-    if any(word in low for word in ("moderat", "blocked", "policy", "tos violation", "disallowed")):
-        return "Civitai blocked this prompt (moderation)."
+    if any(word in low for word in ("withheld", "moderat", "blocked", "policy", "tos violation", "disallowed")):
+        return "Civitai withheld this image (mature content or moderation)."
     return "Civitai image job failed."
 
 
@@ -101,16 +130,18 @@ def generate(
     *,
     opener,
     negative_prompt: str = "",
-    width: int = 1024,
-    height: int = 1024,
-    steps: int = 28,
-    cfg: float = 3.5,
+    width: int | None = None,
+    height: int | None = None,
+    steps: int | None = None,
+    cfg: float | None = None,
     seed: int | None = None,
     quantity: int = 1,
-    model: str = "",
+    model: str = "base",
     lora: str = GRETA_LORA_AIR,
-    lora_strength: float = 0.8,
+    lora_strength: float = 1.0,
     trigger_word: str = "",
+    preview: bool = False,
+    allow_mature: bool = False,
     nsfw: bool = False,
     agent: str = "civitai-expert",
     timeout: float = 180,
@@ -137,10 +168,15 @@ def generate(
         lora=lora,
         lora_strength=lora_strength,
         trigger_word=trigger_word,
+        preview=preview,
+        allow_mature=allow_mature,
         nsfw=nsfw,
     )
-    submitted = _request_json(opener, url, key, body, timeout=60)
+    submitted = _request_json(opener, url, key, body, timeout=150)
     cost = _note_buzz(submitted)
+    if preview:
+        shown = f"Buzz estimate: {cost}" if cost else "Civitai cost preview returned no Buzz figure."
+        return {"paths": [], "markers": [], "buzz": cost, "preview": True, "text": shown}
     job_id = str(submitted.get("id") or submitted.get("workflowId") or submitted.get("token") or "")
     payload = submitted
     if not _done(payload):
@@ -148,8 +184,10 @@ def generate(
             raise CivitaiError("Civitai image job failed.")
         payload = _poll(opener, job_id, key, timeout=timeout, interval=interval, sleeper=sleeper)
         cost = _note_buzz(payload) or cost
-    urls = _blob_urls(payload)
+    urls = _image_urls(payload)
     if not urls:
+        if _withheld(payload):
+            raise CivitaiError("Civitai withheld this image (mature content or moderation).")
         raise CivitaiError("Civitai returned no image.")
     stamp = today or date.today().isoformat()
     folder = Path(home) / "media" / "civitai" / stamp
@@ -206,66 +244,122 @@ def send_photos(token: str, chat_id: str, thread_id: str, paths: list[str], *, o
 
 def _poll(opener, job_id: str, key: str, *, timeout: float, interval: float, sleeper) -> dict:
     deadline = time.monotonic() + timeout
-    url = f"{ORCHESTRATION}/v2/consumer/workflows/{job_id}"
+    url = workflow_poll_url(job_id)
     last = {}
     while True:
-        last = _request_json(opener, url, key, None, timeout=30)
+        last = _request_json(opener, url, key, None, timeout=90)
         _note_buzz(last)
         if _done(last):
             return last
         if _failed(last):
-            raise CivitaiError(public_error(0, json.dumps(last)[:400]))
+            raise CivitaiError(_status_error(last))
         if time.monotonic() >= deadline:
-            raise CivitaiError("Civitai image job timed out.")
+            _cancel(opener, job_id, key)
+            raise CivitaiError("Civitai image job timed out. The workflow was canceled.")
         sleeper(interval)
     return last
 
 
+def _cancel(opener, job_id: str, key: str) -> None:
+    url, body = cancel_workflow_request(job_id)
+    try:
+        _request_json(opener, url, key, body, timeout=30, method="PUT")
+    except CivitaiError:
+        return
+
+
+def _status(payload: dict) -> str:
+    return str(payload.get("status") or payload.get("state") or "").lower()
+
+
 def _done(payload: dict) -> bool:
-    status = str(payload.get("status") or payload.get("state") or "").lower()
-    if status in {"succeeded", "completed", "success", "done"}:
+    status = _status(payload)
+    if status == "succeeded":
         return True
-    return bool(_blob_urls(payload)) and status not in {"failed", "error", "cancelled", "canceled"}
+    return bool(_image_urls(payload)) and status not in _FAILED
 
 
 def _failed(payload: dict) -> bool:
-    status = str(payload.get("status") or payload.get("state") or "").lower()
-    return status in {"failed", "error", "cancelled", "canceled", "rejected"}
+    return _status(payload) in _FAILED
 
 
-def _blob_urls(payload: dict) -> list[str]:
+def _status_error(payload: dict) -> str:
+    status = _status(payload)
+    if status == "expired":
+        return "Civitai image job expired."
+    if status == "canceled":
+        return "Civitai canceled the image job."
+    if _withheld(payload):
+        return "Civitai withheld this image (mature content or moderation)."
+    return public_error(0, json.dumps(payload)[:400])
+
+
+def _image_urls(payload: dict) -> list[str]:
     found: list[str] = []
-    steps = payload.get("steps") if isinstance(payload, dict) else None
-    if not isinstance(steps, list):
-        steps = payload.get("result", {}).get("steps") if isinstance(payload.get("result"), dict) else []
-    for step in steps if isinstance(steps, list) else []:
-        if not isinstance(step, dict):
+    for image in _images(payload):
+        if isinstance(image, str) and image:
+            found.append(image)
             continue
-        output = step.get("output") if isinstance(step.get("output"), dict) else step
-        blobs = output.get("blobs") if isinstance(output, dict) else None
-        images = output.get("images") if isinstance(output, dict) else None
-        for blob in blobs if isinstance(blobs, list) else []:
-            if isinstance(blob, dict) and blob.get("url"):
-                found.append(str(blob["url"]))
-            elif isinstance(blob, str):
-                found.append(blob)
-        for image in images if isinstance(images, list) else []:
-            if isinstance(image, dict) and image.get("url"):
-                found.append(str(image["url"]))
-            elif isinstance(image, str):
-                found.append(image)
+        if not isinstance(image, dict):
+            continue
+        if image.get("available") is False or image.get("blocked") or image.get("withheld"):
+            continue
+        url = image.get("url")
+        if url:
+            found.append(str(url))
     return found
 
 
-def _request_json(opener, url: str, key: str, body: dict | None, *, timeout: float) -> dict:
+def _withheld(payload: dict) -> bool:
+    if _image_urls(payload):
+        return False
+    images = _images(payload)
+    if images:
+        return True
+    text = " ".join(_error_text(payload)).lower()
+    return any(word in text for word in ("withheld", "blocked", "moderation"))
+
+
+def _error_text(node: object, depth: int = 0) -> list[str]:
+    if depth > 5:
+        return []
+    found: list[str] = []
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in {"reason", "error", "detail", "message", "blockedReason"} and isinstance(value, str):
+                found.append(value)
+            else:
+                found.extend(_error_text(value, depth + 1))
+    elif isinstance(node, list):
+        for value in node:
+            found.extend(_error_text(value, depth + 1))
+    return found
+
+
+def _images(payload: dict) -> list:
+    steps = payload.get("steps") if isinstance(payload, dict) else None
+    if not isinstance(steps, list):
+        result = payload.get("result") if isinstance(payload, dict) else None
+        steps = result.get("steps") if isinstance(result, dict) else []
+    if not isinstance(steps, list) or not steps or not isinstance(steps[0], dict):
+        return []
+    output = steps[0].get("output") if isinstance(steps[0].get("output"), dict) else {}
+    images = output.get("images") if isinstance(output, dict) else None
+    return images if isinstance(images, list) else []
+
+
+def _request_json(opener, url: str, key: str, body: dict | None, *, timeout: float, method: str = "") -> dict:
     data = None if body is None else json.dumps(body).encode()
     headers = {"Authorization": f"Bearer {key}", "Accept": "application/json"}
     if data is not None:
         headers["Content-Type"] = "application/json"
-    request = Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
+    verb = method or ("POST" if data is not None else "GET")
+    request = Request(url, data=data, headers=headers, method=verb)
     raw, status = _read(opener, request, timeout, key)
     if status >= 400:
         raise CivitaiError(public_error(status, raw.decode("utf-8", "replace")[:400]))
+    if not raw.strip():
+        return {}
     try:
         parsed = json.loads(raw.decode("utf-8"))
     except json.JSONDecodeError as exc:
@@ -280,9 +374,9 @@ def _download(opener, url: str, key: str) -> tuple[bytes, str]:
     raw, status = _read(opener, request, 60, key)
     if status >= 400 or not raw:
         raise CivitaiError("Civitai returned no image.")
-    if raw.startswith(b"\xff\xd8"):
-        return raw, ".jpg"
-    return raw, ".png"
+    if raw.startswith(b"\x89PNG"):
+        return raw, ".png"
+    return raw, ".jpg"
 
 
 def _read(opener, request: Request, timeout: float, key: str) -> tuple[bytes, int]:
@@ -329,6 +423,28 @@ def _find_buzz(node: object) -> object | None:
     return None
 
 
+def _trigger(explicit: str) -> str:
+    word = (explicit or "").strip()
+    if word:
+        return word
+    env = os.environ.get("CIVITAI_LORA_TRIGGER", "").strip()
+    return env or DEFAULT_TRIGGER
+
+
+def _with_trigger(prompt: str, word: str, use_lora: bool) -> str:
+    text = (prompt or "").strip()
+    if not use_lora or not word:
+        return text
+    if word.lower() in text.lower():
+        return text
+    return f"{word}, {text}"
+
+
+def _is_flux(model: str) -> bool:
+    folded = model.lower()
+    return folded.startswith("urn:air:flux") or folded in {"flux", "flux1"}
+
+
 def _own(path: Path) -> None:
     try:
         os.chown(path, 10000, 10000)
@@ -351,7 +467,7 @@ def _send_photo(token: str, chat_id: str, thread_id: str, path: Path, opener) ->
         f'Content-Disposition: form-data; name="message_thread_id"\r\n\r\n{thread_id}\r\n'
         f"--{boundary}\r\n"
         f'Content-Disposition: form-data; name="photo"; filename="{filename}"\r\n'
-        "Content-Type: image/png\r\n\r\n"
+        f"Content-Type: {'image/jpeg' if path.suffix.lower() in {'.jpg', '.jpeg'} else 'image/png'}\r\n\r\n"
     ).encode()
     body = head + payload + f"\r\n--{boundary}--\r\n".encode()
     request = Request(
