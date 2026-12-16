@@ -301,8 +301,16 @@ function openLightbox(src, alt) {
   box.hidden = false;
 }
 
+function hideInternal(text) {
+  return String(text || "")
+    .replace(/\/opt\/data\/media\/\S+/g, "")
+    .replace(/\/srv\/hermes\/media\/\S+/g, "")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n");
+}
+
 function renderMarkdown(text) {
-  const escaped = escapeHtml(text);
+  const escaped = escapeHtml(hideInternal(text));
   const blocks = escaped.split(/```/);
   const rendered = blocks.map((block, index) => {
     if (index % 2 === 1) return `<pre><code>${block.replace(/^\w+\n/, "")}</code></pre>`;
@@ -1652,6 +1660,18 @@ function applyLiveEvent(event) {
     const status = document.querySelector(`.gen-batch[data-batch="${event.batch}"] .gen-batch-status`);
     if (status) status.textContent = `${event.done || 0}/${event.total || 0} · ${event.buzz || "0"} Buzz`;
   }
+  if (event.label && (!event.agent || event.agent === state.current)) {
+    state.liveStep = acceptLiveStep(state.liveStep, {
+      phase: "notice",
+      label: event.label,
+      event_at: Date.now() / 1000,
+      batch: event.batch,
+      done: event.done,
+      total: event.total,
+      buzz: event.buzz,
+    });
+    paintLiveStatus();
+  }
   const text = String(event.text || "").trim();
   if (!text) return;
   const marker = text.split("\n").find((line) => line.startsWith("[["));
@@ -1756,12 +1776,22 @@ function startRunLogPolling(runId) {
   runLogPollTimer = window.setInterval(tick, 900);
 }
 
+function mergeStreamText(current, incoming) {
+  const now = String(incoming || "");
+  const prev = String(current || "");
+  if (!now) return prev;
+  if (!prev || now.startsWith(prev)) return now;
+  if (prev.startsWith(now)) return prev;
+  return prev + now;
+}
+
 function patchPendingText(text) {
   const items = chatHistory();
   for (let i = items.length - 1; i >= 0; i -= 1) {
     if (items[i].role === "assistant" && items[i].pending) {
-      if ((items[i].text || "") === text) return;
-      items[i] = { ...items[i], text, statusHint: "" };
+      const merged = mergeStreamText(items[i].text, text);
+      if (merged === (items[i].text || "")) return;
+      items[i] = { ...items[i], text: merged, statusHint: "" };
       syncTranscriptCache();
       drawTranscript({ preserveScroll: true });
       return;
@@ -2908,6 +2938,24 @@ function approvalCardHtml(approval) {
 }
 
 let liveStatusTimer = 0;
+function genericPhase(step) {
+  return Boolean(step) && (step.phase === "thinking" || step.phase === "analyzing");
+}
+
+function acceptLiveStep(previous, incoming) {
+  if (!incoming) return previous || null;
+  if (!previous) return { ...incoming, shown_at: Date.now() / 1000 };
+  if (incoming.tool_phase === "completed" || incoming.tool_phase === "failed") {
+    return { phase: "thinking", label: "", event_at: incoming.event_at, model: incoming.model || previous.model, shown_at: Date.now() / 1000 };
+  }
+  const specific = previous.phase === "tool" || previous.phase === "notice" || previous.phase === "approval";
+  if (genericPhase(incoming) && specific) return { ...previous, elapsed: incoming.elapsed ?? previous.elapsed };
+  if (incoming.label === previous.label && incoming.phase === previous.phase) {
+    return { ...previous, ...incoming, shown_at: previous.shown_at };
+  }
+  return { ...previous, ...incoming, shown_at: Date.now() / 1000 };
+}
+
 function paintLiveStatus() {
   if (statusHold || !state.liveStep) return;
   const quiet = state.liveStep.event_at ? Date.now() / 1000 - Number(state.liveStep.event_at) : 0;
@@ -2956,7 +3004,11 @@ function phaseLabel(data) {
   if (data.phase === "cancelled") {
     return `Stopped.`;
   }
-  if (data.phase === "notice" && data.label) return data.label;
+  if ((data.phase === "notice" || data.label) && data.label && !/^(Thinking|Analyzing|Typing)\b/.test(data.label)) {
+    const started = Number(data.event_at) || 0;
+    const waited = started ? Math.max(0, Math.round(Date.now() / 1000 - started)) : 0;
+    return waited ? `${data.label} · ${waited}s` : data.label;
+  }
   const quiet = data.event_at ? Date.now() / 1000 - Number(data.event_at) : 0;
   if (data.phase === "tool" && (data.tool || data.detail) && quiet >= 45) {
     return `No progress for ${Math.round(quiet)}s — waiting on ${data.tool || data.detail}`;
@@ -3129,14 +3181,14 @@ async function sendComposerMessage(text, files, options = {}) {
         if (data.phase) {
           const previous = Number((state.liveStep && state.liveStep.event_at) || 0);
           const incoming = Number(data.event_at) || previous;
-          state.liveStep = { ...(state.liveStep || {}), ...data, event_at: incoming || Date.now() / 1000, model: chatModel };
+          state.liveStep = acceptLiveStep(state.liveStep, { ...data, event_at: incoming || Date.now() / 1000, model: chatModel });
           if (data.approval && data.approval.run_id) {
             state.liveApproval = state.liveApproval && state.liveApproval.run_id === data.approval.run_id
               ? state.liveApproval
               : { ...data.approval, expires: Date.now() + (Number(data.approval.timeout) || 300) * 1000 };
           }
           paintLiveStatus();
-          if (data.partial) patchPendingText(String(data.partial));
+          if (data.partial) patchPendingText(mergeStreamText("", String(data.partial)));
           if (Array.isArray(data.pending_steer) && data.pending_steer.length) chat.pendingSteer = data.pending_steer.slice();
         }
       } catch (error) {
@@ -3175,9 +3227,15 @@ async function sendComposerMessage(text, files, options = {}) {
       },
       {
         signal: abort.signal,
-        onDelta: (text) => patchPendingText(text),
+        onDelta: (text) => {
+          patchPendingText(text);
+          if (!state.liveApproval) {
+            state.liveStep = acceptLiveStep(state.liveStep, { phase: "typing", label: "Typing", event_at: Date.now() / 1000, model: chatModel });
+            paintLiveStatus();
+          }
+        },
         onStatus: (payload) => {
-          state.liveStep = { ...(state.liveStep || {}), ...payload, model: chatModel };
+          state.liveStep = acceptLiveStep(state.liveStep, { ...payload, model: chatModel, event_at: payload.event_at || Date.now() / 1000 });
           paintLiveStatus();
         },
         onApproval: (payload) => {

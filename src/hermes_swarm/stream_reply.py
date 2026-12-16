@@ -265,9 +265,16 @@ def interpret_event(event: dict[str, Any]) -> dict[str, Any] | None:
 def tool_status_label(name: str, elapsed: float) -> str:
     """The line under the bubble. Short calls say Calling; code says Running."""
     tool = (name or "tool").strip() or "tool"
-    verb = "Running" if tool in {"execute_code", "terminal", "code_execution"} or tool.startswith("execute_") else "Calling"
     seconds = max(0.0, float(elapsed or 0))
     shown = f"{seconds:.1f}s" if seconds < 10 else f"{int(round(seconds))}s"
+    specific = {
+        "civitai_generate": "Sending prompt to Civitai",
+        "civitai_batch": "Starting Civitai batch",
+        "civitai_zip": "Building zip",
+    }.get(tool)
+    if specific:
+        return f"{specific} · {shown}"
+    verb = "Running" if tool in {"execute_code", "terminal", "code_execution"} or tool.startswith("execute_") else "Calling"
     return f"{verb} {tool} · {shown}"
 
 

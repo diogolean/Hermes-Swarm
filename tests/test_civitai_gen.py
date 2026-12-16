@@ -130,7 +130,8 @@ def test_generate_downloads_and_logs_buzz(tmp_path, monkeypatch, capsys):
     assert saved.read_bytes().startswith(b"\xff\xd8")
     assert (tmp_path / "attachments" / "generated-civitai-expert" / "2026-12-16" / saved.name).is_file()
     assert "[[herdz-image:civitai/2026-12-16/" in result["text"]
-    assert "/opt/data/media/civitai/2026-12-16/" in result["text"]
+    assert "/opt/data/" not in result["text"]
+    assert "1 image." in result["text"]
     assert "Buzz cost: 12" in result["text"]
     logged = capsys.readouterr().err
     assert "civitai buzz cost=12" in logged
@@ -280,6 +281,9 @@ def test_civitai_expert_is_not_a_captain_profile():
     assert "civitai" in config
     assert 'toolset="civitai"' in plugin
     assert 'name="civitai_generate"' in plugin
+    timer = (Path(__file__).resolve().parents[1] / "src" / "hermes_swarm" / "bot_ui.py").read_text(encoding="utf-8")
+    body = timer.split("def _phase_timer", 1)[1].split("\n    def ", 1)[0]
+    assert '"thinking": "analyzing"' not in body
 
 
 def test_batch_posts_each_image_into_chat_history(tmp_path, monkeypatch):

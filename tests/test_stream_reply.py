@@ -136,6 +136,8 @@ def test_gateway_stream_relays_deltas_and_falls_back_to_json():
 def test_run_events_drive_tools_approvals_and_the_final_reply():
     assert tool_status_label("execute_code", 12) == "Running execute_code · 12s"
     assert tool_status_label("gmail_search", 0.7) == "Calling gmail_search · 0.7s"
+    assert tool_status_label("civitai_generate", 2) == "Sending prompt to Civitai · 2.0s"
+    assert tool_status_label("civitai_zip", 1) == "Building zip · 1.0s"
     assert stall_label("execute_code", 45) == "No progress for 45s — waiting on execute_code"
     assert choice_label("once") == "Allow once"
     assert choice_label("always") == "Always allow"

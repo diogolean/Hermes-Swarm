@@ -188,18 +188,30 @@ def generate(
         allow_mature=allow_mature,
         nsfw=nsfw,
     )
+    if not preview:
+        _live(home, agent, "Sending prompt to Civitai", batch=batch)
     submitted = _request_json(opener, url, key, body, timeout=150)
     cost = _note_buzz(submitted)
     if preview:
         shown = f"Buzz estimate: {cost}" if cost else "Civitai cost preview returned no Buzz figure."
         return {"paths": [], "markers": [], "buzz": cost, "preview": True, "text": shown}
+    _live(home, agent, _civitai_phase(submitted), batch=batch)
     job_id = str(submitted.get("id") or submitted.get("workflowId") or submitted.get("token") or "")
     payload = submitted
     if not _done(payload):
         if not job_id:
             raise CivitaiError("Civitai image job failed.")
-        payload = _poll(opener, job_id, key, timeout=timeout, interval=interval, sleeper=sleeper)
+        payload = _poll(
+            opener,
+            job_id,
+            key,
+            timeout=timeout,
+            interval=interval,
+            sleeper=sleeper,
+            on_status=lambda row: _live(home, agent, _civitai_phase(row), batch=batch),
+        )
         cost = _note_buzz(payload) or cost
+    _live(home, agent, "Saving image", batch=batch)
     urls = _image_urls(payload)
     if not urls:
         if _withheld(payload):
@@ -227,11 +239,11 @@ def generate(
         from hermes_swarm.media_library import remember_image
 
         remember_image(Path(home), relative, agent=agent, batch=batch, buzz=cost)
-    lines = ["Saved the image." if len(paths) == 1 else f"Saved {len(paths)} images."]
-    lines.extend(f"/opt/data/media/civitai/{stamp}/{Path(path).name}" for path in paths)
-    lines.extend(markers)
+    count = len(paths)
+    lines = [f"{count} image." if count == 1 else f"{count} images."]
     if cost:
-        lines.append(f"Buzz cost: {cost}")
+        lines.append(f"Buzz cost: {cost}.")
+    lines.extend(markers)
     if markers and not batch:
         from hermes_swarm.media_library import publish_chat
 
@@ -330,7 +342,14 @@ def run_batch(
         closing,
         kind="batch",
         key=f"batch:{ident}:done",
-        fields={"batch": ident, "done": record["done"], "total": record["total"], "buzz": record["buzz"], "status": record["status"]},
+        fields={
+            "batch": ident,
+            "done": record["done"],
+            "total": record["total"],
+            "buzz": record["buzz"],
+            "status": record["status"],
+            "label": "Building zip" if record["status"] == "done" else f"Batch {record['status']}",
+        },
     )
     record["text"] = closing
     return record
@@ -346,12 +365,35 @@ def _announce_batch(home: Path, agent: str, batch_id: str, record: dict, files: 
         "buzz": record["buzz"],
         "status": record["status"],
     }
+    fields["label"] = f"Generating {record['done']}/{record['total']} · {record['buzz']} Buzz spent"
     publish_chat(home, agent, "", kind="progress", fields=fields)
     for relative in files:
         if not relative:
             continue
         note = f"[[herdz-image:{relative}]]\n{record['done']}/{record['total']} · {record['buzz']} Buzz"
         publish_chat(home, agent, note, kind="image", key=f"batch:{batch_id}:{relative}", fields=fields)
+
+
+def _live(home: Path, agent: str, label: str, *, batch: str = "") -> None:
+    if not label:
+        return
+    from hermes_swarm.media_library import publish_chat
+
+    fields = {"label": label}
+    if batch:
+        fields["batch"] = batch
+    publish_chat(Path(home), agent, "", kind="progress", fields=fields)
+
+
+def _civitai_phase(payload: dict) -> str:
+    status = _status(payload)
+    if status in {"unassigned", "preparing", "scheduled"}:
+        return "Civitai: preparing"
+    if status == "processing":
+        return "Civitai: generating"
+    if status == "succeeded":
+        return "Saving image"
+    return "Civitai: generating"
 
 
 def _batch_one(home, prompt, *, opener, agent, batch, model, lora, retries, pause, sleeper) -> dict:
@@ -430,13 +472,15 @@ def send_photos(token: str, chat_id: str, thread_id: str, paths: list[str], *, o
         _send_photo(token, chat_id, str(thread_id), file, opener)
 
 
-def _poll(opener, job_id: str, key: str, *, timeout: float, interval: float, sleeper) -> dict:
+def _poll(opener, job_id: str, key: str, *, timeout: float, interval: float, sleeper, on_status=None) -> dict:
     deadline = time.monotonic() + timeout
     url = workflow_poll_url(job_id)
     last = {}
     while True:
         last = _request_json(opener, url, key, None, timeout=90)
         _note_buzz(last)
+        if on_status is not None:
+            on_status(last)
         if _done(last):
             return last
         if _failed(last):

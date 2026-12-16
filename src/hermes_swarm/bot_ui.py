@@ -972,7 +972,17 @@ class BotHandler(BaseHTTPRequestHandler):
                 event_at=now,
                 model=model,
             )
-            self._sse_event("status", {"phase": "tool", "tool": name, "label": label, "started": clocks.get(name) or now, "event_at": now})
+            self._sse_event(
+                "status",
+                {
+                    "phase": "tool",
+                    "tool": name,
+                    "tool_phase": phase,
+                    "label": label,
+                    "started": clocks.get(name) or now,
+                    "event_at": now,
+                },
+            )
             return
         if kind == "approval":
             summary = str(info.get("summary") or "This action needs approval.")
@@ -3474,22 +3484,18 @@ class BotHandler(BaseHTTPRequestHandler):
                 self._last_chat_run_id = ""
 
     def _phase_timer(self, token: str, model: str, stop: threading.Event, images: int, files: int) -> None:
-        phase = "thinking"
-        tick = 0
+        """Refresh elapsed time. Do not rotate the label; that made the status blink."""
         while not stop.wait(1):
-            tick += 1
             home = getattr(self, "hermes_home", None)
             path = home / "swarm-bot" / "progress" / f"{token}.json" if home is not None else None
+            phase = "thinking"
             if path is not None and path.is_file():
                 try:
                     current = json.loads(path.read_text(encoding="utf-8"))
                 except (OSError, json.JSONDecodeError):
                     current = {}
-                if isinstance(current, dict) and current.get("phase") in {"tool", "approval"}:
-                    self._write_progress(token, str(current.get("phase")), model=model, images=images, files=files)
-                    continue
-            if tick % 3 == 0:
-                phase = {"thinking": "analyzing", "analyzing": "typing", "typing": "thinking"}.get(phase, "typing")
+                if isinstance(current, dict) and current.get("phase"):
+                    phase = str(current.get("phase"))
             self._write_progress(token, phase, model=model, images=images, files=files)
 
     def _start_study_from_files(

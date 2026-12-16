@@ -213,7 +213,7 @@ def publish_chat(home: Path, agent: str, text: str, *, kind: str, key: str = "",
         "persisted": bool(message_id),
     }
     if fields:
-        for name in ("batch", "done", "total", "buzz", "status"):
+        for name in ("batch", "done", "total", "buzz", "status", "label"):
             if name in fields:
                 event[name] = fields[name]
     _append_live(Path(home), agent, event)
