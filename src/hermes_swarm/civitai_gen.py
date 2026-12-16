@@ -56,7 +56,7 @@ def text_to_image_request(
     mature = bool(allow_mature or nsfw)
     query = "wait=120&whatif=true" if preview else "wait=120"
     url = f"{ORCHESTRATION}/v2/consumer/workflows?{query}"
-    chosen = (model or "base").strip()
+    chosen = (model or "").strip()
     word = _trigger(trigger_word)
     text = _with_trigger(prompt, word, bool(lora))
     if _is_flux(chosen):
@@ -73,7 +73,7 @@ def text_to_image_request(
             step_input["additionalNetworks"] = {lora: {"strength": float(lora_strength)}}
         step_type = "textToImage"
     else:
-        preset_name = "turbo" if chosen.lower() == "turbo" else "base"
+        preset_name = "base" if chosen.lower() == "base" else "turbo"
         preset = _ZIMAGE[preset_name]
         step_input = {
             "engine": "sdcpp",
@@ -120,6 +120,9 @@ def public_error(status: int, text: str) -> str:
 
 
 def buzz_cost(payload: object) -> str:
+    total = _cost_total(payload)
+    if total is not None and str(total).strip():
+        return str(total)
     found = _find_buzz(payload)
     return "" if found is None else str(found)
 
@@ -136,7 +139,7 @@ def generate(
     cfg: float | None = None,
     seed: int | None = None,
     quantity: int = 1,
-    model: str = "base",
+    model: str = "",
     lora: str = GRETA_LORA_AIR,
     lora_strength: float = 1.0,
     trigger_word: str = "",
@@ -144,6 +147,7 @@ def generate(
     allow_mature: bool = False,
     nsfw: bool = False,
     agent: str = "civitai-expert",
+    batch: str = "",
     timeout: float = 180,
     interval: float = 3,
     sleeper=time.sleep,
@@ -206,13 +210,143 @@ def generate(
         copy.write_bytes(data)
         _own(copy)
         paths.append(str(target))
-        markers.append(f"[[civitai-image:{stamp}/{name}]]")
+        relative = f"civitai/{stamp}/{name}"
+        markers.append(f"[[herdz-image:{relative}]]")
+        from hermes_swarm.media_library import remember_image
+
+        remember_image(Path(home), relative, agent=agent, batch=batch, buzz=cost)
     lines = ["Saved the image." if len(paths) == 1 else f"Saved {len(paths)} images."]
     lines.extend(f"/opt/data/media/civitai/{stamp}/{Path(path).name}" for path in paths)
     lines.extend(markers)
     if cost:
         lines.append(f"Buzz cost: {cost}")
     return {"paths": paths, "markers": markers, "buzz": cost, "text": "\n".join(lines)}
+
+
+def run_batch(
+    home: Path,
+    prompts: list[str],
+    *,
+    opener,
+    agent: str = "civitai-expert",
+    buzz_cap: float = 0,
+    batch_id: str = "",
+    pause: float = 2,
+    retries: int = 2,
+    sleeper=time.sleep,
+    model: str = "",
+    lora: str = GRETA_LORA_AIR,
+) -> dict:
+    """Submit prompts one by one. No model call. Stops at the Buzz cap."""
+    from hermes_swarm.media_library import MediaError, write_batch, zip_marker
+
+    rows = [str(item).strip() for item in prompts if str(item).strip()]
+    if not rows:
+        raise CivitaiError("A batch needs at least one prompt.")
+    cap = float(buzz_cap or 0)
+    if cap <= 0:
+        raise CivitaiError("Set a Buzz cap for the batch.")
+    ident = batch_id or uuid.uuid4().hex[:12]
+    record = {
+        "id": ident,
+        "agent": agent,
+        "status": "running",
+        "done": 0,
+        "total": len(rows),
+        "buzz": "0",
+        "buzz_cap": str(cap),
+        "files": [],
+        "error": "",
+    }
+    try:
+        write_batch(Path(home), record)
+    except MediaError as exc:
+        raise CivitaiError(str(exc)) from exc
+    spent = 0.0
+    for index, prompt in enumerate(rows):
+        if spent >= cap:
+            record["status"] = "capped"
+            record["error"] = f"Stopped at the Buzz cap ({cap})."
+            break
+        result = _batch_one(
+            home,
+            prompt,
+            opener=opener,
+            agent=agent,
+            batch=ident,
+            model=model,
+            lora=lora,
+            retries=retries,
+            pause=pause,
+            sleeper=sleeper,
+        )
+        if result.get("error"):
+            record["status"] = "stopped"
+            record["error"] = str(result["error"])
+            break
+        spent += _number(result.get("buzz"))
+        record["buzz"] = str(spent)
+        record["done"] = index + 1
+        record["files"] = list(record["files"]) + [_relative(path) for path in result.get("paths") or []]
+        record["status"] = "running"
+        write_batch(Path(home), record)
+        if index + 1 < len(rows) and spent < cap:
+            sleeper(pause)
+    else:
+        record["status"] = "done"
+    if record["status"] == "running":
+        record["status"] = "done"
+    write_batch(Path(home), record)
+    marker = zip_marker(agent=agent, batch=ident)
+    record["text"] = (
+        f"Batch {ident} {record['status']}. {record['done']} of {record['total']} images. "
+        f"Buzz {record['buzz']} of {record['buzz_cap']}.\n{marker}"
+    )
+    if record["error"]:
+        record["text"] = record["error"] + "\n" + record["text"]
+    return record
+
+
+def _batch_one(home, prompt, *, opener, agent, batch, model, lora, retries, pause, sleeper) -> dict:
+    last = "Civitai image job failed."
+    for attempt in range(retries + 1):
+        try:
+            return generate(
+                home,
+                prompt,
+                opener=opener,
+                agent=agent,
+                batch=batch,
+                model=model,
+                lora=lora,
+                allow_mature=False,
+            )
+        except CivitaiError as exc:
+            last = str(exc)
+            if _permanent(last) or attempt >= retries:
+                return {"error": last, "paths": [], "buzz": ""}
+            sleeper(pause)
+    return {"error": last, "paths": [], "buzz": ""}
+
+
+def _permanent(message: str) -> bool:
+    low = message.lower()
+    return any(word in low for word in ("not enough buzz", "withheld", "moderation", "not connected", "prompt is required"))
+
+
+def _number(value: object) -> float:
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _relative(path: str) -> str:
+    text = str(path).replace("\\", "/")
+    marker = "/media/"
+    if marker in text:
+        return text.split(marker, 1)[1]
+    return Path(text).name
 
 
 def resolve_image(home: Path, name: str) -> Path:
@@ -404,6 +538,23 @@ def _note_buzz(payload: dict) -> str:
     if cost:
         print(f"civitai buzz cost={cost}", file=sys.stderr)
     return cost
+
+
+def _cost_total(node: object) -> object | None:
+    if isinstance(node, dict):
+        cost = node.get("cost")
+        if isinstance(cost, dict) and cost.get("total") not in (None, ""):
+            return cost.get("total")
+        for value in node.values():
+            found = _cost_total(value)
+            if found is not None:
+                return found
+    elif isinstance(node, list):
+        for value in node:
+            found = _cost_total(value)
+            if found is not None:
+                return found
+    return None
 
 
 def _find_buzz(node: object) -> object | None:

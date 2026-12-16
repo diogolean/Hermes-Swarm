@@ -597,7 +597,7 @@ def _civitai_generate(prompt: str = "", **kwargs):
             cfg=number("cfg", None, float),
             seed=parsed_seed,
             quantity=number("quantity", 1, int),
-            model=str(fields.get("model") or "base"),
+            model=str(fields.get("model") or ""),
             lora=str(lora or ""),
             lora_strength=number("lora_strength", 1.0, float),
             trigger_word=str(fields.get("trigger_word") or ""),
@@ -617,6 +617,77 @@ def _civitai_generate(prompt: str = "", **kwargs):
         except Exception:
             pass
     return result.get("text") or "Civitai image job failed."
+
+
+def _civitai_batch(prompts=None, **kwargs):
+    import threading
+    import urllib.request
+    import uuid
+
+    from hermes_swarm.civitai_gen import CivitaiError, run_batch
+    from hermes_swarm.media_library import zip_marker
+
+    fields: dict = {}
+    if isinstance(prompts, dict):
+        fields.update(prompts)
+    extra = kwargs.get("args") or kwargs.get("arguments") or {}
+    if isinstance(extra, dict):
+        fields.update(extra)
+    raw = fields.get("prompts") if "prompts" in fields else prompts
+    if isinstance(raw, str):
+        try:
+            import json
+
+            raw = json.loads(raw)
+        except json.JSONDecodeError:
+            raw = [line.strip() for line in raw.splitlines() if line.strip()]
+    rows = []
+    if isinstance(raw, list):
+        for item in raw:
+            text = str(item.get("prompt") if isinstance(item, dict) else item).strip()
+            if text:
+                rows.append(text)
+    try:
+        cap = float(fields.get("buzz_cap") if fields.get("buzz_cap") not in (None, "") else 0)
+    except (TypeError, ValueError):
+        cap = 0
+    if not rows or cap <= 0:
+        return "A batch needs prompts and a Buzz cap."
+    ident = uuid.uuid4().hex[:12]
+    home = _hermes_home()
+
+    def work() -> None:
+        try:
+            run_batch(home, rows, opener=urllib.request.urlopen, agent="civitai-expert", buzz_cap=cap, batch_id=ident)
+        except CivitaiError:
+            return
+
+    threading.Thread(target=work, daemon=True).start()
+    try:
+        marker = zip_marker(agent="civitai-expert", batch=ident)
+    except Exception:
+        marker = ""
+    return f"Batch {ident} started. {len(rows)} prompts, Buzz cap {cap}.\n[[herdz-batch:{ident}]]\n{marker}".strip()
+
+
+def _civitai_zip(agent: str = "", **kwargs):
+    from hermes_swarm.media_library import MediaError, zip_marker
+
+    fields: dict = {}
+    if isinstance(agent, dict):
+        fields.update(agent)
+    extra = kwargs.get("args") or kwargs.get("arguments") or {}
+    if isinstance(extra, dict):
+        fields.update(extra)
+    try:
+        marker = zip_marker(
+            agent=str(fields.get("agent") or ("" if isinstance(agent, dict) else agent) or "civitai-expert"),
+            day=str(fields.get("date") or fields.get("day") or ""),
+            batch=str(fields.get("batch") or ""),
+        )
+    except MediaError as exc:
+        return str(exc)
+    return f"Download the images.\n{marker}"
 
 
 def _register_civitai_tool(ctx) -> None:
@@ -647,10 +718,36 @@ def _register_civitai_tool(ctx) -> None:
             "required": ["prompt"],
         },
     }
+    batch_schema = {
+        "name": "civitai_batch",
+        "description": "Submit a list of prompts to Civitai one by one. No extra model calls. Stops at the Buzz cap.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "prompts": {"type": "array", "items": {"type": "string"}},
+                "buzz_cap": {"type": "number", "description": "Hard Buzz cap for the whole batch."},
+            },
+            "required": ["prompts", "buzz_cap"],
+        },
+    }
+    zip_schema = {
+        "name": "civitai_zip",
+        "description": "Return a download card for generated images. Use it when the operator asks to download everything or zip today's images.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "agent": {"type": "string"},
+                "date": {"type": "string", "description": "YYYY-MM-DD"},
+                "batch": {"type": "string"},
+            },
+        },
+    }
     try:
         register_tool(name="civitai_generate", toolset="civitai", schema=schema, handler=_civitai_generate)
+        register_tool(name="civitai_batch", toolset="civitai", schema=batch_schema, handler=_civitai_batch)
+        register_tool(name="civitai_zip", toolset="civitai", schema=zip_schema, handler=_civitai_zip)
     except Exception as exc:
-        log.warning("civitai_generate was not registered (%s)", type(exc).__name__)
+        log.warning("civitai tools were not registered (%s)", type(exc).__name__)
 
 
 def register(ctx) -> None:

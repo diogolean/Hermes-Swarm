@@ -17,7 +17,9 @@ Ultra-realistic Civitai photos. The default model is deepseek-flash.
 
 Set `CIVITAI_API_KEY` in the Hermes home environment or `secrets/hermes.env`. Leave it empty in git. Profile install copies it into this profile's `.env` when the line is missing. The token is never logged.
 
-Optional: `CIVITAI_LORA_TRIGGER` overrides the default trigger word `Nerd Greta`. The tool model is `base` or `turbo`.
+The default job is Z-Image Turbo (cfg 1, 10 steps) with the Nerd Greta LoRA. Pass model `base` only for the base checkpoint. Optional: `CIVITAI_LORA_TRIGGER` overrides the trigger word `Nerd Greta`.
+
+A batch is a list of prompts plus a Buzz cap. The chat tool and `scripts/herdz-civitai-batch.py` submit them in order, without another model call.
 
 ## Install
 

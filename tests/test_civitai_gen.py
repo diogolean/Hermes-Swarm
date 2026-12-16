@@ -65,12 +65,12 @@ def test_request_body_is_zimage_and_clamps_quantity():
     payload = step["input"]
     assert payload["engine"] == "sdcpp"
     assert payload["ecosystem"] == "zImage"
-    assert payload["model"] == "base"
+    assert payload["model"] == "turbo"
     assert payload["operation"] == "createImage"
     assert payload["width"] == 832
     assert payload["height"] == 1216
-    assert payload["cfgScale"] == 4
-    assert payload["steps"] == 25
+    assert payload["cfgScale"] == 1
+    assert payload["steps"] == 10
     assert payload["quantity"] == 4
     assert payload["negativePrompt"] == "blur"
     assert payload["seed"] == 7
@@ -94,6 +94,10 @@ def test_request_body_is_zimage_and_clamps_quantity():
     assert flux["steps"][0]["$type"] == "textToImage"
     assert flux["steps"][0]["input"]["additionalNetworks"][GRETA_LORA_AIR]["strength"] == 0.7
     assert flux["steps"][0]["input"]["model"].startswith("urn:air:flux1:")
+    base = text_to_image_request(prompt="portrait", model="base")[1]["steps"][0]["input"]
+    assert base["model"] == "base"
+    assert base["cfgScale"] == 4
+    assert base["steps"] == 25
 
 
 def test_generate_downloads_and_logs_buzz(tmp_path, monkeypatch, capsys):
@@ -117,7 +121,7 @@ def test_generate_downloads_and_logs_buzz(tmp_path, monkeypatch, capsys):
     assert saved.suffix == ".jpg"
     assert saved.read_bytes().startswith(b"\xff\xd8")
     assert (tmp_path / "attachments" / "generated-civitai-expert" / "2026-12-16" / saved.name).is_file()
-    assert "[[civitai-image:2026-12-16/" in result["text"]
+    assert "[[herdz-image:civitai/2026-12-16/" in result["text"]
     assert "/opt/data/media/civitai/2026-12-16/" in result["text"]
     assert "Buzz cost: 12" in result["text"]
     logged = capsys.readouterr().err
@@ -247,7 +251,135 @@ def test_civitai_expert_is_not_a_captain_profile():
     assert "flux1" not in soul
     assert "allow_mature" in plugin
     assert "preview" in plugin
+    assert "civitai_batch" in plugin
+    assert "civitai_zip" in plugin
+    assert "messy bun" in soul
+    assert "Z-Image Turbo" in soul
     assert "captain" not in config
     assert "civitai" in config
     assert 'toolset="civitai"' in plugin
     assert 'name="civitai_generate"' in plugin
+
+
+def test_cost_total_wins_over_other_buzz_fields():
+    from hermes_swarm.civitai_gen import buzz_cost
+
+    assert buzz_cost({"buzz": 1, "cost": {"total": 10, "currency": "buzz"}}) == "10"
+
+
+def test_batch_stops_at_the_buzz_cap(tmp_path, monkeypatch):
+    from hermes_swarm.civitai_gen import run_batch
+
+    monkeypatch.setenv("CIVITAI_API_KEY", "cv-key-1")
+    calls = {"n": 0}
+
+    def opener(request, timeout=30):
+        del timeout
+        if request.full_url.startswith("https://images.example/"):
+            return _Body(b"\xff\xd8\xffok")
+        calls["n"] += 1
+        return _Body(
+            json.dumps(
+                {
+                    "status": "succeeded",
+                    "cost": {"total": 10},
+                    "steps": [{"output": {"images": [{"url": "https://images.example/a.jpg"}]}}],
+                }
+            )
+        )
+
+    result = run_batch(tmp_path, ["one", "two", "three"], opener=opener, buzz_cap=10, pause=0, sleeper=lambda _seconds: None)
+    assert result["status"] == "capped"
+    assert result["done"] == 1
+    assert calls["n"] == 1
+    assert "herdz-zip:" in result["text"]
+
+
+def test_batch_retries_a_transient_failure(tmp_path, monkeypatch):
+    from hermes_swarm.civitai_gen import run_batch
+
+    monkeypatch.setenv("CIVITAI_API_KEY", "cv-key-1")
+    calls = {"n": 0}
+
+    def opener(request, timeout=30):
+        del timeout
+        if request.full_url.startswith("https://images.example/"):
+            return _Body(b"\xff\xd8\xffok")
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise HTTPError("https://orchestration.civitai.com", 500, "no", None, BytesIO(b"temporary"))
+        return _Body(
+            json.dumps(
+                {
+                    "status": "succeeded",
+                    "cost": {"total": 4},
+                    "steps": [{"output": {"images": [{"url": "https://images.example/a.jpg"}]}}],
+                }
+            )
+        )
+
+    result = run_batch(tmp_path, ["one"], opener=opener, buzz_cap=20, retries=1, pause=0, sleeper=lambda _seconds: None)
+    assert result["status"] == "done"
+    assert result["done"] == 1
+    assert calls["n"] == 2
+
+
+def test_zip_stays_inside_media_and_filters_the_batch(tmp_path):
+    import io
+    import zipfile
+
+    from hermes_swarm.media_library import MediaError, remember_image, resolve_media, zip_images
+
+    day = tmp_path / "media" / "civitai" / "2026-12-16"
+    day.mkdir(parents=True)
+    (day / "a.jpg").write_bytes(b"\xff\xd8one")
+    (day / "b.jpg").write_bytes(b"\xff\xd8two")
+    remember_image(tmp_path, "civitai/2026-12-16/a.jpg", agent="civitai-expert", batch="abc12345")
+    remember_image(tmp_path, "civitai/2026-12-16/b.jpg", agent="civitai-expert", batch="1234abcd")
+    payload, filename = zip_images(tmp_path, batch="abc12345")
+    assert filename == "herdz-abc12345.zip"
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        assert archive.namelist() == ["civitai/2026-12-16/a.jpg"]
+    with pytest.raises(MediaError):
+        resolve_media(tmp_path, "../secrets/hermes.env")
+
+
+def test_media_zip_requires_a_session(tmp_path):
+    import threading
+    import urllib.error
+    import urllib.request
+
+    from hermes_swarm.bot_ui import AgentDirectory, make_server
+    from hermes_swarm.media_library import remember_image
+
+    day = tmp_path / "media" / "civitai" / "2026-12-16"
+    day.mkdir(parents=True)
+    (day / "a.jpg").write_bytes(b"\xff\xd8one")
+    remember_image(tmp_path, "civitai/2026-12-16/a.jpg", agent="civitai-expert", batch="abc12345")
+    directory = AgentDirectory(tmp_path / "agents.json", tmp_path / "sessions.json", hermes_home=tmp_path)
+    server = make_server("127.0.0.1", 0, directory, "ui-pass", b"session-secret", "http://127.0.0.1:9", "", hermes_home=tmp_path)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    try:
+        with pytest.raises(urllib.error.HTTPError) as denied:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/api/media/zip?batch=abc12345", timeout=5)
+        assert denied.value.code == 401
+        login = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/login",
+            data=json.dumps({"username": "diogo", "password": "ui-pass"}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(login, timeout=5) as response:
+            cookie = (response.headers.get("Set-Cookie") or "").split(";", 1)[0]
+        download = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/media/file?name=civitai/2026-12-16/a.jpg&download=1",
+            headers={"Cookie": cookie},
+        )
+        with urllib.request.urlopen(download, timeout=5) as response:
+            disposition = response.headers.get("Content-Disposition") or ""
+            assert "attachment" in disposition
+            assert "a.jpg" in disposition
+            assert response.read().startswith(b"\xff\xd8")
+    finally:
+        server.shutdown()

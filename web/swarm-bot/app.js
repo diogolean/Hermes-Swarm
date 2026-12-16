@@ -238,6 +238,13 @@ function escapeHtml(text) {
   return text.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 }
 
+function imageCard(name) {
+  const file = String(name || "").split("/").pop() || "image.jpg";
+  const view = `/api/media/file?name=${encodeURIComponent(name)}`;
+  const save = `${view}&download=1`;
+  return `<figure class="gen-image"><img class="chat-image" src="${view}" alt="${escapeHtml(file)}"><a class="gen-download" href="${save}" download="${escapeHtml(file)}">Download</a></figure>`;
+}
+
 function renderMarkdown(text) {
   const escaped = escapeHtml(text);
   const blocks = escaped.split(/```/);
@@ -246,7 +253,10 @@ function renderMarkdown(text) {
     return block
       .replace(/`([^`]+)`/g, "<code>$1</code>")
       .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-      .replace(/\[\[civitai-image:(\d{4}-\d{2}-\d{2}\/[A-Za-z0-9._-]+)\]\]/g, (_, name) => `<img class="chat-image" src="/api/media/civitai/file?name=${name}" alt="Civitai image">`);
+      .replace(/\[\[civitai-image:(\d{4}-\d{2}-\d{2}\/[A-Za-z0-9._-]+)\]\]/g, (_, name) => imageCard(`civitai/${name}`))
+      .replace(/\[\[herdz-image:([A-Za-z0-9_./-]+)\]\]/g, (_, name) => imageCard(name))
+      .replace(/\[\[herdz-zip:([A-Za-z0-9=&_.-]*)\]\]/g, (_, query) => `<p class="gen-zip"><a class="gen-download" href="/api/media/zip?${query}">Download all (.zip)</a></p>`)
+      .replace(/\[\[herdz-batch:([a-f0-9]{8,32})\]\]/g, (_, id) => `<aside class="gen-batch" data-batch="${id}"><p>Batch <span class="gen-batch-status">starting</span></p><a class="gen-download" href="/api/media/zip?batch=${id}">Download all (.zip)</a></aside>`);
   }).join("");
   return typeof HerdzIntake !== "undefined" && HerdzIntake.decorateArtifacts
     ? HerdzIntake.decorateArtifacts(rendered)
@@ -1481,12 +1491,34 @@ function drawTranscript({ preserveScroll, prevHeight, prevTop } = {}) {
   $("transcript").innerHTML = head + body;
   hydrateSwarms();
   hydrateCouncils();
+  hydrateBatches();
   syncChatTurnWidths();
   if (preserveScroll && prevHeight != null) {
     const box = $("transcript");
     box.scrollTop = box.scrollHeight - prevHeight + (prevTop || 0);
   } else {
     scrollTranscriptToEnd();
+  }
+}
+
+function hydrateBatches() {
+  for (const card of document.querySelectorAll(".gen-batch[data-batch]")) {
+    const id = card.getAttribute("data-batch");
+    if (!id || card.dataset.watching === "1") continue;
+    card.dataset.watching = "1";
+    const tick = async () => {
+      try {
+        const response = await fetch(`/api/media/batch?id=${id}`, { credentials: "same-origin" });
+        if (!response.ok) return;
+        const data = await response.json();
+        const status = card.querySelector(".gen-batch-status");
+        if (status) status.textContent = `${data.done || 0}/${data.total || 0} · ${data.buzz || "0"} Buzz · ${data.status || ""}`;
+        if (data.status === "running") setTimeout(tick, 4000);
+      } catch (error) {
+        return;
+      }
+    };
+    tick();
   }
 }
 
@@ -4724,7 +4756,7 @@ function renderInfo() {
   else if (infoState.tab === "mcp") body.innerHTML = mcpHtml(data);
   else if (infoState.tab === "apps") body.innerHTML = appsHtml();
   else if (infoState.tab === "skills") body.innerHTML = skillsHtml(data);
-  else if (infoState.tab === "media") body.innerHTML = mediaHtml(data);
+  else if (infoState.tab === "media") body.innerHTML = mediaHtml(data, agent);
   else body.innerHTML = dashHtml(data, agent);
   if (infoState.tab === "skills") loadHermesSkills(agent.id);
   if (infoState.tab === "apps" && !state.connections) loadConnectionGrants().catch((error) => { $("info-error").textContent = error.message; });
@@ -4759,7 +4791,8 @@ function isImageItem(item) {
   return item.kind === "media" && /\.(png|jpe?g|webp|gif|bmp)$/.test(name);
 }
 
-function mediaHtml(data) {
+function mediaHtml(data, agent) {
+  const zipAgent = agent && agent.id ? encodeURIComponent(agent.id) : "";
   const bucket = infoState.mediaBucket === "output" ? "output" : "inbound";
   const items = (data.library || []).filter((item) => {
     const direction = item.direction === "output" ? "output" : "inbound";
@@ -4786,7 +4819,9 @@ function mediaHtml(data) {
   const fileCard = files.length
     ? `<p class="lib-label">Files</p><div class="lib-card">${fileRows}</div>${files.length > infoState.shown ? `<button type="button" class="show-more" data-more="1">Show more files</button>` : ""}`
     : `<p class="lib-label">Files</p><p class="hint">No documents in this bucket.</p>`;
+  const zip = zipAgent ? `<p class="gen-zip"><a class="gen-download" href="/api/media/zip?agent=${zipAgent}">Download all (.zip)</a></p>` : "";
   return `<div class="lib-filters media-buckets">${buckets}</div>
+    ${zip}
     <p class="lib-label">${bucket === "output" ? "Generated images" : "Uploaded images"}</p>
     ${grid}
     ${fileCard}`;

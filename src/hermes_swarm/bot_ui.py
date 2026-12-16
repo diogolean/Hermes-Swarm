@@ -1214,6 +1214,15 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/media/civitai/file":
             self._guard(self._civitai_file)
             return
+        if path == "/api/media/file":
+            self._guard(self._media_file)
+            return
+        if path == "/api/media/zip":
+            self._guard(self._media_zip)
+            return
+        if path == "/api/media/batch":
+            self._guard(self._media_batch)
+            return
         if path == "/api/attachments/archive":
             self._guard(self._attachments_archive)
             return
@@ -2318,6 +2327,63 @@ class BotHandler(BaseHTTPRequestHandler):
             if profile in self.directory.agents:
                 add_step(home, profile, token, "cancel", "ok", detail="stopped by operator", secrets=self._run_log_secrets())
         self._json(200, {"ok": True, "id": token})
+
+    def _media_file(self) -> None:
+        from hermes_swarm.media_library import MediaError, resolve_media
+
+        home = getattr(self, "hermes_home", None)
+        if home is None:
+            raise BotUIError("image not found")
+        query = parse_qs(urlparse(self.path).query)
+        name = (query.get("name") or [""])[0]
+        download = (query.get("download") or [""])[0] == "1"
+        try:
+            path = resolve_media(Path(home), name)
+        except MediaError as exc:
+            raise BotUIError(str(exc)) from None
+        kind = "image/jpeg" if path.suffix.lower() in {".jpg", ".jpeg"} else "image/png"
+        if path.suffix.lower() == ".webp":
+            kind = "image/webp"
+        elif path.suffix.lower() == ".gif":
+            kind = "image/gif"
+        disposition = "attachment" if download else "inline"
+        self._send(200, path.read_bytes(), kind, extra={"Content-Disposition": f'{disposition}; filename="{path.name}"'})
+
+    def _media_zip(self) -> None:
+        from hermes_swarm.media_library import MediaError, zip_images
+
+        home = getattr(self, "hermes_home", None)
+        if home is None:
+            raise BotUIError("no images to download")
+        query = parse_qs(urlparse(self.path).query)
+        try:
+            payload, filename = zip_images(
+                Path(home),
+                agent=(query.get("agent") or [""])[0],
+                day=(query.get("date") or [""])[0],
+                batch=(query.get("batch") or [""])[0],
+            )
+        except MediaError as exc:
+            raise BotUIError(str(exc)) from None
+        self._send(
+            200,
+            payload,
+            "application/zip",
+            extra={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    def _media_batch(self) -> None:
+        from hermes_swarm.media_library import MediaError, read_batch
+
+        home = getattr(self, "hermes_home", None)
+        if home is None:
+            raise BotUIError("batch not found")
+        query = parse_qs(urlparse(self.path).query)
+        try:
+            payload = read_batch(Path(home), (query.get("id") or [""])[0])
+        except MediaError as exc:
+            raise BotUIError(str(exc)) from None
+        self._json(200, payload)
 
     def _civitai_file(self) -> None:
         from hermes_swarm.civitai_gen import CivitaiError, resolve_image
@@ -5119,6 +5185,7 @@ def _answer_agent_work(
     stream_sink: Callable[[str, str], None] | None = None,
 ) -> dict:
     """One turn for this agent. The panel shows the topic transcript and runs on an API session."""
+    turn_started = time.time()
     from hermes_swarm.agent_models import load_agent_models
     from hermes_swarm.hermes_transcript import (
         SKIP_PROFILES,
@@ -5497,6 +5564,12 @@ def _answer_agent_work(
         reply = reply_prefix.strip() + "\n\n" + reply
     if reply_footer and reply_footer not in reply:
         reply = reply.rstrip() + "\n\n" + reply_footer
+    try:
+        from hermes_swarm.media_library import attach_new_images
+
+        reply = attach_new_images(home, agent.id, reply, since=turn_started)
+    except Exception:
+        pass
     message_id = ""
     export_row = None
     if home is not None and record and api_profile not in SKIP_PROFILES:
