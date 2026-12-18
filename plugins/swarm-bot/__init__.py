@@ -747,6 +747,94 @@ def _register_civitai_tool(ctx) -> None:
         log.warning("civitai tools were not registered (%s)", type(exc).__name__)
 
 
+def _runpod_fields(raw, kwargs) -> dict:
+    fields: dict = {}
+    if isinstance(raw, dict):
+        fields.update(raw)
+    extra = kwargs.get("args") or kwargs.get("arguments") or {}
+    if isinstance(extra, dict):
+        fields.update(extra)
+    return fields
+
+
+def _runpod_call(action: str, raw=None, **kwargs):
+    import urllib.request
+
+    from hermes_swarm.runpod_gen import RunPodError, generate_images, generate_video, pod_status, ssh_exec, start_pod, stop_pod
+
+    fields = _runpod_fields(raw, kwargs)
+    home = _hermes_home()
+    agent = "runpod-expert"
+    try:
+        if action == "status":
+            data = pod_status(home, agent, opener=urllib.request.urlopen)
+            return (
+                f"Pod {data.get('status') or 'unknown'}. GPU {data.get('gpu') or 'unknown'}. "
+                f"Cost {data.get('cost_per_hr') or 'unknown'} per hour. "
+                f"ComfyUI {'reachable' if data.get('comfyui') else 'not reachable'}."
+            )
+        if action == "start":
+            confirm = fields.get("confirm") is True or str(fields.get("confirm") or "").lower() in {"1", "true", "yes"}
+            data = start_pod(home, agent, opener=urllib.request.urlopen, confirm=confirm)
+            return f"Pod started. Cost {data.get('cost_per_hr') or 'unknown'} per hour. ComfyUI {'ready' if data.get('ready') else 'not ready'}."
+        if action == "stop":
+            stop_pod(home, agent, opener=urllib.request.urlopen)
+            return "Pod stopped."
+        if action == "ssh":
+            return ssh_exec(home, agent, str(fields.get("command") or ""))
+        if action == "image":
+            prompts = fields.get("prompts") if isinstance(fields.get("prompts"), list) else [fields.get("prompt") or ""]
+            result = generate_images(home, agent, [str(item) for item in prompts], opener=urllib.request.urlopen, lora_name=str(fields.get("lora") or "greta"))
+            return result.get("text") or "RunPod image job failed."
+        if action == "video":
+            result = generate_video(
+                home,
+                agent,
+                str(fields.get("image") or ""),
+                str(fields.get("prompt") or ""),
+                opener=urllib.request.urlopen,
+            )
+            return result.get("text") or "RunPod video job failed."
+    except RunPodError as exc:
+        return str(exc)
+    except Exception:
+        return "RunPod request failed."
+    return "RunPod request failed."
+
+
+def _register_runpod_tool(ctx) -> None:
+    register_tool = getattr(ctx, "register_tool", None)
+    if not callable(register_tool):
+        return
+    tools = (
+        ("runpod_status", "Read the RunPod pod status, GPU, cost per hour, and ComfyUI reachability.", {}),
+        ("runpod_start", "Start the RunPod pod after confirmation. Reports cost per hour.", {"confirm": {"type": "boolean"}}),
+        ("runpod_stop", "Stop the RunPod pod.", {}),
+        ("runpod_ssh_exec", "Run a command on the granted pod.", {"command": {"type": "string"}}),
+        ("runpod_generate_image", "Generate images on the pod.", {"prompt": {"type": "string"}, "prompts": {"type": "array"}, "lora": {"type": "string"}}),
+        ("runpod_generate_video", "Generate a video from an image.", {"image": {"type": "string"}, "prompt": {"type": "string"}}),
+    )
+    actions = {
+        "runpod_status": "status",
+        "runpod_start": "start",
+        "runpod_stop": "stop",
+        "runpod_ssh_exec": "ssh",
+        "runpod_generate_image": "image",
+        "runpod_generate_video": "video",
+    }
+    try:
+        for name, description, properties in tools:
+            action = actions[name]
+            register_tool(
+                name=name,
+                toolset="runpod",
+                schema={"name": name, "description": description, "parameters": {"type": "object", "properties": properties}},
+                handler=lambda raw=None, _action=action, **kwargs: _runpod_call(_action, raw, **kwargs),
+            )
+    except Exception as exc:
+        log.warning("runpod tools were not registered (%s)", type(exc).__name__)
+
+
 def register(ctx) -> None:
     _install_dsml()
     try:
@@ -763,6 +851,7 @@ def register(ctx) -> None:
         log.warning("swarm-bot post_tool_call hook was not registered (%s): %s", type(exc).__name__, exc)
     _register_connection_tool(ctx)
     _register_civitai_tool(ctx)
+    _register_runpod_tool(ctx)
     ctx.register_command("v4", handler=_switch(PRO), description="Use deepseek-v4-pro for this topic")
     ctx.register_command("flash", handler=_switch(FLASH), description="Use deepseek-flash for this topic")
     ctx.register_command("novoagente", handler=_novoagente, description="Create an agent: /novoagente Nome — description")

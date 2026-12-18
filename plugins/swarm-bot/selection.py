@@ -46,10 +46,13 @@ def allowlist(home: Path | None = None) -> tuple[str, ...]:
         if path.is_file():
             try:
                 import yaml
-
-                payload = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-            except Exception:
+            except ImportError:
                 payload = {}
+            else:
+                try:
+                    payload = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+                except Exception:
+                    payload = {}
             kanban = payload.get("kanban") if isinstance(payload, dict) else None
             listed = kanban.get("dispatch_profiles") if isinstance(kanban, dict) else None
             if isinstance(listed, list) and listed:
@@ -68,10 +71,13 @@ def limits(home: Path | None = None) -> dict[str, int]:
     if home is not None and (home / "config.yaml").is_file():
         try:
             import yaml
-
-            payload = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8")) or {}
-        except Exception:
+        except ImportError:
             payload = {}
+        else:
+            try:
+                payload = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8")) or {}
+            except Exception:
+                payload = {}
         swarm = {}
         herdz = payload.get("herdz") if isinstance(payload, dict) else None
         if isinstance(herdz, dict) and isinstance(herdz.get("swarm"), dict):

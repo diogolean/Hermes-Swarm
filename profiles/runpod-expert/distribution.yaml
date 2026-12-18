@@ -1,0 +1,10 @@
+name: runpod-expert
+version: 0.1.0
+description: RunPod ComfyUI images and videos.
+hermes_requires: ">=0.23.0"
+author: Hermes Swarm
+license: MIT
+env_requires:
+  - name: RUNPOD_API_KEY
+    description: RunPod API key. Leave empty in git.
+    required: false

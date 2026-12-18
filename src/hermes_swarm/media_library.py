@@ -14,6 +14,8 @@ import zipfile
 from pathlib import Path
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+VIDEO_SUFFIXES = {".mp4", ".webm", ".webp"}
+MEDIA_SUFFIXES = IMAGE_SUFFIXES | VIDEO_SUFFIXES
 _BATCH_ID = re.compile(r"^[a-f0-9]{8,32}$")
 _SAFE_QUERY = re.compile(r"^[A-Za-z0-9=&_.-]{0,200}$")
 
@@ -25,7 +27,7 @@ class MediaError(ValueError):
 def resolve_media(home: Path, name: str) -> Path:
     relative = (name or "").strip().lstrip("/")
     path = Path(relative)
-    if not relative or path.is_absolute() or ".." in path.parts or path.suffix.lower() not in IMAGE_SUFFIXES:
+    if not relative or path.is_absolute() or ".." in path.parts or path.suffix.lower() not in MEDIA_SUFFIXES:
         raise MediaError("image not found")
     root = (Path(home) / "media").resolve()
     target = (root / path).resolve()
@@ -119,9 +121,9 @@ def attach_new_images(home: Path | None, agent: str, reply: str, *, since: float
         return text
     fresh: list[str] = []
     for path in root.rglob("*"):
-        if not path.is_file() or path.suffix.lower() not in IMAGE_SUFFIXES:
+        if not path.is_file() or path.suffix.lower() not in MEDIA_SUFFIXES:
             continue
-        if "batches" in path.parts:
+        if "batches" in path.parts or "live" in path.parts:
             continue
         try:
             if path.stat().st_mtime + 1 < since:
@@ -129,13 +131,14 @@ def attach_new_images(home: Path | None, agent: str, reply: str, *, since: float
             relative = path.resolve().relative_to(root.resolve()).as_posix()
         except (OSError, ValueError):
             continue
-        if f"[[herdz-image:{relative}]]" in text or f"[[civitai-image:{relative.split('/', 1)[-1]}]]" in text:
+        marker = "herdz-video" if path.suffix.lower() in {".mp4", ".webm"} else "herdz-image"
+        if f"[[{marker}:{relative}]]" in text or f"[[herdz-image:{relative}]]" in text or f"[[civitai-image:{relative.split('/', 1)[-1]}]]" in text:
             continue
-        fresh.append(relative)
+        fresh.append(f"[[{marker}:{relative}]]")
     if not fresh:
         return text
     lines = [text.rstrip(), ""]
-    lines.extend(f"[[herdz-image:{relative}]]" for relative in fresh[:12])
+    lines.extend(fresh[:12])
     return "\n".join(lines).strip()
 
 
@@ -247,15 +250,20 @@ def read_live(home: Path, agent: str, since: int = 0, *, backlog: bool = True) -
 
 
 def _save_note(home: Path, agent: str, text: str, key: str) -> str:
-    from hermes_swarm.bot_agents import Agent, load_store
-    from hermes_swarm.hermes_transcript import append_assistant_note, db_for_profile, resolve_chat_target
-
-    store = home / "swarm-bot" / "agents.json"
-    found = load_store(store).get(agent) if store.is_file() else None
-    record = found or Agent(id=agent, name=agent, description="", instructions="")
-    profile, session_id = resolve_chat_target(home, record)
-    database = db_for_profile(home, profile)
-    return append_assistant_note(database, session_id, text, key=key)
+    try:
+        from hermes_swarm.bot_agents import Agent, load_store
+        from hermes_swarm.hermes_transcript import append_assistant_note, db_for_profile, resolve_chat_target
+    except ImportError:
+        return ""
+    try:
+        store = home / "swarm-bot" / "agents.json"
+        found = load_store(store).get(agent) if store.is_file() else None
+        record = found or Agent(id=agent, name=agent, description="", instructions="")
+        profile, session_id = resolve_chat_target(home, record)
+        database = db_for_profile(home, profile)
+        return append_assistant_note(database, session_id, text, key=key)
+    except Exception:
+        return ""
 
 
 def _append_live(home: Path, agent: str, event: dict) -> None:
@@ -318,6 +326,9 @@ def _token(value: str) -> bool:
 
 
 def _captain(agent: str) -> bool:
-    from hermes_swarm.hermes_skills import is_captain
-
+    try:
+        from hermes_swarm.hermes_skills import is_captain
+    except ImportError:
+        folded = (agent or "").strip().lower()
+        return folded == "captain-first-mate" or "captain" in folded or "first-mate" in folded or "firstmate" in folded
     return is_captain(agent)

@@ -29,14 +29,45 @@ def profile_owner(home: Path) -> tuple[int, int] | None:
     return None
 
 
+def data_owner(home: Path) -> tuple[int, int]:
+    """Owner the gateway can read. Root-owned files are moved to the data dir user."""
+    found = profile_owner(home)
+    if found is not None:
+        return found
+    try:
+        info = home.stat()
+    except OSError:
+        info = None
+    if info is not None and info.st_uid != 0:
+        return info.st_uid, info.st_gid
+    return 10000, 10000
+
+
+def apply_data_owner(path: Path, home: Path, mode: int) -> None:
+    path.chmod(mode)
+    uid, gid = data_owner(home)
+    try:
+        os.chown(path, uid, gid)
+    except OSError:
+        pass
+
+
 def _write_profile_file(folder: Path, name: str, text: str, owner: tuple[int, int] | None) -> None:
     path = folder / name
     path.write_text(text, encoding="utf-8")
-    # distribution.yaml and the soul are world-readable inside the container.
-    # config.yaml stays private and must be owned by the Hermes user.
-    path.chmod(0o600 if name in {"config.yaml", ".env"} else 0o644)
-    if owner is not None:
-        os.chown(path, owner[0], owner[1])
+    # config.yaml is readable by the gateway user. Secrets stay in .env at 0600.
+    if name == ".env":
+        mode = 0o600
+    elif name == "config.yaml":
+        mode = 0o640
+    else:
+        mode = 0o644
+    path.chmod(mode)
+    target = owner if owner is not None else data_owner(folder.parent.parent if folder.parent.name == "profiles" else folder)
+    try:
+        os.chown(path, target[0], target[1])
+    except OSError:
+        pass
 
 
 def write_profile(home: Path, agent: Agent) -> None:
@@ -243,7 +274,8 @@ def rewrite_config_routes(config_path: Path, routes: list[dict]) -> None:
         raise RuntimeError("profile_routes block was not found")
     updated = install_routes(text, routes)
     config_path.write_text(updated, encoding="utf-8")
-    config_path.chmod(0o600)
+    home = config_path.parent
+    apply_data_owner(config_path, home, 0o640)
 
 
 def read_env_file(path: Path) -> dict[str, str]:

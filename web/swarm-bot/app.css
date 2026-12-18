@@ -1364,7 +1364,7 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 .gen-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 8px; }
 .gen-image { margin: 0; min-width: 0; }
 .gen-open { display: block; width: 100%; padding: 0; border: 0; background: none; cursor: zoom-in; }
-.chat-image { display: block; width: 100%; max-width: 560px; height: auto; border-radius: 8px; }
+.chat-image, .chat-video { display: block; width: 100%; max-width: 560px; height: auto; border-radius: 8px; }
 .gen-download { display: flex; align-items: center; justify-content: center; width: 100%; max-width: 560px; min-height: 36px; margin-top: 6px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; color: inherit; text-decoration: none; font-size: 13px; }
 .gen-download-all { font-weight: 600; }
 .gen-zip, .gen-batch { margin: 8px 0 0; max-width: 560px; }

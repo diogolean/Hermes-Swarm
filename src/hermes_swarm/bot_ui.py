@@ -1236,6 +1236,12 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/media/live":
             self._guard(self._media_live)
             return
+        if path == "/api/link-store":
+            self._guard(self._link_store_get)
+            return
+        if path == "/api/loras":
+            self._guard(self._loras_get)
+            return
         if path == "/api/attachments/archive":
             self._guard(self._attachments_archive)
             return
@@ -1438,6 +1444,15 @@ class BotHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/connections/telegram-secrets":
                 self._save_telegram_secrets()
+                return
+            if path == "/api/link-store":
+                self._link_store_post()
+                return
+            if path == "/api/loras":
+                self._loras_post()
+                return
+            if path == "/api/loras/upload":
+                self._loras_upload()
                 return
             if self._connection_action(path):
                 return
@@ -2341,6 +2356,84 @@ class BotHandler(BaseHTTPRequestHandler):
                 add_step(home, profile, token, "cancel", "ok", detail="stopped by operator", secrets=self._run_log_secrets())
         self._json(200, {"ok": True, "id": token})
 
+    def _link_store_get(self) -> None:
+        from hermes_swarm.link_store import public_store
+
+        home = getattr(self, "hermes_home", None)
+        self._json(200, public_store(Path(home)) if home is not None else {"apis": [], "ssh": []})
+
+    def _link_store_post(self) -> None:
+        from hermes_swarm.link_store import LinkError, delete_link, public_store, save_api, save_ssh, set_grant
+
+        home = getattr(self, "hermes_home", None)
+        if home is None:
+            raise BotUIError("connections are not available")
+        body = self._read_json()
+        action = str(body.get("action") or "save")
+        try:
+            if action == "delete":
+                delete_link(Path(home), str(body.get("kind") or ""), str(body.get("id") or ""))
+            elif action == "grant":
+                set_grant(Path(home), str(body.get("kind") or ""), str(body.get("id") or ""), str(body.get("agent") or ""), bool(body.get("enabled")))
+            elif str(body.get("kind") or "") == "ssh":
+                save_ssh(Path(home), body)
+            else:
+                save_api(Path(home), ident=str(body.get("id") or ""), name=str(body.get("name") or ""), key=str(body.get("key") or ""))
+        except LinkError as exc:
+            raise BotUIError(str(exc)) from None
+        self._json(200, public_store(Path(home)))
+
+    def _loras_get(self) -> None:
+        from hermes_swarm.lora_registry import load_loras
+
+        home = getattr(self, "hermes_home", None)
+        self._json(200, {"loras": load_loras(Path(home)) if home is not None else []})
+
+    def _loras_post(self) -> None:
+        from hermes_swarm.lora_registry import LoraError, load_loras, sync_lora, upsert_lora
+
+        home = getattr(self, "hermes_home", None)
+        if home is None:
+            raise BotUIError("LoRAs are not available")
+        body = self._read_json()
+        try:
+            row = upsert_lora(Path(home), body)
+            if body.get("sync"):
+                row = sync_lora(Path(home), row, str(body.get("agent") or "runpod-expert"), pod_running=bool(body.get("pod_running")))
+        except LoraError as exc:
+            raise BotUIError(str(exc)) from None
+        self._json(200, {"loras": load_loras(Path(home)), "lora": row})
+
+    def _loras_upload(self) -> None:
+        from hermes_swarm.lora_registry import LoraError, load_loras, save_upload, upsert_lora
+
+        home = getattr(self, "hermes_home", None)
+        if home is None:
+            raise BotUIError("LoRAs are not available")
+        length = int(self.headers.get("Content-Length") or "0")
+        if length <= 0 or length > 2_000_000_000:
+            raise BotUIError("upload is empty or too large")
+        filename = str(self.headers.get("X-Filename") or "lora.safetensors")
+        temporary = Path(home) / "loras" / ".upload"
+        temporary.parent.mkdir(parents=True, exist_ok=True)
+        remaining = length
+        with temporary.open("wb") as handle:
+            while remaining > 0:
+                chunk = self.rfile.read(min(1024 * 1024, remaining))
+                if not chunk:
+                    break
+                handle.write(chunk)
+                remaining -= len(chunk)
+        try:
+            with temporary.open("rb") as handle:
+                save_upload(Path(home), filename, handle)
+            upsert_lora(Path(home), {"id": Path(filename).stem, "name": Path(filename).stem, "filename": Path(filename).name})
+        except LoraError as exc:
+            raise BotUIError(str(exc)) from None
+        finally:
+            temporary.unlink(missing_ok=True)
+        self._json(200, {"loras": load_loras(Path(home))})
+
     def _media_file(self) -> None:
         from hermes_swarm.media_library import MediaError, resolve_media
 
@@ -2359,6 +2452,10 @@ class BotHandler(BaseHTTPRequestHandler):
             kind = "image/webp"
         elif path.suffix.lower() == ".gif":
             kind = "image/gif"
+        elif path.suffix.lower() == ".mp4":
+            kind = "video/mp4"
+        elif path.suffix.lower() == ".webm":
+            kind = "video/webm"
         disposition = "attachment" if download else "inline"
         self._send(200, path.read_bytes(), kind, extra={"Content-Disposition": f'{disposition}; filename="{path.name}"'})
 
@@ -5887,6 +5984,9 @@ def _watch_commands(directory: AgentDirectory, home: Path) -> None:
             consume_telegram_commands(directory, home)
             consume_ui_reverse_uploads(directory, home)
             consume_topic_attachments(directory, home, describe=_describe_for_topic(home), deliver=_deliver_topic_file(directory, home))
+            from hermes_swarm.runpod_gen import idle_watch
+
+            idle_watch(home, "runpod-expert", opener=urllib.request.urlopen)
         except Exception as exc:
             print(f"panel command watch {type(exc).__name__}", file=sys.stderr)
         time.sleep(8)

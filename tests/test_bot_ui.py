@@ -598,7 +598,7 @@ def test_installed_profile_is_owned_like_the_hermes_user(tmp_path: Path):
     assert folder.stat().st_mode & 0o777 == 0o755
     assert (folder / "SOUL.md").stat().st_mode & 0o777 == 0o644
     assert (folder / "distribution.yaml").stat().st_mode & 0o777 == 0o644
-    assert (folder / "config.yaml").stat().st_mode & 0o777 == 0o600
+    assert (folder / "config.yaml").stat().st_mode & 0o777 == 0o640
 
 
 def test_topic_route_shape():
@@ -787,7 +787,7 @@ def test_owner_session_lasts_thirty_days_and_sign_out_revokes_it(tmp_path: Path)
         assert "Hermes skills" not in script
         assert '"Custom"' in script
         assert '"Native"' in script
-        assert 'const CACHE = "swarm-bot-58"' in worker
+        assert 'const CACHE = "swarm-bot-59"' in worker
         assert "Recording… tap again to stop" in script
         assert "A gravar" not in script
         assert "Transcribing…" in script

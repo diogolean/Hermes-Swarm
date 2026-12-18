@@ -317,6 +317,11 @@ function renderMarkdown(text) {
     return renderImageRuns(block)
       .replace(/`([^`]+)`/g, "<code>$1</code>")
       .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/\[\[herdz-video:([A-Za-z0-9_./-]+)\]\]/g, (_, name) => {
+        const file = name.split("/").pop() || "video.mp4";
+        const view = `/api/media/file?name=${encodeURIComponent(name)}`;
+        return `<figure class="gen-image"><video class="chat-video" src="${escapeHtml(view)}" controls playsinline></video><a class="gen-download" href="${escapeHtml(view)}&download=1" download="${escapeHtml(file)}">Download</a></figure>`;
+      })
       .replace(/\[\[herdz-zip:([A-Za-z0-9=&_.-]*)\]\]/g, (_, query) => `<p class="gen-zip"><a class="gen-download gen-download-all" href="/api/media/zip?${query}">Download all (.zip)</a></p>`)
       .replace(/\[\[herdz-batch:([a-f0-9]{8,32})\]\]/g, (_, id) => `<aside class="gen-batch" data-batch="${id}"><p>Batch <span class="gen-batch-status">starting</span></p><a class="gen-download gen-download-all" href="/api/media/zip?batch=${id}">Download all (.zip)</a></aside>`);
   }).join("");
@@ -4591,6 +4596,44 @@ $("info-panel")?.addEventListener("change", async (event) => {
   }
 });
 $("info-panel")?.addEventListener("submit", async (event) => {
+  const apiForm = event.target.closest("#api-link");
+  const sshForm = event.target.closest("#ssh-link");
+  const loraForm = event.target.closest("#lora-add");
+  if (apiForm || sshForm || loraForm) {
+    event.preventDefault();
+    try {
+      $("info-error").textContent = "";
+      if (apiForm) {
+        const fields = new FormData(apiForm);
+        state.linkStore = await api("/api/link-store", { method: "POST", body: JSON.stringify({ kind: "api", name: fields.get("name"), key: fields.get("key") }) });
+      } else if (sshForm) {
+        const fields = new FormData(sshForm);
+        state.linkStore = await api("/api/link-store", { method: "POST", body: JSON.stringify({
+          kind: "ssh",
+          label: fields.get("label"),
+          host: fields.get("host"),
+          port: fields.get("port"),
+          username: fields.get("username"),
+          private_key: fields.get("private_key"),
+          password: fields.get("password"),
+          pod_id: fields.get("pod_id"),
+          loras_dir: fields.get("loras_dir"),
+        }) });
+      } else if (loraForm) {
+        const fields = new FormData(loraForm);
+        const file = fields.get("file");
+        if (file && file.name) {
+          await fetch("/api/loras/upload", { method: "POST", credentials: "same-origin", headers: { "X-Filename": file.name }, body: file });
+        }
+        const data = await api("/api/loras", { method: "POST", body: JSON.stringify({ name: fields.get("name"), trigger: fields.get("trigger"), base: fields.get("base"), urn: fields.get("urn") }) });
+        state.loras = data.loras || [];
+      }
+      renderInfo();
+    } catch (error) {
+      $("info-error").textContent = error.message;
+    }
+    return;
+  }
   const form = event.target.closest("#apps-connect");
   if (!form) return;
   event.preventDefault();
@@ -4603,6 +4646,26 @@ $("info-panel")?.addEventListener("submit", async (event) => {
   }
 });
 $("info-panel")?.addEventListener("click", async (event) => {
+  const grant = event.target.closest("[data-link-grant]");
+  if (grant) {
+    try {
+      state.linkStore = await api("/api/link-store", { method: "POST", body: JSON.stringify({ action: "grant", kind: grant.dataset.linkGrant, id: grant.dataset.linkId, agent: state.current, enabled: grant.checked }) });
+      renderInfo();
+    } catch (error) {
+      $("info-error").textContent = error.message;
+    }
+    return;
+  }
+  const drop = event.target.closest("[data-link-delete]");
+  if (drop) {
+    try {
+      state.linkStore = await api("/api/link-store", { method: "POST", body: JSON.stringify({ action: "delete", kind: drop.dataset.linkDelete, id: drop.dataset.linkId }) });
+      renderInfo();
+    } catch (error) {
+      $("info-error").textContent = error.message;
+    }
+    return;
+  }
   if (event.target.closest("#info-restart-ack")) {
     try {
       await api("/api/gateway-restart/ack", { method: "POST", body: "{}" });
@@ -4985,11 +5048,14 @@ function renderInfo() {
   else if (infoState.tab === "cron") body.innerHTML = jobsHtml(data);
   else if (infoState.tab === "mcp") body.innerHTML = mcpHtml(data);
   else if (infoState.tab === "apps") body.innerHTML = appsHtml();
+  else if (infoState.tab === "loras") body.innerHTML = lorasHtml();
   else if (infoState.tab === "skills") body.innerHTML = skillsHtml(data);
   else if (infoState.tab === "media") body.innerHTML = mediaHtml(data, agent);
   else body.innerHTML = dashHtml(data, agent);
   if (infoState.tab === "skills") loadHermesSkills(agent.id);
   if (infoState.tab === "apps" && !state.connections) loadConnectionGrants().catch((error) => { $("info-error").textContent = error.message; });
+  if (infoState.tab === "apps") loadLinkStore().catch((error) => { $("info-error").textContent = error.message; });
+  if (infoState.tab === "loras") loadLoras().catch((error) => { $("info-error").textContent = error.message; });
 }
 
 function dashHtml(data, agent) {
@@ -5169,6 +5235,31 @@ function appAccountRow(id, title, status, on) {
   return `<label class="lib-row"><input type="checkbox" data-app-grant="${escapeHtml(id)}" ${on ? "checked" : ""}><span class="skill-copy"><strong>${escapeHtml(title)}</strong><small>${escapeHtml(status)}</small></span></label>`;
 }
 
+async function loadLinkStore() {
+  if (state.linkStore || state.linkStoreLoading) return;
+  state.linkStoreLoading = true;
+  try {
+    state.linkStore = await api("/api/link-store");
+  } finally {
+    state.linkStoreLoading = false;
+  }
+  const body = $("info-body");
+  if (body && infoState.tab === "apps") body.innerHTML = appsHtml();
+}
+
+async function loadLoras() {
+  if (state.loras || state.lorasLoading) return;
+  state.lorasLoading = true;
+  try {
+    const data = await api("/api/loras");
+    state.loras = data.loras || [];
+  } finally {
+    state.lorasLoading = false;
+  }
+  const body = $("info-body");
+  if (body && infoState.tab === "loras") body.innerHTML = lorasHtml();
+}
+
 function appsHtml() {
   const data = state.connections;
   if (!data) return `<section class="info-card"><h3>Accounts</h3><p class="hint">Loading accounts…</p></section>`;
@@ -5208,7 +5299,31 @@ function appsHtml() {
   return `<section class="info-card"><h3>Gmail</h3><p class="hint">HERDZ Google account.</p>${gmailRows.join("") || `<p class="hint">Hidden by search.</p>`}</section>
     <section class="info-card"><h3>Nous apps</h3><p class="hint">${escapeHtml(note)}</p>${nousError}${nousRows.join("") || `<p class="hint">No Nous apps in the cache yet.</p>`}</section>
     <section class="info-card"><h3>MCP</h3><p class="hint">Official remote servers. Tokens stay in the encrypted store. Restart the gateway after a grant.</p>${mcpRows.join("")}${restart}</section>
-    <form id="apps-connect" class="info-card info-form"><h3>Connect an MCP server</h3><label>Server<select name="service">${MCP_SERVERS.map((id) => `<option value="${escapeHtml(id)}">${escapeHtml(id)}</option>`).join("")}</select></label><button type="submit">Connect</button></form>`;
+    <form id="apps-connect" class="info-card info-form"><h3>Connect an MCP server</h3><label>Server<select name="service">${MCP_SERVERS.map((id) => `<option value="${escapeHtml(id)}">${escapeHtml(id)}</option>`).join("")}</select></label><button type="submit">Connect</button></form>
+    ${linkSectionsHtml()}`;
+}
+
+function linkSectionsHtml() {
+  const store = state.linkStore || { apis: [], ssh: [] };
+  const agent = state.current;
+  const apis = (store.apis || []).map((item) => {
+    const on = (item.agents || []).includes(agent);
+    return `<div class="lib-row"><input type="checkbox" data-link-grant="api" data-link-id="${escapeHtml(item.id)}" ${on ? "checked" : ""}><span class="skill-copy"><strong>${escapeHtml(item.name || item.id)}</strong><small>${item.saved ? "Saved" : "No key"}</small></span><button type="button" data-link-delete="api" data-link-id="${escapeHtml(item.id)}">Delete</button></div>`;
+  }).join("");
+  const ssh = (store.ssh || []).map((item) => {
+    const on = (item.agents || []).includes(agent);
+    return `<div class="lib-row"><input type="checkbox" data-link-grant="ssh" data-link-id="${escapeHtml(item.id)}" ${on ? "checked" : ""}><span class="skill-copy"><strong>${escapeHtml(item.label || item.id)}</strong><small>${escapeHtml(item.host || "")}</small></span><button type="button" data-link-delete="ssh" data-link-id="${escapeHtml(item.id)}">Delete</button></div>`;
+  }).join("");
+  return `<section class="info-card"><h3>APIs</h3>${apis || `<p class="hint">No API connections.</p>`}</section>
+    <form id="api-link" class="info-card info-form"><h3>Add API</h3><label>Name<input name="name" required></label><label>Key<input name="key" type="password" autocomplete="off" required></label><button type="submit">Save</button></form>
+    <section class="info-card"><h3>SSH</h3>${ssh || `<p class="hint">No SSH connections.</p>`}</section>
+    <form id="ssh-link" class="info-card info-form"><h3>Add SSH</h3><label>Label<input name="label" required></label><label>Host<input name="host" required></label><label>Port<input name="port" value="22"></label><label>Username<input name="username" required></label><label>Private key<textarea name="private_key" rows="3"></textarea></label><label>Password<input name="password" type="password" autocomplete="off"></label><label>Pod id<input name="pod_id"></label><label>LoRA directory<input name="loras_dir" value="/workspace/ComfyUI/models/loras"></label><button type="submit">Save</button></form>`;
+}
+
+function lorasHtml() {
+  const rows = (state.loras || []).map((item) => `<div class="lib-row"><span class="skill-copy"><strong>${escapeHtml(item.name || item.id)}</strong><small>${escapeHtml(item.trigger || "")} · ${escapeHtml(item.base || "")} · ${escapeHtml(item.filename || "")} · ${escapeHtml(item.status || "pending")}</small></span><label><input type="checkbox" data-lora-active="${escapeHtml(item.id)}" ${item.active ? "checked" : ""}> Active</label></div>`).join("");
+  return `<section class="info-card"><h3>LoRAs</h3>${rows || `<p class="hint">No LoRAs yet.</p>`}</section>
+    <form id="lora-add" class="info-card info-form"><h3>Add LoRA</h3><label>Name<input name="name" required></label><label>Trigger<input name="trigger"></label><label>Base<input name="base" placeholder="sdxl or z-image-turbo"></label><label>Civitai URN<input name="urn"></label><label>File<input name="file" type="file" accept=".safetensors"></label><button type="submit">Save</button></form>`;
 }
 
 function mcpHtml(data) {

@@ -1,0 +1,162 @@
+"""RunPod connections, LoRAs, workflows, and idle stop. No live network."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from hermes_swarm.link_store import LinkError, granted_api, public_store, save_api, save_ssh, set_grant
+from hermes_swarm.lora_registry import load_loras, sync_lora, sync_pending
+from hermes_swarm.media_library import resolve_media
+from hermes_swarm.runpod_gen import (
+    RunPodError,
+    generate_images,
+    idle_watch,
+    image_workflow,
+    start_pod,
+    stop_pod,
+    touch_activity,
+    video_workflow,
+)
+
+
+class _Body:
+    def __init__(self, payload, status=200):
+        self._payload = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+        self.status = status
+
+    def read(self):
+        return self._payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+
+def _home(tmp_path: Path) -> Path:
+    save_api(tmp_path, ident="runpod", name="runpod", key="rk-1")
+    set_grant(tmp_path, "api", "runpod", "runpod-expert", True)
+    save_ssh(
+        tmp_path,
+        {
+            "label": "pod",
+            "host": "pod.example",
+            "username": "root",
+            "private_key": "ssh-key",
+            "pod_id": "pod1",
+            "agents": ["runpod-expert"],
+        },
+    )
+    return tmp_path
+
+
+def test_api_and_ssh_secrets_are_masked_and_grants_skip_captain(tmp_path):
+    home = _home(tmp_path)
+    public = public_store(home)
+    blob = json.dumps(public)
+    assert "rk-1" not in blob
+    assert "ssh-key" not in blob
+    assert public["apis"][0]["saved"] is True
+    assert public["ssh"][0]["loras_dir"] == "/workspace/ComfyUI/models/loras"
+    assert granted_api(home, "runpod-expert", "runpod") == "rk-1"
+    with pytest.raises(LinkError):
+        set_grant(home, "api", "runpod", "captain-first-mate", True)
+    assert "captain-first-mate" not in json.dumps(public_store(home))
+
+
+def test_lora_registry_seeds_defaults_and_pending_sync(tmp_path):
+    rows = load_loras(tmp_path)
+    names = {row["name"] for row in rows}
+    assert names == {"Sophie Bennet", "Nerd Greta"}
+    greta = next(row for row in rows if row["id"] == "greta")
+    assert greta["urn"].endswith("3069343@3495582")
+    assert greta["status"] == "pending"
+    folder = tmp_path / "loras"
+    folder.mkdir()
+    (folder / "nerd_greta.safetensors").write_bytes(b"lora")
+    save_ssh(
+        tmp_path,
+        {"label": "pod", "host": "pod.example", "username": "root", "password": "pw-1", "agents": ["runpod-expert"]},
+    )
+
+    def runner(argv, check=False, capture_output=True, text=True):
+        del check, capture_output, text
+        assert "scp" == argv[0]
+        assert "ssh-key" not in " ".join(argv) and "pw-1" not in " ".join(str(part) for part in argv)
+
+        class Done:
+            returncode = 0
+
+        return Done()
+
+    synced = sync_lora(tmp_path, greta, "runpod-expert", runner=runner, pod_running=True)
+    assert synced["status"] == "synced"
+    pending = sync_pending(tmp_path, "runpod-expert", runner=runner, pod_running=False)
+    assert pending
+    assert all(row["status"] == "pending" for row in pending)
+
+
+def test_workflow_builders_and_video_suffix(tmp_path):
+    sophie = image_workflow({"base": "sdxl", "filename": "sophie_bennet.safetensors"}, "Sophie Bennet, portrait")
+    greta = image_workflow({"base": "z-image-turbo", "filename": "nerd_greta.safetensors"}, "Nerd Greta, portrait")
+    assert sophie["1"]["inputs"]["ckpt_name"].startswith("cyberrealistic")
+    assert greta["2"]["inputs"]["lora_name"] == "nerd_greta.safetensors"
+    assert greta["6"]["inputs"]["cfg"] == 1.0
+    video = video_workflow("source.png", "she turns toward the window")
+    assert video["1"]["inputs"]["image"] == "source.png"
+    assert video["2"]["inputs"]["model"] == "wan2.2-i2v-14b"
+    folder = tmp_path / "media" / "runpod" / "2026-12-18"
+    folder.mkdir(parents=True)
+    clip = folder / "clip.mp4"
+    clip.write_bytes(b"mp4")
+    assert resolve_media(tmp_path, "runpod/2026-12-18/clip.mp4") == clip.resolve()
+
+
+def test_start_requires_confirm_and_idle_watch_stops(tmp_path, monkeypatch):
+    home = _home(tmp_path)
+    calls = []
+
+    def opener(request, timeout=30):
+        del timeout
+        calls.append(request.full_url)
+        if request.full_url.endswith("/system_stats"):
+            return _Body({"ok": True})
+        if request.full_url.endswith("/stop"):
+            return _Body({})
+        return _Body({"desiredStatus": "RUNNING", "gpuTypeId": "L40", "costPerHr": 0.4, "uptimeSeconds": 12})
+
+    with pytest.raises(RunPodError, match="Confirm start"):
+        start_pod(home, "runpod-expert", opener=opener, confirm=False)
+    started = start_pod(home, "runpod-expert", opener=opener, confirm=True, ssh_runner=lambda *args, **kwargs: None)
+    assert started["ready"] is True
+    assert started["cost_per_hr"] == 0.4
+    touch_activity(home, "pod1", now=100)
+    stopped = idle_watch(home, "runpod-expert", opener=opener, now=100 + 16 * 60, idle_minutes=15)
+    assert stopped == ["pod1"]
+    assert any(url.endswith("/stop") for url in calls)
+    stop_pod(home, "runpod-expert", opener=opener)
+
+
+def test_generate_images_saves_media_and_hides_paths(tmp_path):
+    home = _home(tmp_path)
+
+    def opener(request, timeout=30):
+        del timeout
+        url = request.full_url
+        if url.endswith("/prompt"):
+            return _Body({"prompt_id": "job-1"})
+        if "/history/" in url:
+            return _Body({"job-1": {"outputs": {"8": {"images": [{"filename": "herdz.png"}]}}}})
+        if "/view?" in url:
+            return _Body(b"\x89PNG\r\n")
+        return _Body({})
+
+    result = generate_images(home, "runpod-expert", ["Nerd Greta, portrait"], opener=opener, lora_name="greta", base_url="https://pod.example")
+    assert result["paths"]
+    assert "[[herdz-image:runpod/" in result["text"]
+    assert "/opt/data/" not in result["text"]
+    assert Path(result["paths"][0]).is_file()
