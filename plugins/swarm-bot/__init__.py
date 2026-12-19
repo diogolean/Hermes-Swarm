@@ -165,8 +165,27 @@ def _hermes_home() -> Path:
     return Path(os.environ.get("HERMES_HOME", "/opt/data"))
 
 
-def _calling_agent() -> str:
-    """Profile that owns this gateway process. Falls back to runpod-expert."""
+def _profile_from_session(session_key: str | None) -> str:
+    """Read a profile from agent:<profile>:..., panel:<profile>, or a bare id."""
+    text = str(session_key or "").strip()
+    if not text:
+        return ""
+    parts = text.split(":")
+    if len(parts) >= 2 and parts[0] in {"agent", "panel"}:
+        name = parts[1].strip()
+        if parts[0] == "agent" and name in {"main", "default", ""}:
+            return "general"
+        return name
+    if ":" not in text and text.replace("-", "").replace("_", "").isalnum():
+        return text
+    return ""
+
+
+def _calling_agent(session_key: str | None = None) -> str:
+    """Calling profile from the session, then env, then HERMES_HOME."""
+    named = _profile_from_session(session_key)
+    if named:
+        return named
     for key in ("HERMES_PROFILE", "HERMES_AGENT", "HERMES_SWARM_AGENT", "HERMES_PROFILE_NAME"):
         value = os.environ.get(key, "").strip()
         if value:
@@ -175,6 +194,21 @@ def _calling_agent() -> str:
     if home.parent.name == "profiles" and home.name:
         return home.name
     return "runpod-expert"
+
+
+def _session_key(raw, kwargs) -> str:
+    for source in (kwargs, raw if isinstance(raw, dict) else {}):
+        value = str(source.get("session_key") or "").strip()
+        if value:
+            return value
+        context = source.get("context")
+        if isinstance(context, dict):
+            value = str(context.get("session_key") or "").strip()
+            if value:
+                return value
+        elif isinstance(context, str) and context.strip():
+            return context.strip()
+    return ""
 
 
 def _gmail_public() -> dict:
@@ -776,7 +810,7 @@ def _runpod_call(action: str, raw=None, **kwargs):
 
     fields = _runpod_fields(raw, kwargs)
     home = _hermes_home()
-    agent = _calling_agent()
+    agent = _calling_agent(_session_key(raw, kwargs))
     if home.parent.name == "profiles":
         home = home.parent.parent
     try:

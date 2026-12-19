@@ -212,4 +212,31 @@ def test_calling_agent_resolves_from_profile_home_and_env(tmp_path, monkeypatch)
     assert plugin._calling_agent() == "runpod-expert"
     source = (PLUGIN / "__init__.py").read_text(encoding="utf-8")
     assert 'agent = "runpod-expert"' not in source
-    assert "agent = _calling_agent()" in source
+    assert "agent = _calling_agent(_session_key(raw, kwargs))" in source
+
+
+def test_runpod_handler_uses_session_profile_on_shared_gateway(monkeypatch):
+    plugin = _load(PLUGIN / "__init__.py", "swarm_bot_plugin_session_agent")
+    monkeypatch.delenv("HERMES_PROFILE", raising=False)
+    monkeypatch.delenv("HERMES_AGENT", raising=False)
+    monkeypatch.delenv("HERMES_SWARM_AGENT", raising=False)
+    monkeypatch.delenv("HERMES_PROFILE_NAME", raising=False)
+    monkeypatch.setenv("HERMES_HOME", "/opt/data")
+    assert plugin._calling_agent("agent:search-atlas-priority:main") == "search-atlas-priority"
+    assert plugin._calling_agent("agent:free:main") == "free"
+    assert plugin._calling_agent("panel:developer") == "developer"
+    assert plugin._calling_agent() == "runpod-expert"
+    seen = {}
+
+    def fake_status(home, agent, *, opener):
+        del home, opener
+        seen["agent"] = agent
+        return {"status": "RUNNING", "gpu": "L40", "cost_per_hr": 0.4, "comfyui": True}
+
+    monkeypatch.setattr("hermes_swarm.runpod_gen.pod_status", fake_status)
+    reply = plugin._runpod_call("status", session_key="agent:search-atlas-priority:main")
+    assert seen["agent"] == "search-atlas-priority"
+    assert "runpod-expert" not in seen["agent"]
+    assert "RUNNING" in reply
+    reply = plugin._runpod_call("status", session_key="agent:free:main")
+    assert seen["agent"] == "free"
