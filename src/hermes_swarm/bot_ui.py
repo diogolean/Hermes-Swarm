@@ -1316,6 +1316,12 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/usage":
             self._guard(self._usage_view)
             return
+        if path == "/api/usage/today":
+            self._guard(self._usage_today)
+            return
+        if path == "/api/context/status":
+            self._guard(self._context_status)
+            return
         if path == "/api/ui-reverse":
             self._guard(lambda: self._json(200, self._study_view()))
             return
@@ -1446,6 +1452,15 @@ class BotHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/transcript/clear":
                 self._transcript_clear()
+                return
+            if path == "/api/context/compact":
+                self._context_compact()
+                return
+            if path == "/api/context/settings":
+                self._context_settings()
+                return
+            if path == "/api/context/search":
+                self._context_search()
                 return
             if path == "/api/attachments":
                 self._stage_upload()
@@ -1941,6 +1956,48 @@ class BotHandler(BaseHTTPRequestHandler):
             method_skill=method_skill,
             on_progress=on_progress,
         )
+
+    def _usage_today(self) -> None:
+        from hermes_swarm.context_compact import usage_today
+
+        home = getattr(self, "hermes_home", None) or self.directory.hermes_home
+        self._json(200, usage_today(Path(home) if home is not None else None))
+
+    def _context_agent(self, agent_id: str):
+        if agent_id not in self.directory.agents or agent_id == "captain-first-mate":
+            raise BotUIError("agent is required")
+        home = getattr(self, "hermes_home", None) or self.directory.hermes_home
+        if home is None:
+            raise BotUIError("hermes home is not configured")
+        return Path(home), self.directory.agents[agent_id]
+
+    def _context_status(self) -> None:
+        from hermes_swarm.context_compact import context_status
+
+        query = parse_qs(urlparse(self.path).query)
+        home, agent = self._context_agent((query.get("agent") or [""])[0])
+        self._json(200, context_status(home, agent))
+
+    def _context_compact(self) -> None:
+        from hermes_swarm.context_compact import compact_agent
+
+        body = self._read_json()
+        home, agent = self._context_agent(str(body.get("agent") or ""))
+        self._json(200, compact_agent(home, agent))
+
+    def _context_settings(self) -> None:
+        from hermes_swarm.context_compact import save_agent_settings
+
+        body = self._read_json()
+        home, agent = self._context_agent(str(body.get("agent") or ""))
+        self._json(200, save_agent_settings(home, agent.id, body))
+
+    def _context_search(self) -> None:
+        from hermes_swarm.supermemory_client import supermemory_search
+
+        body = self._read_json()
+        home, agent = self._context_agent(str(body.get("agent") or ""))
+        self._json(200, supermemory_search(home, agent.id, str(body.get("query") or "")))
 
     def _usage_view(self) -> None:
         from hermes_swarm.usage_store import overview, telemetry

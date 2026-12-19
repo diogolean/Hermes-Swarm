@@ -1073,6 +1073,50 @@ def _register_captain_tool(ctx) -> None:
         log.warning("captain tools were not registered (%s)", type(exc).__name__)
 
 
+def _supermemory_tool(action: str, raw=None, **kwargs):
+    fields = _runpod_fields(raw, kwargs)
+    home = _hermes_home()
+    if home.parent.name == "profiles":
+        home = home.parent.parent
+    agent = _calling_agent(candidates=_session_values(raw, kwargs))
+    try:
+        from hermes_swarm.supermemory_client import supermemory_add, supermemory_search
+    except ImportError:
+        return "Supermemory is not connected. Add a Supermemory API key in APIs & SSH."
+    if action == "search":
+        data = supermemory_search(home, agent, str(fields.get("query") or ""), int(fields.get("limit") or 5))
+        if not data.get("ok"):
+            return str(data.get("error") or "Supermemory search failed.")
+        rows = data.get("results") or []
+        if not rows:
+            return "No memories found."
+        return "\n".join(str(row.get("content") or "") for row in rows if isinstance(row, dict))
+    data = supermemory_add(home, agent, str(fields.get("content") or ""))
+    if not data.get("ok"):
+        return str(data.get("error") or "Supermemory save failed.")
+    return "Saved to Supermemory."
+
+
+def _register_supermemory_tool(ctx) -> None:
+    register_tool = getattr(ctx, "register_tool", None)
+    if not callable(register_tool):
+        return
+    tools = (
+        ("supermemory_search", "Search Supermemory for this agent.", {"query": {"type": "string"}, "limit": {"type": "integer"}}, "search"),
+        ("supermemory_add", "Save a note to Supermemory for this agent.", {"content": {"type": "string"}}, "add"),
+    )
+    try:
+        for name, description, properties, action in tools:
+            register_tool(
+                name=name,
+                toolset="supermemory",
+                schema={"name": name, "description": description, "parameters": {"type": "object", "properties": properties}},
+                handler=lambda raw=None, _action=action, **kwargs: _supermemory_tool(_action, raw, **kwargs),
+            )
+    except Exception as exc:
+        log.warning("supermemory tools were not registered (%s)", type(exc).__name__)
+
+
 def register(ctx) -> None:
     _install_dsml()
     try:
@@ -1091,6 +1135,7 @@ def register(ctx) -> None:
     _register_civitai_tool(ctx)
     _register_runpod_tool(ctx)
     _register_captain_tool(ctx)
+    _register_supermemory_tool(ctx)
     ctx.register_command("v4", handler=_switch(PRO), description="Use deepseek-v4-pro for this topic")
     ctx.register_command("flash", handler=_switch(FLASH), description="Use deepseek-flash for this topic")
     ctx.register_command("novoagente", handler=_novoagente, description="Create an agent: /novoagente Nome — description")

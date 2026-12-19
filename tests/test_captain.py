@@ -181,4 +181,4 @@ def test_plugin_registers_captain_tools():
     assert "/api/captain/lanes" in source
     page = Path(__file__).resolve().parents[1] / "web" / "swarm-bot"
     assert 'data-info="terminal"' in (page / "index.html").read_text(encoding="utf-8")
-    assert 'const CACHE = "swarm-bot-63"' in (page / "sw.js").read_text(encoding="utf-8")
+    assert 'const CACHE = "swarm-bot-64"' in (page / "sw.js").read_text(encoding="utf-8")

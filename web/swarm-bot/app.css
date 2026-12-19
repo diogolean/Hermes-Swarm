@@ -1573,6 +1573,17 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 }
 .term-input input { flex: 1; min-width: 0; }
 .term-task { display: grid; gap: 8px; }
+.usage-wrap { position: relative; }
+.usage-pill {
+  border: 1px solid #2a2a2a; background: #141414; color: #d8d8d8; border-radius: 999px;
+  padding: 5px 9px; font-size: 12px; white-space: nowrap;
+}
+.usage-pop {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 5; width: min(280px, 80vw);
+  background: #121212; border: 1px solid #2a2a2a; border-radius: 12px; padding: 10px; color: #ddd; font-size: 12px;
+}
+.model-active-wrap { flex-direction: row; align-items: center; justify-content: flex-end; flex-wrap: nowrap; }
+.model-switch { max-width: min(520px, 62vw); }
 
 @media (max-width: 960px) {
   .app, .app.is-rail, .app.has-info { grid-template-columns: 1fr; }
@@ -1621,9 +1632,10 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
   .input-chips .qa-arm-wrap { flex: 0 0 auto; }
   .input-chips .qa-arm {
     flex: 0 0 auto; width: auto; max-width: none;
-    height: 36px; padding: 0 6px; font-size: 12px;
+    height: 36px; padding: 0 5px; font-size: 11px;
     overflow: visible; text-overflow: clip; white-space: nowrap;
   }
+  .input-chips { overflow: hidden; }
   .access-long, .chip-long { display: none; }
   .access-short, .chip-short { display: inline; }
   #access-arm { display: inline-flex; align-items: center; }

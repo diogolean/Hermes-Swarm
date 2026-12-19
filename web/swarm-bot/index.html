@@ -101,6 +101,10 @@
         <div class="model-switch">
           <div class="model-active-wrap">
             <button id="model-pill" class="model-pill model-pill--active" type="button" aria-haspopup="dialog" aria-expanded="false" title="Choose a model">DeepSeek V4 Flash</button>
+            <div class="usage-wrap">
+              <button id="usage-today" class="usage-pill" type="button" aria-expanded="false" title="Today's usage">$0.000 · 0 tok</button>
+              <div id="usage-pop" class="usage-pop" hidden></div>
+            </div>
             <div id="model-menu" class="model-menu" hidden>
               <div id="tier-pairs" class="tier-pairs"></div>
               <div class="model-menu-tools">
@@ -176,6 +180,7 @@
                   </div>
                 </div>
                 <button id="swarm-arm" class="qa-arm" type="button" aria-pressed="false" title="Next message starts a swarm">Swarm</button>
+                <button id="compact-arm" class="qa-arm" type="button" title="Compact this conversation"><span class="chip-long">Compact</span><span class="chip-short">Cmp</span></button>
                 <div class="qa-arm-wrap">
                   <button id="council-arm" class="qa-arm" type="button" aria-pressed="false" aria-expanded="false" title="Next message asks several models">Council</button>
                   <div id="council-menu" class="qa-menu roster-menu" hidden>

@@ -2751,6 +2751,7 @@ async function boot({ fromLogin = false } = {}) {
   if (!$("info-panel").hidden) loadInfo().catch(() => {});
   loadConnectionGrants().catch(() => {});
   startAgentStatus();
+  refreshUsageToday().catch(() => {});
 }
 
 function setLoginBusy(busy) {
@@ -3362,6 +3363,7 @@ async function sendComposerMessage(text, files, options = {}) {
       pollTranscriptForStudyExport(data.message_id || "", turnPatch, 0);
     }
     bumpAgent(state.current);
+    refreshUsageToday().catch(() => {});
     lastRetry = null;
     lastFix = null;
     if (chat.agent) delete state.transcriptCache[chat.agent];
@@ -3593,6 +3595,26 @@ async function pickQaJudge(id, provider) {
   }
 }
 
+$("compact-arm")?.addEventListener("click", () => {
+  compactActiveAgent().catch((error) => { $("info-error").textContent = error.message; });
+});
+$("usage-today")?.addEventListener("click", () => {
+  const pop = $("usage-pop");
+  if (!pop) return;
+  pop.hidden = !pop.hidden;
+  $("usage-today").setAttribute("aria-expanded", pop.hidden ? "false" : "true");
+  if (!pop.hidden) refreshUsageToday().catch(() => {});
+});
+$("usage-pop")?.addEventListener("click", (event) => {
+  if (event.target.closest("#usage-refresh")) refreshUsageToday().catch(() => {});
+});
+document.addEventListener("click", (event) => {
+  const pop = $("usage-pop");
+  if (!pop || pop.hidden) return;
+  if (event.target.closest("#usage-today") || event.target.closest("#usage-pop")) return;
+  pop.hidden = true;
+  $("usage-today")?.setAttribute("aria-expanded", "false");
+});
 $("qa-arm").addEventListener("click", (event) => {
   event.stopPropagation();
   const menu = $("qa-menu");
@@ -4250,6 +4272,40 @@ function usageOverviewHtml(data) {
     <a href="/api/usage/export.csv" target="_blank" rel="noopener">Export telemetry CSV</a></p></section>`;
 }
 
+function formatTokens(count) {
+  const value = Number(count) || 0;
+  if (value >= 1000) return `${(value / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  return String(value);
+}
+
+function formatUsd(value) {
+  const amount = Number(value) || 0;
+  return `$${amount.toFixed(3)}`;
+}
+
+async function refreshUsageToday() {
+  const pill = $("usage-today");
+  if (!pill) return;
+  const data = await api("/api/usage/today");
+  pill.textContent = `${formatUsd(data.usd)} · ${formatTokens(data.tokens)} tok`;
+  const pop = $("usage-pop");
+  if (!pop || pop.hidden) return;
+  const agents = Object.entries(data.by_agent || {}).map(([name, row]) => `<p>${escapeHtml(name)} · ${formatUsd(row.usd)} · ${row.tokens || 0} tok</p>`).join("");
+  const models = Object.entries(data.by_model || {}).map(([name, row]) => `<p>${escapeHtml(name)} · ${formatUsd(row.usd)} · ${row.tokens || 0} tok</p>`).join("");
+  pop.innerHTML = `<p>Today ${formatUsd(data.usd)}</p><p>Input ${data.prompt_tokens || 0} · Output ${data.completion_tokens || 0}</p>${agents}${models}<button type="button" id="usage-refresh">Refresh</button>`;
+}
+
+async function compactActiveAgent() {
+  const data = await api("/api/context/compact", { method: "POST", body: JSON.stringify({ agent: state.current }) });
+  const saved = Number(data.saved_tokens) || 0;
+  const label = saved >= 1000 ? `${(saved / 1000).toFixed(1)}k` : String(saved);
+  holdStatus(data.compacted ? `Compacted · saved ~${label} tokens` : "Nothing to compact");
+  await loadSessionContext();
+  if (infoState.tab === "session") renderInfo();
+  await loadTranscript({ preserveLocal: false });
+  drawTranscript();
+}
+
 async function loadUsageTelemetry() {
   const target = $("usage-telemetry");
   if (!target) return;
@@ -4621,6 +4677,17 @@ $("restart-ack")?.addEventListener("click", () => {
   });
 });
 $("info-panel")?.addEventListener("change", async (event) => {
+  const toggle = event.target.closest("[data-context-toggle]");
+  if (toggle) {
+    try {
+      await api("/api/context/settings", { method: "POST", body: JSON.stringify({ agent: state.current, [toggle.dataset.contextToggle]: toggle.checked }) });
+      await loadSessionContext();
+      renderInfo();
+    } catch (error) {
+      $("info-error").textContent = error.message;
+    }
+    return;
+  }
   const swarmFilter = event.target.closest("#swarm-log-filter");
   if (swarmFilter) {
     infoState.swarmId = swarmFilter.value;
@@ -4650,6 +4717,19 @@ $("info-panel")?.addEventListener("change", async (event) => {
   }
 });
 $("info-panel")?.addEventListener("submit", async (event) => {
+  const memoryForm = event.target.closest("#memory-search");
+  if (memoryForm) {
+    event.preventDefault();
+    try {
+      const query = String(new FormData(memoryForm).get("query") || "");
+      const data = await api("/api/context/search", { method: "POST", body: JSON.stringify({ agent: state.current, query }) });
+      infoState.memoryHits = data.error || (data.results || []).map((row) => row.content).join(" · ") || "No memories found.";
+      renderInfo();
+    } catch (error) {
+      $("info-error").textContent = error.message;
+    }
+    return;
+  }
   const taskForm = event.target.closest("#captain-task");
   const termForm = event.target.closest("#term-send");
   if (taskForm || termForm) {
@@ -5237,6 +5317,20 @@ function sessionContextHtml() {
   const totalChars = rows.reduce((sum, row) => sum + String(row.text || "").length, 0);
   const estTokens = Math.round(totalChars / 4);
   const sessionLabel = escapeHtml(String(infoState.sessionMeta?.session || "—"));
+  const meter = infoState.contextStatus || {};
+  const engines = `<section class="info-card">
+      <h3>Context meter</h3>
+      <p class="hint">${meter.messages || rows.length} messages · ~${Number(meter.tokens || estTokens).toLocaleString()} tokens · ${meter.percent || 0}% of window</p>
+      <p class="hint">Last compacted: ${escapeHtml(meter.last_compacted_at || "never")}</p>
+    </section>
+    <section class="info-card">
+      <h3>Context engines</h3>
+      <label class="lib-row"><input type="checkbox" data-context-toggle="ponytail" ${meter.ponytail && meter.ponytail.enabled ? "checked" : ""}><span class="skill-copy"><strong>Ponytail</strong><small>${meter.ponytail && meter.ponytail.available ? "Available" : "Not installed"}</small></span></label>
+      <label class="lib-row"><input type="checkbox" data-context-toggle="graphify" ${meter.graphify && meter.graphify.enabled ? "checked" : ""}><span class="skill-copy"><strong>Graphify</strong><small>${meter.graphify && meter.graphify.available ? "Available" : "Not installed"} · local only</small></span></label>
+      <label class="lib-row"><input type="checkbox" data-context-toggle="supermemory_autosave" ${meter.supermemory && meter.supermemory.autosave ? "checked" : ""}><span class="skill-copy"><strong>Supermemory</strong><small>${escapeHtml((meter.supermemory && meter.supermemory.status) || "Not connected")}</small></span></label>
+      <form id="memory-search" class="info-form"><label>Recall<input name="query" autocomplete="off" placeholder="Search memory"></label><button type="submit">Search</button></form>
+      <p class="hint" id="memory-hits">${escapeHtml(infoState.memoryHits || "")}</p>
+    </section>`;
   const windowNote =
     rows.length > 40
       ? `<p class="hint">Each turn sends the latest <strong>40</strong> active messages to the model. Older rows stay in storage until you delete them.</p>`
@@ -5256,7 +5350,7 @@ function sessionContextHtml() {
     </article>`;
     })
     .join("");
-  return `<section class="info-card session-context-card">
+  return `${engines}<section class="info-card session-context-card">
     <div class="session-context-head">
       <div>
         <h3>Session context</h3>
@@ -5278,6 +5372,11 @@ async function loadSessionContext() {
   infoState.sessionMessages = data.messages || [];
   infoState.sessionHasMore = Boolean(data.has_more);
   infoState.sessionMeta = { session: data.session || "", profile: data.profile || "" };
+  try {
+    infoState.contextStatus = await api(`/api/context/status?agent=${encodeURIComponent(agent.id)}`);
+  } catch (error) {
+    infoState.contextStatus = {};
+  }
 }
 
 async function clearAllSessionContext() {
