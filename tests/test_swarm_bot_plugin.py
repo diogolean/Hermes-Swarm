@@ -212,7 +212,7 @@ def test_calling_agent_resolves_from_profile_home_and_env(tmp_path, monkeypatch)
     assert plugin._calling_agent() == "runpod-expert"
     source = (PLUGIN / "__init__.py").read_text(encoding="utf-8")
     assert 'agent = "runpod-expert"' not in source
-    assert "agent = _calling_agent(_session_key(raw, kwargs))" in source
+    assert "agent = _calling_agent(candidates=_session_values(raw, kwargs))" in source
 
 
 def test_runpod_handler_uses_session_profile_on_shared_gateway(monkeypatch):
@@ -240,3 +240,32 @@ def test_runpod_handler_uses_session_profile_on_shared_gateway(monkeypatch):
     assert "RUNNING" in reply
     reply = plugin._runpod_call("status", session_key="agent:free:main")
     assert seen["agent"] == "free"
+
+
+def test_runpod_handler_reads_hermes_session_id(monkeypatch):
+    plugin = _load(PLUGIN / "__init__.py", "swarm_bot_plugin_session_id")
+    monkeypatch.delenv("HERMES_PROFILE", raising=False)
+    monkeypatch.delenv("HERMES_AGENT", raising=False)
+    monkeypatch.delenv("HERMES_SWARM_AGENT", raising=False)
+    monkeypatch.delenv("HERMES_PROFILE_NAME", raising=False)
+    monkeypatch.setenv("HERMES_HOME", "/opt/data")
+    seen = {}
+
+    def fake_status(home, agent, *, opener):
+        del home, opener
+        seen["agent"] = agent
+        return {"status": "RUNNING", "gpu": "L40", "cost_per_hr": 0.4, "comfyui": True}
+
+    monkeypatch.setattr("hermes_swarm.runpod_gen.pod_status", fake_status)
+    for session_id, expected in (
+        ("swarm-panel-search-atlas-priority", "search-atlas-priority"),
+        ("swarm-panel-free", "free"),
+        ("swarm-panel-search-atlas-priority-123", "search-atlas-priority"),
+    ):
+        reply = plugin._runpod_call("status", session_id=session_id)
+        assert seen["agent"] == expected
+        assert seen["agent"] != "runpod-expert"
+        assert "RUNNING" in reply
+    reply = plugin._runpod_call("status", context={"session_id": "swarm-panel-free"})
+    assert seen["agent"] == "free"
+    assert "RUNNING" in reply

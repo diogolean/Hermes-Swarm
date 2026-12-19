@@ -165,8 +165,35 @@ def _hermes_home() -> Path:
     return Path(os.environ.get("HERMES_HOME", "/opt/data"))
 
 
+def _profile_names(home: Path | None = None) -> list[str]:
+    root = Path(home) if home is not None else _hermes_home()
+    folder = root.parent if root.parent.name == "profiles" else root / "profiles"
+    if not folder.is_dir():
+        return []
+    try:
+        names = [path.name for path in folder.iterdir() if path.is_dir() and path.name]
+    except OSError:
+        return []
+    return sorted(names, key=len, reverse=True)
+
+
+def _match_profile(rest: str, names: list[str]) -> str:
+    text = (rest or "").strip()
+    if not text:
+        return ""
+    if names:
+        for name in names:
+            if text == name or text.startswith(name + "-"):
+                return name
+        return ""
+    head, _sep, tail = text.rpartition("-")
+    if head and tail.isdigit():
+        return head
+    return text
+
+
 def _profile_from_session(session_key: str | None) -> str:
-    """Read a profile from agent:<profile>:..., panel:<profile>, or a bare id."""
+    """Read a profile from session_key, panel, swarm-panel, swarm, or a bare id."""
     text = str(session_key or "").strip()
     if not text:
         return ""
@@ -176,16 +203,29 @@ def _profile_from_session(session_key: str | None) -> str:
         if parts[0] == "agent" and name in {"main", "default", ""}:
             return "general"
         return name
-    if ":" not in text and text.replace("-", "").replace("_", "").isalnum():
+    names = _profile_names()
+    if text.startswith("swarm-panel-"):
+        return _match_profile(text[len("swarm-panel-") :], names)
+    if text.startswith("swarm-"):
+        return _match_profile(text[len("swarm-") :], names)
+    if ":" not in text and names and text in names:
         return text
     return ""
 
 
-def _calling_agent(session_key: str | None = None) -> str:
+def _calling_agent(session_key: str | None = None, candidates: list[str] | None = None) -> str:
     """Calling profile from the session, then env, then HERMES_HOME."""
-    named = _profile_from_session(session_key)
-    if named:
-        return named
+    values = []
+    if session_key:
+        values.append(str(session_key))
+    for item in candidates or []:
+        text = str(item or "").strip()
+        if text and text not in values:
+            values.append(text)
+    for value in values:
+        named = _profile_from_session(value)
+        if named:
+            return named
     for key in ("HERMES_PROFILE", "HERMES_AGENT", "HERMES_SWARM_AGENT", "HERMES_PROFILE_NAME"):
         value = os.environ.get(key, "").strip()
         if value:
@@ -196,19 +236,30 @@ def _calling_agent(session_key: str | None = None) -> str:
     return "runpod-expert"
 
 
-def _session_key(raw, kwargs) -> str:
-    for source in (kwargs, raw if isinstance(raw, dict) else {}):
-        value = str(source.get("session_key") or "").strip()
-        if value:
-            return value
+def _session_values(raw, kwargs) -> list[str]:
+    found: list[str] = []
+
+    def take(source) -> None:
+        if not isinstance(source, dict):
+            return
+        for field in ("session_key", "session_id", "conversation_id", "task_id"):
+            value = str(source.get(field) or "").strip()
+            if value and value not in found:
+                found.append(value)
         context = source.get("context")
         if isinstance(context, dict):
-            value = str(context.get("session_key") or "").strip()
-            if value:
-                return value
-        elif isinstance(context, str) and context.strip():
-            return context.strip()
-    return ""
+            take(context)
+        elif isinstance(context, str) and context.strip() and context.strip() not in found:
+            found.append(context.strip())
+
+    take(kwargs)
+    take(raw if isinstance(raw, dict) else {})
+    return found
+
+
+def _session_key(raw, kwargs) -> str:
+    values = _session_values(raw, kwargs)
+    return values[0] if values else ""
 
 
 def _gmail_public() -> dict:
@@ -810,7 +861,7 @@ def _runpod_call(action: str, raw=None, **kwargs):
 
     fields = _runpod_fields(raw, kwargs)
     home = _hermes_home()
-    agent = _calling_agent(_session_key(raw, kwargs))
+    agent = _calling_agent(candidates=_session_values(raw, kwargs))
     if home.parent.name == "profiles":
         home = home.parent.parent
     try:
