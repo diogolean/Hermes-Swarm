@@ -1229,6 +1229,9 @@ class BotHandler(BaseHTTPRequestHandler):
 
             self._guard(lambda: panel_captains_view(self))
             return
+        if path == "/api/captain/lanes" or path.startswith("/api/captain/"):
+            self._captain_get(path)
+            return
         if path == "/api/agent-panel":
             self._guard(self._agent_panel)
             return
@@ -1360,6 +1363,9 @@ class BotHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/ask":
                 self._ask()
+                return
+            if path == "/api/captain/lanes" or path.startswith("/api/captain/lanes/"):
+                self._captain_post(path)
                 return
             if path == "/api/logout":
                 self._logout()
@@ -1540,6 +1546,9 @@ class BotHandler(BaseHTTPRequestHandler):
             from hermes_swarm.hub_http import dispatch_hub
 
             dispatch_hub(self, "DELETE")
+            return
+        if path.startswith("/api/captain/lanes/"):
+            self._captain_delete(path)
             return
         self._send(404, b"not found", "text/plain")
 
@@ -3944,6 +3953,93 @@ class BotHandler(BaseHTTPRequestHandler):
         if len(given) != len(expected):
             return False
         return hmac.compare_digest(given, expected)
+
+    def _captain_auth(self) -> bool:
+        return self._panel_or_bearer()
+
+    def _captain_fail(self, exc: Exception) -> None:
+        from hermes_swarm.captain import CaptainError
+
+        running = getattr(exc, "container_running", None)
+        payload = {"error": str(exc)}
+        if running is not None:
+            payload["container_running"] = running
+        status = 503 if isinstance(exc, CaptainError) and running is False else 400
+        self._json(status, payload)
+
+    def _captain_get(self, path: str) -> None:
+        if not self._captain_auth():
+            self._json(401, {"error": "sign in required"})
+            return
+        from hermes_swarm import captain
+
+        try:
+            if path == "/api/captain/lanes":
+                self._json(200, captain.captain_status())
+                return
+            parts = path.strip("/").split("/")
+            if len(parts) == 5 and parts[:3] == ["api", "captain", "lanes"] and parts[4] == "output":
+                query = parse_qs(urlparse(self.path).query)
+                lines = int((query.get("lines") or ["120"])[0] or "120")
+                self._json(200, captain.read_lane(parts[3], lines))
+                return
+            if len(parts) >= 4 and parts[:3] == ["api", "captain", "preview"]:
+                project = parts[3]
+                rel = "/".join(parts[4:])
+                target = captain.resolve_preview_file(captain.workspaces_root(), project, rel)
+                import mimetypes
+
+                mime = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+                if target.suffix == ".js":
+                    mime = "application/javascript"
+                elif target.suffix == ".svg":
+                    mime = "image/svg+xml"
+                self._send(200, target.read_bytes(), mime)
+                return
+            self._json(404, {"error": "not found"})
+        except Exception as exc:
+            self._captain_fail(exc)
+
+    def _captain_post(self, path: str) -> None:
+        if not self._captain_auth():
+            self._json(401, {"error": "sign in required"})
+            return
+        from hermes_swarm import captain
+
+        try:
+            body = self._read_json()
+            if path == "/api/captain/lanes":
+                row = captain.create_lane(
+                    str(body.get("name") or ""),
+                    str(body.get("project") or "") or None,
+                    str(body.get("prompt") or "") or None,
+                    str(body.get("agent") or "") or None,
+                )
+                self._json(200, row)
+                return
+            parts = path.strip("/").split("/")
+            if len(parts) == 5 and parts[:3] == ["api", "captain", "lanes"] and parts[4] == "input":
+                enter = body.get("enter")
+                self._json(200, captain.send_input(parts[3], str(body.get("text") or ""), True if enter is None else bool(enter)))
+                return
+            self._json(404, {"error": "not found"})
+        except Exception as exc:
+            self._captain_fail(exc)
+
+    def _captain_delete(self, path: str) -> None:
+        if not self._captain_auth():
+            self._json(401, {"error": "sign in required"})
+            return
+        from hermes_swarm import captain
+
+        try:
+            parts = path.strip("/").split("/")
+            if len(parts) != 4 or parts[:3] != ["api", "captain", "lanes"]:
+                self._json(404, {"error": "not found"})
+                return
+            self._json(200, captain.stop_lane(parts[3]))
+        except Exception as exc:
+            self._captain_fail(exc)
 
     def _panel_or_bearer(self) -> bool:
         try:

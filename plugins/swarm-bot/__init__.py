@@ -934,6 +934,145 @@ def _register_runpod_tool(ctx) -> None:
         log.warning("runpod tools were not registered (%s)", type(exc).__name__)
 
 
+def _panel_bases() -> list[str]:
+    found = []
+    configured = os.environ.get("HERDZ_PANEL_URL", "").strip().rstrip("/")
+    for item in (configured, "http://127.0.0.1:9120", "http://host.docker.internal:9120"):
+        if item and item not in found:
+            found.append(item)
+    return found
+
+
+def _panel_token() -> str:
+    token = os.environ.get("HERDZ_ASK_TOKEN", "").strip()
+    if token:
+        return token
+    path = _hermes_home() / "secrets" / "herdz-ask-token"
+    try:
+        return path.read_text(encoding="utf-8").strip() if path.is_file() else ""
+    except OSError:
+        return ""
+
+
+def _panel_captain(method: str, path: str, payload: dict | None = None) -> dict | None:
+    import json
+    import urllib.error
+    import urllib.request
+
+    token = _panel_token()
+    body = None if payload is None else json.dumps(payload).encode()
+    headers = {"Accept": "application/json"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    for base in _panel_bases():
+        request = urllib.request.Request(base + path, data=body, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(request, timeout=8) as response:
+                raw = response.read().decode("utf-8") or "{}"
+            data = json.loads(raw)
+            return data if isinstance(data, dict) else {"result": data}
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
+            continue
+    return None
+
+
+def _captain_local():
+    from hermes_swarm import captain
+
+    return captain
+
+
+def _docker_available() -> bool:
+    from shutil import which
+
+    return bool(which("docker"))
+
+
+def _captain_tool(action: str, raw=None, **kwargs):
+    fields = _runpod_fields(raw, kwargs)
+    name = str(fields.get("name") or "").strip()
+    try:
+        if action == "list":
+            data = _panel_captain("GET", "/api/captain/lanes")
+            if data is None and _docker_available():
+                data = _captain_local().captain_status()
+            if data is None:
+                return "Captain panel is unavailable."
+            if not data.get("container_running"):
+                return "Sandbox offline."
+            lanes = data.get("lanes") or []
+            if not lanes:
+                return "No lanes."
+            return "\n".join(f"{row.get('name')} · {row.get('status')}" for row in lanes if isinstance(row, dict))
+        if action == "start":
+            payload = {
+                "name": name,
+                "prompt": str(fields.get("prompt") or ""),
+                "project": str(fields.get("project") or ""),
+                "agent": _calling_agent(candidates=_session_values(raw, kwargs)),
+            }
+            data = _panel_captain("POST", "/api/captain/lanes", payload)
+            if data is None and _docker_available():
+                data = _captain_local().create_lane(payload["name"], payload["project"] or None, payload["prompt"] or None, payload["agent"])
+            if data is None:
+                return "Captain panel is unavailable."
+            if data.get("error"):
+                return str(data.get("error"))
+            return f"Lane {data.get('name') or name} started."
+        if action == "read":
+            lines = int(fields.get("lines") or 80)
+            data = _panel_captain("GET", f"/api/captain/lanes/{name}/output?lines={lines}")
+            if data is None and _docker_available():
+                data = _captain_local().read_lane(name, lines)
+            if data is None:
+                return "Captain panel is unavailable."
+            return str(data.get("output") or data.get("error") or "")
+        if action == "input":
+            enter = fields.get("enter")
+            payload = {"text": str(fields.get("text") or ""), "enter": True if enter is None else bool(enter)}
+            data = _panel_captain("POST", f"/api/captain/lanes/{name}/input", payload)
+            if data is None and _docker_available():
+                data = _captain_local().send_input(name, payload["text"], payload["enter"])
+            if data is None:
+                return "Captain panel is unavailable."
+            return "Sent." if data.get("ok") else str(data.get("error") or "Send failed.")
+        if action == "stop":
+            data = _panel_captain("DELETE", f"/api/captain/lanes/{name}")
+            if data is None and _docker_available():
+                data = _captain_local().stop_lane(name)
+            if data is None:
+                return "Captain panel is unavailable."
+            return f"Lane {name} stopped."
+    except Exception as exc:
+        return str(exc) or "Captain request failed."
+    return "Captain request failed."
+
+
+def _register_captain_tool(ctx) -> None:
+    register_tool = getattr(ctx, "register_tool", None)
+    if not callable(register_tool):
+        return
+    tools = (
+        ("captain_list_lanes", "List Captain lanes in the sandbox.", {}, "list"),
+        ("captain_start_task", "Start a Captain lane and optional task.", {"name": {"type": "string"}, "prompt": {"type": "string"}, "project": {"type": "string"}}, "start"),
+        ("captain_read_lane", "Read live output from a Captain lane.", {"name": {"type": "string"}, "lines": {"type": "integer"}}, "read"),
+        ("captain_send_input", "Send input to a Captain lane.", {"name": {"type": "string"}, "text": {"type": "string"}, "enter": {"type": "boolean"}}, "input"),
+        ("captain_stop_lane", "Stop a Captain lane.", {"name": {"type": "string"}}, "stop"),
+    )
+    try:
+        for name, description, properties, action in tools:
+            register_tool(
+                name=name,
+                toolset="captain",
+                schema={"name": name, "description": description, "parameters": {"type": "object", "properties": properties}},
+                handler=lambda raw=None, _action=action, **kwargs: _captain_tool(_action, raw, **kwargs),
+            )
+    except Exception as exc:
+        log.warning("captain tools were not registered (%s)", type(exc).__name__)
+
+
 def register(ctx) -> None:
     _install_dsml()
     try:
@@ -951,6 +1090,7 @@ def register(ctx) -> None:
     _register_connection_tool(ctx)
     _register_civitai_tool(ctx)
     _register_runpod_tool(ctx)
+    _register_captain_tool(ctx)
     ctx.register_command("v4", handler=_switch(PRO), description="Use deepseek-v4-pro for this topic")
     ctx.register_command("flash", handler=_switch(FLASH), description="Use deepseek-flash for this topic")
     ctx.register_command("novoagente", handler=_novoagente, description="Create an agent: /novoagente Nome — description")

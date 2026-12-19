@@ -21,6 +21,7 @@ let lastFix = null;
 const activeChats = {};
 let runLogPollTimer = 0;
 let captainTimer = 0;
+let terminalPoll = 0;
 const KNOWN_MODELS = {
   "deepseek-flash": "DeepSeek V4 Flash",
   "deepseek-v4-pro": "DeepSeek V4 Pro",
@@ -4649,6 +4650,29 @@ $("info-panel")?.addEventListener("change", async (event) => {
   }
 });
 $("info-panel")?.addEventListener("submit", async (event) => {
+  const taskForm = event.target.closest("#captain-task");
+  const termForm = event.target.closest("#term-send");
+  if (taskForm || termForm) {
+    event.preventDefault();
+    try {
+      $("info-error").textContent = "";
+      if (taskForm) {
+        const fields = new FormData(taskForm);
+        const project = String(fields.get("project") || "").trim();
+        await api("/api/captain/lanes", { method: "POST", body: JSON.stringify({ name: project, project, prompt: String(fields.get("prompt") || ""), agent: state.current }) });
+        terminalState.active = project;
+        terminalState.taskOpen = false;
+      } else {
+        const text = String(new FormData(termForm).get("text") || "");
+        if (!terminalState.active || !text) return;
+        await api(`/api/captain/lanes/${encodeURIComponent(terminalState.active)}/input`, { method: "POST", body: JSON.stringify({ text, enter: true }) });
+      }
+      await refreshTerminal();
+    } catch (error) {
+      $("info-error").textContent = error.message;
+    }
+    return;
+  }
   const apiForm = event.target.closest("#api-link");
   const sshForm = event.target.closest("#ssh-link");
   const loraForm = event.target.closest("#lora-add");
@@ -5102,6 +5126,7 @@ function renderInfo() {
   else if (infoState.tab === "cron") body.innerHTML = jobsHtml(data);
   else if (infoState.tab === "mcp") body.innerHTML = mcpHtml(data);
   else if (infoState.tab === "apps") body.innerHTML = appsHtml();
+  else if (infoState.tab === "terminal") body.innerHTML = terminalHtml();
   else if (infoState.tab === "apis") body.innerHTML = apisHtml();
   else if (infoState.tab === "loras") body.innerHTML = lorasHtml();
   else if (infoState.tab === "skills") body.innerHTML = skillsHtml(data);
@@ -5111,6 +5136,8 @@ function renderInfo() {
   if (infoState.tab === "apps" && !state.connections) loadConnectionGrants().catch((error) => { $("info-error").textContent = error.message; });
   if (infoState.tab === "apis") loadLinkStore().catch((error) => { $("info-error").textContent = error.message; });
   if (infoState.tab === "loras") loadLoras().catch((error) => { $("info-error").textContent = error.message; });
+  if (infoState.tab === "terminal") startTerminalPoll();
+  else stopTerminalPoll();
 }
 
 function dashHtml(data, agent) {
@@ -5355,6 +5382,70 @@ function appsHtml() {
     <section class="info-card"><h3>Nous apps</h3><p class="hint">${escapeHtml(note)}</p>${nousError}${nousRows.join("") || `<p class="hint">No Nous apps in the cache yet.</p>`}</section>
     <section class="info-card"><h3>MCP</h3><p class="hint">Official remote servers. Tokens stay in the encrypted store. Restart the gateway after a grant.</p>${mcpRows.join("")}${restart}</section>
     <form id="apps-connect" class="info-card info-form"><h3>Connect an MCP server</h3><label>Server<select name="service">${MCP_SERVERS.map((id) => `<option value="${escapeHtml(id)}">${escapeHtml(id)}</option>`).join("")}</select></label><button type="submit">Connect</button></form>`;
+}
+
+let terminalState = { lanes: [], active: "", output: "", online: false, taskOpen: false, pinned: true };
+
+function terminalHtml() {
+  const lanes = terminalState.lanes || [];
+  const pills = lanes.map((lane) => {
+    const tone = lane.stalled ? "stalled" : (lane.status || "idle");
+    const open = lane.preview_url ? ` <a href="${escapeHtml(lane.preview_url)}" target="_blank" rel="noopener">Open App</a>` : "";
+    return `<button type="button" class="term-pill${lane.name === terminalState.active ? " is-active" : ""}" data-lane="${escapeHtml(lane.name)}"><span class="term-dot is-${escapeHtml(tone)}"></span> ${escapeHtml(lane.name)}</button>${open}<button type="button" class="term-pill" data-lane-stop="${escapeHtml(lane.name)}">Stop</button>`;
+  }).join("");
+  const task = terminalState.taskOpen ? `<form id="captain-task" class="info-card info-form term-task"><label>Project<input name="project" autocomplete="off" required></label><label>Task<textarea name="prompt" rows="3" required></textarea></label><button type="submit">Launch</button></form>` : "";
+  return `<section class="info-card"><div class="term-head"><span class="term-dot${terminalState.online ? " is-on" : ""}"></span><span>${terminalState.online ? "Sandbox online" : "Sandbox offline"}</span><button type="button" id="lane-add">+ Lane</button><button type="button" id="task-toggle">+ Task</button></div></section>
+    ${task}
+    <div class="term-lanes">${pills || `<p class="hint">No lanes.</p>`}</div>
+    <pre id="term-view" class="term-view">${escapeHtml(terminalState.output || "")}</pre>
+    <form id="term-send" class="term-input"><input name="text" placeholder="$ Type command…" autocomplete="off"><button type="submit">Send</button></form>`;
+}
+
+function stopTerminalPoll() {
+  if (!terminalPoll) return;
+  window.clearInterval(terminalPoll);
+  terminalPoll = 0;
+}
+
+function startTerminalPoll() {
+  refreshTerminal().catch(() => {});
+  if (terminalPoll) return;
+  terminalPoll = window.setInterval(() => {
+    if (infoState.tab !== "terminal" || $("info-panel").hidden || document.hidden) return;
+    refreshTerminal().catch(() => {});
+  }, 1500);
+}
+
+async function refreshTerminal() {
+  const data = await api("/api/captain/lanes");
+  terminalState.online = Boolean(data.container_running);
+  terminalState.lanes = data.lanes || [];
+  if (!terminalState.active && terminalState.lanes[0]) terminalState.active = terminalState.lanes[0].name;
+  if (terminalState.active) {
+    const view = $("term-view");
+    const pinned = !view || view.scrollTop + view.clientHeight >= view.scrollHeight - 12;
+    const lane = await api(`/api/captain/lanes/${encodeURIComponent(terminalState.active)}/output?lines=120`);
+    terminalState.output = lane.output || "";
+    terminalState.pinned = pinned;
+  } else {
+    terminalState.output = terminalState.online ? "" : "Sandbox offline.";
+  }
+  const body = $("info-body");
+  if (!body || infoState.tab !== "terminal") return;
+  const active = document.activeElement;
+  const keep = active && body.contains(active) && (active.tagName === "INPUT" || active.tagName === "TEXTAREA");
+  const draft = keep ? active.value : "";
+  const name = keep ? active.name : "";
+  body.innerHTML = terminalHtml();
+  const next = $("term-view");
+  if (next && terminalState.pinned) next.scrollTop = next.scrollHeight;
+  if (keep && name) {
+    const field = body.querySelector(`[name="${name}"]`);
+    if (field) {
+      field.value = draft;
+      field.focus();
+    }
+  }
 }
 
 function apisHtml() {
@@ -5762,6 +5853,32 @@ $("info-tabs").addEventListener("click", async (event) => {
 });
 $("info-body").addEventListener("click", async (event) => {
   try {
+  if (event.target.closest("#lane-add")) {
+    const name = window.prompt("Lane name");
+    if (!name) return;
+    await api("/api/captain/lanes", { method: "POST", body: JSON.stringify({ name: name.trim(), project: name.trim() }) });
+    terminalState.active = name.trim();
+    await refreshTerminal();
+    return;
+  }
+  if (event.target.closest("#task-toggle")) {
+    terminalState.taskOpen = !terminalState.taskOpen;
+    renderInfo();
+    return;
+  }
+  const laneBtn = event.target.closest("[data-lane]");
+  if (laneBtn) {
+    terminalState.active = laneBtn.dataset.lane;
+    await refreshTerminal();
+    return;
+  }
+  const stopBtn = event.target.closest("[data-lane-stop]");
+  if (stopBtn) {
+    await api(`/api/captain/lanes/${encodeURIComponent(stopBtn.dataset.laneStop)}`, { method: "DELETE" });
+    if (terminalState.active === stopBtn.dataset.laneStop) terminalState.active = "";
+    await refreshTerminal();
+    return;
+  }
   const bucket = event.target.closest("button[data-media-bucket]");
   if (bucket) {
     infoState.mediaBucket = bucket.dataset.mediaBucket;

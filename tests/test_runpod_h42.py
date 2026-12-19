@@ -204,7 +204,7 @@ def test_last_talked_at_is_stored_and_listed(tmp_path):
     assert "const linkGrant" in script
     assert "last_talked_at" in script
     assert "linkSectionsHtml()" not in script.split("function appsHtml()", 1)[1].split("function apisHtml()", 1)[0]
-    assert 'const CACHE = "swarm-bot-62"' in (page / "sw.js").read_text(encoding="utf-8")
+    assert 'const CACHE = "swarm-bot-63"' in (page / "sw.js").read_text(encoding="utf-8")
     assert 'name="api-token"' in script
     assert 'name="ssh-secret"' in script
     assert "ssh-advanced" in script
