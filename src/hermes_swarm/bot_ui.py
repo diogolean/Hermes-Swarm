@@ -1370,7 +1370,7 @@ class BotHandler(BaseHTTPRequestHandler):
             if path == "/api/ask":
                 self._ask()
                 return
-            if path == "/api/captain/lanes" or path.startswith("/api/captain/lanes/") or path == "/api/captain/swarm" or path.startswith("/api/captain/swarms/"):
+            if path == "/api/captain/lanes" or path.startswith("/api/captain/"):
                 self._captain_post(path)
                 return
             if path == "/api/logout":
@@ -4032,10 +4032,45 @@ class BotHandler(BaseHTTPRequestHandler):
 
         try:
             if path == "/api/captain/lanes" or path == "/api/captain/status":
-                self._json(200, captain.captain_status())
+                payload = captain.captain_status()
+                spaces = list(payload.get("spaces") or [])
+                try:
+                    for row in (self.captain_hub.snapshot().get("captains") or []):
+                        spaces.append({
+                            "id": str(row.get("id") or ""),
+                            "kind": "local",
+                            "name": str(row.get("name") or row.get("id") or "local"),
+                            "online": str(row.get("status") or "") == "online",
+                        })
+                except Exception:
+                    pass
+                payload["spaces"] = spaces
+                self._json(200, payload)
+                return
+            if path == "/api/captain/global-terminal":
+                query = parse_qs(urlparse(self.path).query)
+                lines = int((query.get("lines") or ["120"])[0] or "120")
+                self._json(200, captain.global_terminal(lines))
+                return
+            if path == "/api/captain/main":
+                query = parse_qs(urlparse(self.path).query)
+                lines = int((query.get("lines") or ["120"])[0] or "120")
+                self._json(200, captain.captain_main_output(lines))
+                return
+            agent_parts = path.strip("/").split("/")
+            if len(agent_parts) == 4 and agent_parts[:3] == ["api", "captain", "agent-terminal"]:
+                if agent_parts[3] == "captain-first-mate":
+                    raise captain.CaptainError("agent is not available")
+                query = parse_qs(urlparse(self.path).query)
+                lines = int((query.get("lines") or ["120"])[0] or "120")
+                self._json(200, captain.agent_terminal(agent_parts[3], lines))
                 return
             if path == "/api/captain/swarms":
                 self._json(200, captain.list_swarms())
+                return
+            council_parts = path.strip("/").split("/")
+            if len(council_parts) == 4 and council_parts[:3] == ["api", "captain", "council"]:
+                self._json(200, captain.swarm_status(council_parts[3]))
                 return
             swarm_parts = path.strip("/").split("/")
             if len(swarm_parts) == 4 and swarm_parts[:3] == ["api", "captain", "swarms"]:
@@ -4078,6 +4113,32 @@ class BotHandler(BaseHTTPRequestHandler):
 
         try:
             body = self._read_json()
+            if path == "/api/captain/start":
+                self._json(200, captain.start_captain())
+                return
+            if path == "/api/captain/stop":
+                self._json(200, captain.stop_captain())
+                return
+            if path == "/api/captain/global-terminal/send":
+                self._json(200, captain.send_terminal("global-cmd", str(body.get("text") or "")))
+                return
+            if path == "/api/captain/main/send":
+                text = str(body.get("text") or "")
+                builtin = captain.handle_builtin(text)
+                if builtin is not None:
+                    self._json(200, {"ok": True, "session": "captain-main", "builtin": True, "output": builtin})
+                    return
+                if not captain.captain_running():
+                    raise captain.CaptainError("Captain is stopped")
+                self._json(200, captain.send_terminal("captain-main", text))
+                return
+            send_parts = path.strip("/").split("/")
+            if len(send_parts) == 5 and send_parts[:3] == ["api", "captain", "agent-terminal"] and send_parts[4] == "send":
+                if send_parts[3] == "captain-first-mate":
+                    raise captain.CaptainError("agent is not available")
+                session = captain.agent_session_name(send_parts[3])
+                self._json(200, captain.send_terminal(session, str(body.get("text") or "")))
+                return
             if path == "/api/captain/lanes":
                 agent = str(body.get("agent") or "")
                 if agent == "captain-first-mate":
@@ -4099,6 +4160,9 @@ class BotHandler(BaseHTTPRequestHandler):
             stop_parts = path.strip("/").split("/")
             if len(stop_parts) == 5 and stop_parts[:3] == ["api", "captain", "swarms"] and stop_parts[4] == "stop":
                 self._json(200, captain.stop_swarm(stop_parts[3]))
+                return
+            if len(stop_parts) == 5 and stop_parts[:3] == ["api", "captain", "council"] and stop_parts[4] == "dispatch":
+                self._json(200, captain.dispatch_verdict(stop_parts[3], str(body.get("lane") or "")))
                 return
             parts = path.strip("/").split("/")
             if len(parts) == 5 and parts[:3] == ["api", "captain", "lanes"] and parts[4] == "input":

@@ -20,7 +20,11 @@ _STATUS_FILE = ".captain-status.json"
 _META_FILE = ".captain-meta.json"
 _TASK_FILE = ".captain-task.md"
 _GROUPS_FILE = ".captain-groups.json"
+_STATE_FILE = ".captain-state.json"
 _SKIP_AGENT = "captain-first-mate"
+_CAPTAIN_SESSION = "captain-main"
+_GLOBAL_SESSION = "global-cmd"
+SESSION_RE = re.compile(r"^(captain-main|global-cmd|agent-[a-z0-9][a-z0-9_-]{0,40}|lane-[a-z0-9][a-z0-9_-]{0,82})$")
 
 
 class CaptainError(ValueError):
@@ -207,12 +211,207 @@ def list_lanes(*, runner=None) -> list[dict]:
     return rows
 
 
+def _state_path() -> Path:
+    return workspaces_root() / _STATE_FILE
+
+
+def captain_running() -> bool:
+    return bool(_read_json(_state_path()).get("running"))
+
+
+def _save_captain_state(running: bool) -> None:
+    path = _state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"running": bool(running)}, indent=2) + "\n", encoding="utf-8")
+
+
+def check_session(value: str) -> str:
+    text = (value or "").strip()
+    if not SESSION_RE.fullmatch(text):
+        raise CaptainError("session is invalid")
+    if text == f"agent-{_SKIP_AGENT}" or text.endswith(f"-{_SKIP_AGENT}"):
+        raise CaptainError("agent is not available")
+    return text
+
+
+def agent_session_name(agent: str) -> str:
+    name = check_name(agent, "agent")
+    if name == _SKIP_AGENT:
+        raise CaptainError("agent is not available")
+    return check_session(f"agent-{name}")
+
+
+def _tmux_sessions(*, runner=None) -> list[str]:
+    try:
+        text = _exec(["tmux", "ls", "-F", "#{session_name}"], runner=runner)
+    except CaptainError as exc:
+        if "no server running" in str(exc).lower() or "error connecting" in str(exc).lower():
+            return []
+        raise
+    names = []
+    for line in text.splitlines():
+        session = line.strip()
+        if SESSION_RE.fullmatch(session) or session.startswith("lane-"):
+            names.append(session)
+    return names
+
+
+def ensure_session(session: str, *, cwd: str = "/workspace", runner=None) -> str:
+    name = check_session(session)
+    _require_container(runner=runner)
+    if name not in _tmux_sessions(runner=runner):
+        folder = "/workspace"
+        if name.startswith("lane-"):
+            folder = f"/workspace/{name[5:]}"
+            _exec(["mkdir", "-p", folder], runner=runner)
+        _exec(["tmux", "new-session", "-d", "-s", name, "-c", cwd or folder], runner=runner)
+    return name
+
+
+def _term_log_path(session: str) -> Path:
+    return workspaces_root() / f".captain-term-{session}.log"
+
+
+def _append_term_log(session: str, text: str) -> None:
+    path = _term_log_path(session)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(text.rstrip() + "\n")
+
+
+def _term_log(session: str) -> str:
+    path = _term_log_path(session)
+    if not path.is_file():
+        return ""
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def read_session(session: str, lines: int = 120, *, runner=None) -> dict:
+    name = check_session(session)
+    count = max(1, min(int(lines or 120), 400))
+    _require_container(runner=runner)
+    output = ""
+    if name in _tmux_sessions(runner=runner):
+        output = strip_ansi(_exec(["tmux", "capture-pane", "-p", "-J", "-S", f"-{count}", "-t", name], runner=runner))
+    note = _term_log(name).strip()
+    if note:
+        output = (output.rstrip() + "\n" + note).strip() + "\n"
+    return {"session": name, "output": output}
+
+
+def send_session(session: str, text: str, enter: bool = True, *, runner=None) -> dict:
+    name = ensure_session(session, runner=runner)
+    payload = text if isinstance(text, str) else ""
+    if "\x00" in payload:
+        raise CaptainError("input is invalid")
+    _exec(["tmux", "send-keys", "-t", name, "-l", "--", payload], runner=runner)
+    if enter:
+        _exec(["tmux", "send-keys", "-t", name, "Enter"], runner=runner)
+    return {"ok": True, "session": name}
+
+
+def start_captain(*, runner=None) -> dict:
+    _require_container(runner=runner)
+    ensure_session(_CAPTAIN_SESSION, runner=runner)
+    _save_captain_state(True)
+    return captain_status(runner=runner)
+
+
+def stop_captain(*, runner=None) -> dict:
+    if container_running(runner=runner):
+        try:
+            _exec(["tmux", "kill-session", "-t", _CAPTAIN_SESSION], runner=runner)
+        except CaptainError as exc:
+            detail = str(exc).lower()
+            if "can't find" not in detail and "no server" not in detail and "session is invalid" not in detail:
+                raise
+    _save_captain_state(False)
+    return captain_status(runner=runner)
+
+
+def _status_text(status: dict) -> str:
+    captain = "Running" if status.get("captain_running") else "Stopped"
+    sandbox = "online" if status.get("container_running") else "offline"
+    lanes = status.get("lanes") or []
+    lines = [f"Captain · {captain}", f"Sandbox · {sandbox}", f"Lanes · {len(lanes)}"]
+    for lane in lanes:
+        lines.append(f"{lane.get('name')} · {lane.get('status') or 'idle'} · turn {lane.get('turn') or 0}")
+    return "\n".join(lines)
+
+
+def handle_builtin(text: str, *, runner=None) -> str | None:
+    command = " ".join(str(text or "").strip().split())
+    if command == "captain start":
+        return _status_text(start_captain(runner=runner))
+    if command == "captain stop":
+        return _status_text(stop_captain(runner=runner))
+    if command == "captain status":
+        return _status_text(captain_status(runner=runner))
+    if command == "captain lanes":
+        rows = list_lanes(runner=runner) if container_running(runner=runner) else []
+        if not rows:
+            return "No lanes."
+        return "\n".join(f"{row.get('name')} · {row.get('status') or 'idle'} · turn {row.get('turn') or 0}" for row in rows)
+    return None
+
+
+def send_terminal(session: str, text: str, *, runner=None) -> dict:
+    builtin = handle_builtin(text, runner=runner)
+    if builtin is not None:
+        if container_running(runner=runner):
+            ensure_session(session, runner=runner)
+        _append_term_log(session, f"$ {text.strip()}\n{builtin}")
+        current = ""
+        if container_running(runner=runner):
+            try:
+                current = read_session(session, runner=runner).get("output") or ""
+            except CaptainError:
+                current = builtin
+        else:
+            current = builtin
+        return {"ok": True, "session": session, "builtin": True, "output": current}
+    send_session(session, text, True, runner=runner)
+    row = read_session(session, runner=runner)
+    row["ok"] = True
+    row["builtin"] = False
+    return row
+
+
+def global_terminal(lines: int = 120, *, runner=None) -> dict:
+    ensure_session(_GLOBAL_SESSION, runner=runner)
+    return read_session(_GLOBAL_SESSION, lines, runner=runner)
+
+
+def agent_terminal(agent: str, lines: int = 120, *, runner=None) -> dict:
+    session = agent_session_name(agent)
+    ensure_session(session, runner=runner)
+    row = read_session(session, lines, runner=runner)
+    lanes = [lane for lane in list_lanes(runner=runner) if str(lane.get("agent") or "") == agent]
+    row["agent"] = agent
+    row["lanes"] = lanes
+    return row
+
+
+def captain_main_output(lines: int = 120, *, runner=None) -> dict:
+    if not captain_running():
+        return {"session": _CAPTAIN_SESSION, "output": "", "captain_running": False}
+    ensure_session(_CAPTAIN_SESSION, runner=runner)
+    row = read_session(_CAPTAIN_SESSION, lines, runner=runner)
+    row["captain_running"] = True
+    return row
+
+
 def captain_status(*, runner=None) -> dict:
     running = container_running(runner=runner)
     return {
         "container_running": running,
+        "captain_running": captain_running(),
         "container": container_name(),
         "lanes": list_lanes(runner=runner) if running else [],
+        "spaces": [{"id": "cloud", "kind": "cloud", "name": "VPS Sandbox", "online": running}],
     }
 
 
@@ -456,18 +655,43 @@ def swarm_status(swarm_id: str, *, runner=None) -> dict:
     synthesis = ""
     if finished:
         synthesis = "\n".join(f"{row['agent']}: {row['last_step'] or row['status']}" for row in members)
+    mode = record.get("mode") or "swarm"
+    takes = []
+    verdict = ""
+    if mode == "council":
+        takes = []
+        for row in members:
+            take = str(row.get("last_step") or "").strip()
+            if not take:
+                lines = str(row.get("output") or "").strip().splitlines()
+                take = lines[-1] if lines else str(row.get("status") or "")
+            takes.append({"agent": row["agent"], "status": row["status"], "take": take})
+        verdict = synthesis or ("Council still running." if counts["running"] else "No verdict yet.")
     return {
         "swarm_id": group,
         "name": record.get("name") or group,
-        "mode": record.get("mode") or "swarm",
+        "mode": mode,
         "prompt": record.get("prompt") or "",
         "created_at": record.get("created_at") or "",
         "lanes": members,
         "counts": counts,
         "percent": int(round((done / total) * 100)) if counts["total"] else 0,
         "synthesis": synthesis,
+        "takes": takes,
+        "verdict": verdict,
         "elapsed_sec": _elapsed(str(record.get("created_at") or "")),
     }
+
+
+def dispatch_verdict(swarm_id: str, lane: str = "", *, runner=None) -> dict:
+    status = swarm_status(swarm_id, runner=runner)
+    if status.get("mode") != "council":
+        raise CaptainError("council not found")
+    verdict = str(status.get("verdict") or status.get("synthesis") or "").strip()
+    if not verdict:
+        raise CaptainError("verdict is empty")
+    name = check_lane(lane or f"{status['swarm_id']}-plan")
+    return create_lane(name, name, f"Dispatch the winning council plan.\n\n{verdict}", "captain", runner=runner)
 
 
 def list_swarms(*, runner=None) -> dict:

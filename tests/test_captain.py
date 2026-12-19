@@ -13,14 +13,20 @@ import pytest
 from hermes_swarm.bot_ui import AgentDirectory, make_server
 from hermes_swarm.captain import (
     CaptainError,
+    agent_terminal,
     captain_status,
     check_name,
     create_lane,
+    dispatch_verdict,
+    global_terminal,
     list_lanes,
     read_lane,
     resolve_preview_file,
     send_input,
+    send_terminal,
+    start_captain,
     start_swarm,
+    stop_captain,
     stop_lane,
     stop_swarm,
     swarm_status,
@@ -41,15 +47,20 @@ def _runner(state):
         if argv[:2] == ["docker", "inspect"]:
             return Done("true\n" if state.online else "false\n", returncode=0 if state.online else 1)
         if "tmux" in argv and "ls" in argv:
-            return Done("".join(f"lane-{name}\n" for name in state.sessions))
+            lines = []
+            for name in sorted(state.sessions):
+                lines.append(name if name.startswith(("lane-", "captain-", "global-", "agent-")) else f"lane-{name}")
+            return Done("".join(f"{line}\n" for line in lines))
         if "tmux" in argv and "new-session" in argv:
-            state.sessions.add(argv[argv.index("-s") + 1][5:])
+            state.sessions.add(argv[argv.index("-s") + 1])
             return Done()
         if "tmux" in argv and "capture-pane" in argv:
             return Done("ready\n\x1b[31mred\x1b[0m\n")
         if "tmux" in argv and "kill-session" in argv:
             session = argv[argv.index("-t") + 1]
-            state.sessions.discard(session[5:])
+            state.sessions.discard(session)
+            if session.startswith("lane-"):
+                state.sessions.discard(session[5:])
             return Done()
         if argv[-2:] == ["mkdir", "-p"] or "mkdir" in argv:
             return Done()
@@ -289,11 +300,153 @@ def test_plugin_registers_captain_tools():
     html = (page / "index.html").read_text(encoding="utf-8")
     script = (page / "app.js").read_text(encoding="utf-8")
     assert 'data-info="terminal"' in html
-    assert 'id="captain-cloud"' in html
-    assert 'id="captain-board"' in html
-    assert 'id="captain-modes"' in html
+    assert 'id="captain-cockpit"' in html
+    assert 'id="open-global-cmd"' in html
+    assert 'id="usage-today"' in html
+    assert html.find('id="usage-today"') < html.find('id="model-pill"')
     assert "M12 3.4c-3.3 0-5.8 2.4-5.8 5.5" in html
-    assert "Cloud Captain (VPS Sandbox)" in script
+    assert "TOKENS TODAY" in script
+    assert "Start Captain" in script
     assert "/api/captain/status" in script
     assert "captain-first-mate" in script
-    assert 'const CACHE = "swarm-bot-65"' in (page / "sw.js").read_text(encoding="utf-8")
+    assert 'const CACHE = "swarm-bot-66"' in (page / "sw.js").read_text(encoding="utf-8")
+
+
+def test_captain_starts_stopped_and_toggles(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERDZ_CAPTAIN_WORKSPACES", str(tmp_path))
+    state = State()
+    runner = _runner(state)
+    status = captain_status(runner=runner)
+    assert status["captain_running"] is False
+    assert status["container_running"] is True
+    assert status["spaces"][0]["id"] == "cloud"
+    started = start_captain(runner=runner)
+    assert started["captain_running"] is True
+    assert "captain-main" in state.sessions
+    stopped = stop_captain(runner=runner)
+    assert stopped["captain_running"] is False
+    assert "captain-main" not in state.sessions
+
+
+def test_global_terminal_builtins_and_shell(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERDZ_CAPTAIN_WORKSPACES", str(tmp_path))
+    state = State()
+    runner = _runner(state)
+    opened = global_terminal(runner=runner)
+    assert opened["session"] == "global-cmd"
+    started = send_terminal("global-cmd", "captain start", runner=runner)
+    assert started["builtin"] is True
+    assert "Captain · Running" in started["output"]
+    status = send_terminal("global-cmd", "captain status", runner=runner)
+    assert "Sandbox · online" in status["output"]
+    lanes = send_terminal("global-cmd", "captain lanes", runner=runner)
+    assert lanes["builtin"] is True
+    shell = send_terminal("global-cmd", "pwd", runner=runner)
+    assert shell["builtin"] is False
+    stopped = send_terminal("global-cmd", "captain stop", runner=runner)
+    assert "Captain · Stopped" in stopped["output"]
+
+
+def test_agent_terminal_is_scoped_and_skips_first_mate(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERDZ_CAPTAIN_WORKSPACES", str(tmp_path))
+    state = State()
+    runner = _runner(state)
+    create_lane("dev-lane", "dev-lane", "Ship it", "developer", runner=runner)
+    create_lane("media-lane", "media-lane", "Draw it", "media", runner=runner)
+    row = agent_terminal("developer", runner=runner)
+    assert row["session"] == "agent-developer"
+    assert [lane["name"] for lane in row["lanes"]] == ["dev-lane"]
+    with pytest.raises(CaptainError, match="not available"):
+        agent_terminal("captain-first-mate", runner=runner)
+
+
+def test_council_verdict_and_dispatch(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERDZ_CAPTAIN_WORKSPACES", str(tmp_path))
+    state = State()
+    runner = _runner(state)
+    council = start_swarm(
+        {"mode": "council", "name": "review", "prompt": "Pick a plan", "agents": ["developer", "captain-first-mate", "research"]},
+        runner=runner,
+    )
+    assert [row["agent"] for row in council["lanes"]] == ["developer", "research"]
+    assert council["takes"]
+    assert council["verdict"]
+    for lane in ("review-developer", "review-research"):
+        folder = tmp_path / lane
+        folder.joinpath(".captain-status.json").write_text(
+            json.dumps({"status": "done", "updated_at": "2026-12-19T06:00:00Z", "last_step": "Ship the smaller plan"}),
+            encoding="utf-8",
+        )
+    finished = swarm_status("review", runner=runner)
+    assert finished["verdict"]
+    plan = dispatch_verdict("review", "winning-plan", runner=runner)
+    assert plan["name"] == "winning-plan"
+
+
+def test_panel_captain_cockpit_and_terminals(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERDZ_CAPTAIN_WORKSPACES", str(tmp_path / "workspaces"))
+    state = State()
+    monkeypatch.setattr("hermes_swarm.captain.subprocess.run", _runner(state))
+    home = tmp_path / "home"
+    directory = AgentDirectory(tmp_path / "agents.json", tmp_path / "sessions.json", hermes_home=home)
+    server = make_server("127.0.0.1", 0, directory, "ui-pass", b"session-secret", "http://127.0.0.1:9", "", hermes_home=home)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    login = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/login",
+        data=json.dumps({"username": "diogo", "password": "ui-pass"}).encode(),
+        method="POST",
+    )
+    with urllib.request.urlopen(login, timeout=5) as response:
+        cookie = (response.headers.get("Set-Cookie") or "").split(";", 1)[0]
+
+    def call(path, payload=None, method="GET"):
+        data = None if payload is None else json.dumps(payload).encode()
+        req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, method=method)
+        req.add_header("Cookie", cookie)
+        if payload is not None:
+            req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=5) as response:
+                return response.status, json.loads(response.read().decode() or "{}")
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode() or "{}")
+
+    try:
+        status, body = call("/api/captain/status")
+        assert status == 200
+        assert body["captain_running"] is False
+        assert body["spaces"][0]["kind"] == "cloud"
+        status, body = call("/api/captain/start", {}, "POST")
+        assert status == 200
+        assert body["captain_running"] is True
+        status, body = call("/api/captain/global-terminal")
+        assert status == 200
+        status, body = call("/api/captain/global-terminal/send", {"text": "captain status"}, "POST")
+        assert status == 200
+        assert "Captain · Running" in body["output"]
+        status, body = call("/api/captain/global-terminal/send", {"text": "ls"}, "POST")
+        assert status == 200
+        status, body = call("/api/captain/lanes", {"name": "dev-lane", "project": "dev-lane", "prompt": "Ship", "agent": "developer"}, "POST")
+        assert status == 200
+        status, body = call("/api/captain/agent-terminal/developer")
+        assert status == 200
+        assert body["session"] == "agent-developer"
+        assert [lane["name"] for lane in body["lanes"]] == ["dev-lane"]
+        status, body = call("/api/captain/agent-terminal/captain-first-mate")
+        assert status == 400
+        status, body = call("/api/captain/swarm", {"mode": "swarm", "name": "split", "prompt": "Build", "agents": ["developer", "research"]}, "POST")
+        assert status == 200
+        assert len(body["lanes"]) == 2
+        status, body = call("/api/captain/swarm", {"mode": "council", "name": "debate", "prompt": "Choose", "agents": ["developer", "media"]}, "POST")
+        assert status == 200
+        status, body = call("/api/captain/council/debate")
+        assert status == 200
+        assert body["mode"] == "council"
+        assert body["takes"]
+        status, body = call("/api/captain/stop", {}, "POST")
+        assert status == 200
+        assert body["captain_running"] is False
+    finally:
+        server.shutdown()
+
