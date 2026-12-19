@@ -71,6 +71,50 @@ class BotUIError(ValueError):
     """The UI request cannot be completed."""
 
 
+def _activity_file(home: Path) -> Path:
+    return Path(home) / "swarm-bot" / "agent-activity.json"
+
+
+def load_agent_activity(home: Path | None) -> dict[str, str]:
+    if home is None:
+        return {}
+    path = _activity_file(home)
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    talked = raw.get("talked") if isinstance(raw.get("talked"), dict) else raw
+    return {str(key): str(value) for key, value in talked.items() if isinstance(value, str) and value}
+
+
+def mark_agent_talked(home: Path | None, agent_id: str, *, stamp: str = "") -> str:
+    """Record that a panel message was sent to this agent. Captain stays out."""
+    agent = (agent_id or "").strip()
+    if home is None or not agent or agent == "captain-first-mate":
+        return ""
+    when = stamp or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    path = _activity_file(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    talked = load_agent_activity(home)
+    talked[agent] = when
+    path.write_text(json.dumps({"talked": talked}, indent=2) + "\n", encoding="utf-8")
+    path.chmod(0o640)
+    try:
+        from hermes_swarm.bot_host import apply_data_owner
+
+        apply_data_owner(path, Path(home), 0o640)
+    except Exception:
+        try:
+            os.chown(path, 10000, 10000)
+        except OSError:
+            pass
+    return when
+
+
 def sign_session(secret: bytes, username: str, now: int | None = None) -> str:
     issued = int(time.time() if now is None else now)
     payload = f"{username}.{issued}".encode()
@@ -481,7 +525,13 @@ class AgentDirectory:
         self.refresh()
         visible = [agent for agent in self.agents.values() if not agent.archived and agent.id != "captain-first-mate"]
         visible.sort(key=lambda agent: (agent.id != "general", agent.name.casefold(), agent.id))
-        return [self.present(agent) for agent in visible]
+        talked = load_agent_activity(self.hermes_home)
+        rows = []
+        for agent in visible:
+            row = self.present(agent)
+            row["last_talked_at"] = talked.get(agent.id, "")
+            rows.append(row)
+        return rows
 
     def avatar_folder(self) -> Path | None:
         if self.hermes_home is None:
@@ -3174,6 +3224,8 @@ class BotHandler(BaseHTTPRequestHandler):
         operator_message = message
         session_key = session_key or f"panel:{profile or 'general'}"
         home = getattr(self, "hermes_home", None)
+        if profile in self.directory.agents and (message or files or staged):
+            mark_agent_talked(home or self.directory.hermes_home, profile)
         if home is not None and profile and self.api_key:
             from hermes_swarm.profile_provider import copy_profile_env_key, copy_profile_gateway_key, resolve_profile_env_key
 

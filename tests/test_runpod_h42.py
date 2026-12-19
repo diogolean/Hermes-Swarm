@@ -10,11 +10,14 @@ import pytest
 from hermes_swarm.link_store import LinkError, granted_api, public_store, save_api, save_ssh, set_grant
 from hermes_swarm.lora_registry import load_loras, sync_lora, sync_pending
 from hermes_swarm.media_library import resolve_media
+from hermes_swarm.bot_ui import AgentDirectory, load_agent_activity, mark_agent_talked
 from hermes_swarm.runpod_gen import (
+    REST,
     RunPodError,
     generate_images,
     idle_watch,
     image_workflow,
+    pod_status,
     start_pod,
     stop_pod,
     touch_activity,
@@ -122,23 +125,73 @@ def test_start_requires_confirm_and_idle_watch_stops(tmp_path, monkeypatch):
 
     def opener(request, timeout=30):
         del timeout
-        calls.append(request.full_url)
+        action = ""
+        if request.data:
+            action = json.loads(request.data.decode()).get("action") or ""
+        calls.append((request.full_url, action))
         if request.full_url.endswith("/system_stats"):
             return _Body({"ok": True})
-        if request.full_url.endswith("/stop"):
+        if request.full_url.endswith("/action"):
             return _Body({})
-        return _Body({"desiredStatus": "RUNNING", "gpuTypeId": "L40", "costPerHr": 0.4, "uptimeSeconds": 12})
+        return _Body({"status": "RUNNING", "gpu": {"id": "L40"}, "cost": 0.4, "uptimeSeconds": 12})
 
+    assert REST == "https://api.runpod.io/v2"
     with pytest.raises(RunPodError, match="Confirm start"):
         start_pod(home, "runpod-expert", opener=opener, confirm=False)
     started = start_pod(home, "runpod-expert", opener=opener, confirm=True, ssh_runner=lambda *args, **kwargs: None)
     assert started["ready"] is True
     assert started["cost_per_hr"] == 0.4
+    assert started["gpu"] == "L40"
+    assert started["status"] == "RUNNING"
     touch_activity(home, "pod1", now=100)
     stopped = idle_watch(home, "runpod-expert", opener=opener, now=100 + 16 * 60, idle_minutes=15)
     assert stopped == ["pod1"]
-    assert any(url.endswith("/stop") for url in calls)
+    assert any(url == f"{REST}/pods/pod1/action" and action == "stop" for url, action in calls)
+    assert any(url == f"{REST}/pods/pod1" for url, _action in calls)
     stop_pod(home, "runpod-expert", opener=opener)
+    assert any(action == "start" for _url, action in calls)
+
+
+def test_pod_status_falls_back_to_v1_fields(tmp_path):
+    home = _home(tmp_path)
+
+    def opener(request, timeout=30):
+        del timeout
+        if request.full_url.endswith("/system_stats"):
+            return _Body({"ok": True})
+        return _Body({"desiredStatus": "EXITED", "gpuTypeId": "A40", "costPerHr": 0.2})
+
+    status = pod_status(home, "runpod-expert", opener=opener)
+    assert status["status"] == "EXITED"
+    assert status["gpu"] == "A40"
+    assert status["cost_per_hr"] == 0.2
+
+
+def test_last_talked_at_is_stored_and_listed(tmp_path):
+    home = tmp_path / "hermes"
+    home.mkdir()
+    stamp = mark_agent_talked(home, "developer", stamp="2026-12-19T00:01:00Z")
+    assert stamp == "2026-12-19T00:01:00Z"
+    mark_agent_talked(home, "captain-first-mate", stamp="2026-12-19T00:02:00Z")
+    path = home / "swarm-bot" / "agent-activity.json"
+    assert path.is_file()
+    assert path.stat().st_mode & 0o777 == 0o640
+    saved = load_agent_activity(home)
+    assert saved["developer"] == "2026-12-19T00:01:00Z"
+    assert "captain-first-mate" not in saved
+    directory = AgentDirectory(tmp_path / "agents.json", tmp_path / "sessions.json", hermes_home=home)
+    rows = {row["id"]: row for row in directory.list_public()}
+    assert rows["developer"]["last_talked_at"] == "2026-12-19T00:01:00Z"
+    assert rows["general"]["last_talked_at"] == ""
+    assert "captain-first-mate" not in rows
+    page = Path(__file__).resolve().parents[1] / "web" / "swarm-bot"
+    html = (page / "index.html").read_text(encoding="utf-8")
+    script = (page / "app.js").read_text(encoding="utf-8")
+    assert 'data-info="apis"' in html
+    assert "APIs & SSH" in html
+    assert "const linkGrant" in script
+    assert "last_talked_at" in script
+    assert "linkSectionsHtml()" not in script.split("function appsHtml()", 1)[1].split("function apisHtml()", 1)[0]
 
 
 def test_generate_images_saves_media_and_hides_paths(tmp_path):

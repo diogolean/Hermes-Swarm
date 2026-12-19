@@ -17,7 +17,7 @@ from hermes_swarm.link_store import granted_api, granted_ssh
 from hermes_swarm.lora_registry import find_lora, sync_pending
 from hermes_swarm.media_library import publish_chat, remember_image
 
-REST = "https://rest.runpod.io/v1"
+REST = "https://api.runpod.io/v2"
 IDLE_DEFAULT = 15
 
 
@@ -98,11 +98,13 @@ def pod_status(home: Path, agent: str, *, opener, pod_id: str = "") -> dict:
         stats_ok = True
     except RunPodError:
         stats_ok = False
+    gpu = payload.get("gpu")
+    gpu_id = gpu.get("id") if isinstance(gpu, dict) else gpu
     return {
         "id": pod,
-        "status": str(payload.get("desiredStatus") or payload.get("status") or ""),
-        "gpu": str(payload.get("gpuTypeId") or payload.get("gpu") or runtime.get("gpu") or ""),
-        "cost_per_hr": payload.get("costPerHr") or payload.get("cost_per_hr") or "",
+        "status": str(payload.get("status") or payload.get("desiredStatus") or ""),
+        "gpu": str(gpu_id or payload.get("gpuTypeId") or runtime.get("gpu") or ""),
+        "cost_per_hr": payload.get("cost") or payload.get("costPerHr") or payload.get("cost_per_hr") or "",
         "uptime": payload.get("uptimeSeconds") or runtime.get("uptime") or "",
         "comfyui": stats_ok,
     }
@@ -115,7 +117,7 @@ def start_pod(home: Path, agent: str, *, opener, confirm: bool, pod_id: str = ""
         raise RunPodError(f"Confirm start. Cost is {cost} per hour.")
     key = _api_key(home, agent)
     pod = pod_id or _pod_id(home, agent)
-    _post(opener, f"{REST}/pods/{pod}/start", key, {})
+    _post(opener, f"{REST}/pods/{pod}/action", key, {"action": "start"})
     ready = False
     for _ in range(30):
         try:
@@ -135,7 +137,7 @@ def start_pod(home: Path, agent: str, *, opener, confirm: bool, pod_id: str = ""
 def stop_pod(home: Path, agent: str, *, opener, pod_id: str = "") -> dict:
     key = _api_key(home, agent)
     pod = pod_id or _pod_id(home, agent)
-    _post(opener, f"{REST}/pods/{pod}/stop", key, {})
+    _post(opener, f"{REST}/pods/{pod}/action", key, {"action": "stop"})
     return {"id": pod, "status": "stopped"}
 
 

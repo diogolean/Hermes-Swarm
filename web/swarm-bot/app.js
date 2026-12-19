@@ -916,21 +916,47 @@ function recentIds() {
   }
 }
 
+function talkedStamp(agent) {
+  const stamp = Date.parse((agent && agent.last_talked_at) || "");
+  return Number.isFinite(stamp) ? stamp : 0;
+}
+
+function sortedAgents() {
+  const rank = new Map(recentIds().map((id, index) => [id, index]));
+  return [...state.agents].sort((a, b) => {
+    const talked = talkedStamp(b) - talkedStamp(a);
+    if (talked) return talked;
+    return (rank.has(a.id) ? rank.get(a.id) : 1000) - (rank.has(b.id) ? rank.get(b.id) : 1000);
+  });
+}
+
 function orderedAgents() {
   const query = ($("agent-filter") && $("agent-filter").value || "").trim().toLowerCase();
-  const rank = new Map(recentIds().map((id, index) => [id, index]));
-  return [...state.agents]
-    .sort((a, b) => (rank.has(a.id) ? rank.get(a.id) : 1000) - (rank.has(b.id) ? rank.get(b.id) : 1000))
-    .filter((agent) => !query || `${agent.name} ${agent.preview || ""}`.toLowerCase().includes(query));
+  return sortedAgents().filter((agent) => !query || `${agent.name} ${agent.preview || ""}`.toLowerCase().includes(query));
 }
 
 function bumpAgent(id) {
   if (!id) return;
-  const before = recentIds();
-  const moved = before[0] !== id;
-  const next = [id, ...before.filter((item) => item !== id)].slice(0, 40);
+  const before = railTopId();
+  const next = [id, ...recentIds().filter((item) => item !== id)].slice(0, 40);
   localStorage.setItem("cadu-recent", JSON.stringify(next));
-  drawAgents(moved ? id : "");
+  const agent = state.agents.find((item) => item.id === id);
+  if (agent) agent.last_talked_at = new Date().toISOString();
+  drawAgents(before !== id ? id : "");
+}
+
+function mergeTalkedAgents(rows) {
+  const local = new Map((state.agents || []).map((agent) => [agent.id, agent.last_talked_at || ""]));
+  return (rows || []).map((agent) => {
+    const stamp = local.get(agent.id) || "";
+    if (laterThan(stamp, agent.last_talked_at || "")) agent.last_talked_at = stamp;
+    return agent;
+  });
+}
+
+async function syncAgentTalked() {
+  const data = await api("/api/agents");
+  if (Array.isArray(data.agents) && data.agents.length) state.agents = mergeTalkedAgents(data.agents);
 }
 
 function openedMap() {
@@ -962,10 +988,8 @@ function agentDot(agent) {
 }
 
 function railTopId() {
-  const known = new Set(state.agents.map((agent) => agent.id));
-  const talked = recentIds().find((id) => known.has(id));
-  if (talked) return talked;
-  return state.agents[0] ? state.agents[0].id : "";
+  const top = sortedAgents()[0];
+  return top ? top.id : "";
 }
 
 function agentRunning(agent) {
@@ -2069,6 +2093,11 @@ function startAgentStatus() {
     if (document.hidden) return;
     try {
       const data = await api("/api/agents/status");
+      try {
+        await syncAgentTalked();
+      } catch (error) {
+        /* Keep the last order if the agent list is briefly unavailable. */
+      }
       applyAgentStatus(data.agents || {});
     } catch (error) {
       /* Keep the last dots if the summary is briefly unavailable. */
@@ -2705,8 +2734,8 @@ async function boot({ fromLogin = false } = {}) {
     if (!fromLogin) $("boot-loading").hidden = true;
     return;
   }
-  const recent = recentIds().find((id) => state.agents.some((agent) => agent.id === id));
-  await selectAgent(recent || state.agents[0].id);
+  const top = orderedAgents()[0];
+  await selectAgent((top && top.id) || state.agents[0].id);
   await loadCatalog();
   const tasks = await api("/api/tasks");
   const pending = [...(tasks.approvals || []), ...(tasks.tasks || [])];
@@ -4646,10 +4675,10 @@ $("info-panel")?.addEventListener("submit", async (event) => {
   }
 });
 $("info-panel")?.addEventListener("click", async (event) => {
-  const grant = event.target.closest("[data-link-grant]");
-  if (grant) {
+  const linkGrant = event.target.closest("[data-link-grant]");
+  if (linkGrant) {
     try {
-      state.linkStore = await api("/api/link-store", { method: "POST", body: JSON.stringify({ action: "grant", kind: grant.dataset.linkGrant, id: grant.dataset.linkId, agent: state.current, enabled: grant.checked }) });
+      state.linkStore = await api("/api/link-store", { method: "POST", body: JSON.stringify({ action: "grant", kind: linkGrant.dataset.linkGrant, id: linkGrant.dataset.linkId, agent: state.current, enabled: linkGrant.checked }) });
       renderInfo();
     } catch (error) {
       $("info-error").textContent = error.message;
@@ -5048,13 +5077,14 @@ function renderInfo() {
   else if (infoState.tab === "cron") body.innerHTML = jobsHtml(data);
   else if (infoState.tab === "mcp") body.innerHTML = mcpHtml(data);
   else if (infoState.tab === "apps") body.innerHTML = appsHtml();
+  else if (infoState.tab === "apis") body.innerHTML = apisHtml();
   else if (infoState.tab === "loras") body.innerHTML = lorasHtml();
   else if (infoState.tab === "skills") body.innerHTML = skillsHtml(data);
   else if (infoState.tab === "media") body.innerHTML = mediaHtml(data, agent);
   else body.innerHTML = dashHtml(data, agent);
   if (infoState.tab === "skills") loadHermesSkills(agent.id);
   if (infoState.tab === "apps" && !state.connections) loadConnectionGrants().catch((error) => { $("info-error").textContent = error.message; });
-  if (infoState.tab === "apps") loadLinkStore().catch((error) => { $("info-error").textContent = error.message; });
+  if (infoState.tab === "apis") loadLinkStore().catch((error) => { $("info-error").textContent = error.message; });
   if (infoState.tab === "loras") loadLoras().catch((error) => { $("info-error").textContent = error.message; });
 }
 
@@ -5244,7 +5274,7 @@ async function loadLinkStore() {
     state.linkStoreLoading = false;
   }
   const body = $("info-body");
-  if (body && infoState.tab === "apps") body.innerHTML = appsHtml();
+  if (body && infoState.tab === "apis") body.innerHTML = apisHtml();
 }
 
 async function loadLoras() {
@@ -5299,8 +5329,12 @@ function appsHtml() {
   return `<section class="info-card"><h3>Gmail</h3><p class="hint">HERDZ Google account.</p>${gmailRows.join("") || `<p class="hint">Hidden by search.</p>`}</section>
     <section class="info-card"><h3>Nous apps</h3><p class="hint">${escapeHtml(note)}</p>${nousError}${nousRows.join("") || `<p class="hint">No Nous apps in the cache yet.</p>`}</section>
     <section class="info-card"><h3>MCP</h3><p class="hint">Official remote servers. Tokens stay in the encrypted store. Restart the gateway after a grant.</p>${mcpRows.join("")}${restart}</section>
-    <form id="apps-connect" class="info-card info-form"><h3>Connect an MCP server</h3><label>Server<select name="service">${MCP_SERVERS.map((id) => `<option value="${escapeHtml(id)}">${escapeHtml(id)}</option>`).join("")}</select></label><button type="submit">Connect</button></form>
-    ${linkSectionsHtml()}`;
+    <form id="apps-connect" class="info-card info-form"><h3>Connect an MCP server</h3><label>Server<select name="service">${MCP_SERVERS.map((id) => `<option value="${escapeHtml(id)}">${escapeHtml(id)}</option>`).join("")}</select></label><button type="submit">Connect</button></form>`;
+}
+
+function apisHtml() {
+  if (!state.linkStore) return `<section class="info-card"><h3>APIs & SSH</h3><p class="hint">Loading connections…</p></section>`;
+  return linkSectionsHtml();
 }
 
 function linkSectionsHtml() {
@@ -5314,9 +5348,9 @@ function linkSectionsHtml() {
     const on = (item.agents || []).includes(agent);
     return `<div class="lib-row"><input type="checkbox" data-link-grant="ssh" data-link-id="${escapeHtml(item.id)}" ${on ? "checked" : ""}><span class="skill-copy"><strong>${escapeHtml(item.label || item.id)}</strong><small>${escapeHtml(item.host || "")}</small></span><button type="button" data-link-delete="ssh" data-link-id="${escapeHtml(item.id)}">Delete</button></div>`;
   }).join("");
-  return `<section class="info-card"><h3>APIs</h3>${apis || `<p class="hint">No API connections.</p>`}</section>
+  return `<section class="info-card"><h3>APIs</h3><div class="link-list">${apis || `<p class="hint">No API connections.</p>`}</div></section>
     <form id="api-link" class="info-card info-form"><h3>Add API</h3><label>Name<input name="name" required></label><label>Key<input name="key" type="password" autocomplete="off" required></label><button type="submit">Save</button></form>
-    <section class="info-card"><h3>SSH</h3>${ssh || `<p class="hint">No SSH connections.</p>`}</section>
+    <section class="info-card"><h3>SSH</h3><div class="link-list">${ssh || `<p class="hint">No SSH connections.</p>`}</div></section>
     <form id="ssh-link" class="info-card info-form"><h3>Add SSH</h3><label>Label<input name="label" required></label><label>Host<input name="host" required></label><label>Port<input name="port" value="22"></label><label>Username<input name="username" required></label><label>Private key<textarea name="private_key" rows="3"></textarea></label><label>Password<input name="password" type="password" autocomplete="off"></label><label>Pod id<input name="pod_id"></label><label>LoRA directory<input name="loras_dir" value="/workspace/ComfyUI/models/loras"></label><button type="submit">Save</button></form>`;
 }
 
