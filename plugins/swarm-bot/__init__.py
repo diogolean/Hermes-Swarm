@@ -165,6 +165,18 @@ def _hermes_home() -> Path:
     return Path(os.environ.get("HERMES_HOME", "/opt/data"))
 
 
+def _calling_agent() -> str:
+    """Profile that owns this gateway process. Falls back to runpod-expert."""
+    for key in ("HERMES_PROFILE", "HERMES_AGENT", "HERMES_SWARM_AGENT", "HERMES_PROFILE_NAME"):
+        value = os.environ.get(key, "").strip()
+        if value:
+            return value
+    home = _hermes_home()
+    if home.parent.name == "profiles" and home.name:
+        return home.name
+    return "runpod-expert"
+
+
 def _gmail_public() -> dict:
     import json
 
@@ -764,7 +776,9 @@ def _runpod_call(action: str, raw=None, **kwargs):
 
     fields = _runpod_fields(raw, kwargs)
     home = _hermes_home()
-    agent = "runpod-expert"
+    agent = _calling_agent()
+    if home.parent.name == "profiles":
+        home = home.parent.parent
     try:
         if action == "status":
             data = pod_status(home, agent, opener=urllib.request.urlopen)

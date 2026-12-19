@@ -2431,7 +2431,13 @@ class BotHandler(BaseHTTPRequestHandler):
                     body["label"] = body.get("name")
                 save_ssh(Path(home), body)
             else:
-                save_api(Path(home), ident=str(body.get("id") or ""), name=str(body.get("name") or ""), key=str(body.get("key") or ""))
+                save_api(
+                    Path(home),
+                    ident=str(body.get("id") or ""),
+                    name=str(body.get("name") or ""),
+                    key=str(body.get("key") or ""),
+                    grant_agent=str(body.get("grant_agent") or body.get("agent") or ""),
+                )
         except LinkError as exc:
             raise BotUIError(str(exc)) from None
         self._json(200, public_store(Path(home)))

@@ -267,6 +267,23 @@ def tool_status_label(name: str, elapsed: float) -> str:
     tool = (name or "tool").strip() or "tool"
     seconds = max(0.0, float(elapsed or 0))
     shown = f"{seconds:.1f}s" if seconds < 10 else f"{int(round(seconds))}s"
+    readable = {
+        "runpod_status": "Checking RunPod status…",
+        "runpod_start": "Starting RunPod pod…",
+        "runpod_stop": "Stopping RunPod pod…",
+        "runpod_ssh_exec": "Running command on RunPod…",
+        "runpod_generate_image": "Generating image on RunPod…",
+        "runpod_generate_video": "Generating video on RunPod…",
+        "terminal": "Running command…",
+        "shell": "Running command…",
+        "execute_code": "Running command…",
+        "code_execution": "Running command…",
+        "web_search": "Searching the web…",
+        "search": "Searching the web…",
+        "read_file": "Reading files…",
+    }.get(tool)
+    if readable:
+        return f"{readable} · {shown}"
     specific = {
         "civitai_generate": "Sending prompt to Civitai",
         "civitai_batch": "Starting Civitai batch",
@@ -274,7 +291,7 @@ def tool_status_label(name: str, elapsed: float) -> str:
     }.get(tool)
     if specific:
         return f"{specific} · {shown}"
-    verb = "Running" if tool in {"execute_code", "terminal", "code_execution"} or tool.startswith("execute_") else "Calling"
+    verb = "Running" if tool.startswith("execute_") else "Calling"
     return f"{verb} {tool} · {shown}"
 
 

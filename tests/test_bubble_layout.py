@@ -9,7 +9,7 @@ def test_user_bubble_css_does_not_shrink_to_the_placeholder():
     css = (ROOT / "web/swarm-bot/app.css").read_text(encoding="utf-8")
     script = (ROOT / "web/swarm-bot/app.js").read_text(encoding="utf-8")
     worker = (ROOT / "web/swarm-bot/sw.js").read_text(encoding="utf-8")
-    assert 'const CACHE = "swarm-bot-61"' in worker
+    assert 'const CACHE = "swarm-bot-62"' in worker
     assert ".chat-turn .bubble.user" in css
     assert "width: max-content;" in css
     assert "max-width: min(80%, 36rem);" in css

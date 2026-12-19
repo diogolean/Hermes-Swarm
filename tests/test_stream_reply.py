@@ -134,7 +134,9 @@ def test_gateway_stream_relays_deltas_and_falls_back_to_json():
 
 
 def test_run_events_drive_tools_approvals_and_the_final_reply():
-    assert tool_status_label("execute_code", 12) == "Running execute_code · 12s"
+    assert tool_status_label("execute_code", 12) == "Running command… · 12s"
+    assert tool_status_label("runpod_status", 1) == "Checking RunPod status… · 1.0s"
+    assert tool_status_label("runpod_generate_image", 2) == "Generating image on RunPod… · 2.0s"
     assert tool_status_label("gmail_search", 0.7) == "Calling gmail_search · 0.7s"
     assert tool_status_label("civitai_generate", 2) == "Sending prompt to Civitai · 2.0s"
     assert tool_status_label("civitai_zip", 1) == "Building zip · 1.0s"

@@ -16,11 +16,22 @@ class LinkError(ValueError):
 
 
 def store_path(home: Path) -> Path:
+    return Path(home) / "link-store" / "link-store.json"
+
+
+def legacy_store_path(home: Path) -> Path:
     return Path(home) / "secrets" / "link-store.json"
 
 
-def load_store(home: Path) -> dict:
+def _read_path(home: Path) -> Path:
     path = store_path(home)
+    if path.is_file():
+        return path
+    return legacy_store_path(home)
+
+
+def load_store(home: Path) -> dict:
+    path = _read_path(home)
     if not path.is_file():
         return {"apis": [], "ssh": []}
     try:
@@ -43,7 +54,7 @@ def public_store(home: Path) -> dict:
     }
 
 
-def save_api(home: Path, *, ident: str, name: str, key: str, agents: list[str] | None = None) -> dict:
+def save_api(home: Path, *, ident: str, name: str, key: str, agents: list[str] | None = None, grant_agent: str = "") -> dict:
     ident = _ident(ident or name)
     data = load_store(home)
     row = _find(data["apis"], ident) or {"id": ident, "agents": []}
@@ -54,6 +65,7 @@ def save_api(home: Path, *, ident: str, name: str, key: str, agents: list[str] |
         raise LinkError("an API key is required")
     if agents is not None:
         row["agents"] = _agents(agents)
+    row["agents"] = _grant(row.get("agents") or [], grant_agent)
     data["apis"] = [item for item in data["apis"] if item.get("id") != ident] + [row]
     _write(home, data)
     return _public_api(row)
@@ -86,6 +98,7 @@ def save_ssh(home: Path, payload: dict) -> dict:
     row["loras_dir"] = str(payload.get("loras_dir") or row.get("loras_dir") or "/workspace/ComfyUI/models/loras").strip()[:200]
     if "agents" in payload and isinstance(payload.get("agents"), list):
         row["agents"] = _agents(payload["agents"])
+    row["agents"] = _grant(row.get("agents") or [], str(payload.get("grant_agent") or payload.get("agent") or ""))
     data["ssh"] = [item for item in data["ssh"] if item.get("id") != ident] + [row]
     _write(home, data)
     return _public_ssh(row)
@@ -142,6 +155,23 @@ def granted_api(home: Path, agent: str, ident: str) -> str:
     return str(row.get("key") or "")
 
 
+def granted_api_named(home: Path, agent: str, needle: str) -> str:
+    """Exact id first, then the first granted API whose id or name contains needle."""
+    exact = granted_api(home, agent, needle)
+    if exact:
+        return exact
+    folded = (needle or "").strip().lower()
+    if not folded or _captain(agent):
+        return ""
+    for row in load_store(home)["apis"]:
+        if agent not in (row.get("agents") or []):
+            continue
+        blob = f"{row.get('id') or ''} {row.get('name') or ''}".lower()
+        if folded in blob:
+            return str(row.get("key") or "")
+    return ""
+
+
 def _public_api(row: dict) -> dict:
     return {
         "id": str(row.get("id") or ""),
@@ -167,11 +197,34 @@ def _public_ssh(row: dict) -> dict:
 
 def _write(home: Path, data: dict) -> None:
     path = store_path(home)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    folder = path.parent
+    folder.mkdir(parents=True, exist_ok=True)
+    folder.chmod(0o700)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    tmp.chmod(0o600)
+    os.replace(tmp, path)
     path.chmod(0o600)
+    _own_store(home, folder, path)
+
+
+def _own_store(home: Path, folder: Path, path: Path) -> None:
+    if os.name != "posix" or not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return
+    profiles = Path(home) / "profiles"
+    if not profiles.is_dir():
+        return
+    uid, gid = 10000, 10000
     try:
-        os.chown(path, 10000, 10000)
+        for child in sorted(profiles.iterdir()):
+            if child.is_dir() and child.stat().st_uid != 0:
+                uid, gid = child.stat().st_uid, child.stat().st_gid
+                break
+    except OSError:
+        pass
+    try:
+        os.chown(folder, uid, gid)
+        os.chown(path, uid, gid)
     except OSError:
         pass
 
@@ -188,6 +241,14 @@ def _ident(value: str) -> str:
     if not _ID.fullmatch(text):
         raise LinkError("name must be a short id")
     return text
+
+
+def _grant(agents: list, agent: str) -> list[str]:
+    found = _agents(list(agents or []))
+    name = (agent or "").strip()
+    if name and not _captain(name) and _AGENT.fullmatch(name) and name not in found:
+        found.append(name)
+    return found
 
 
 def _agents(values: list) -> list[str]:

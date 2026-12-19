@@ -7,7 +7,17 @@ from pathlib import Path
 
 import pytest
 
-from hermes_swarm.link_store import LinkError, granted_api, granted_ssh, public_store, save_api, save_ssh, set_grant
+from hermes_swarm.link_store import (
+    LinkError,
+    granted_api,
+    granted_api_named,
+    granted_ssh,
+    public_store,
+    save_api,
+    save_ssh,
+    set_grant,
+    store_path,
+)
 from hermes_swarm.lora_registry import load_loras, sync_lora, sync_pending
 from hermes_swarm.media_library import resolve_media
 from hermes_swarm.bot_ui import AgentDirectory, load_agent_activity, mark_agent_talked
@@ -194,7 +204,7 @@ def test_last_talked_at_is_stored_and_listed(tmp_path):
     assert "const linkGrant" in script
     assert "last_talked_at" in script
     assert "linkSectionsHtml()" not in script.split("function appsHtml()", 1)[1].split("function apisHtml()", 1)[0]
-    assert 'const CACHE = "swarm-bot-61"' in (page / "sw.js").read_text(encoding="utf-8")
+    assert 'const CACHE = "swarm-bot-62"' in (page / "sw.js").read_text(encoding="utf-8")
     assert 'name="api-token"' in script
     assert 'name="ssh-secret"' in script
     assert "ssh-advanced" in script
@@ -285,3 +295,35 @@ def test_generate_images_saves_media_and_hides_paths(tmp_path):
     assert "[[herdz-image:runpod/" in result["text"]
     assert "/opt/data/" not in result["text"]
     assert Path(result["paths"][0]).is_file()
+
+
+def test_link_store_uses_readable_path_and_falls_back_to_secrets(tmp_path):
+    legacy = tmp_path / "secrets" / "link-store.json"
+    legacy.parent.mkdir()
+    legacy.write_text(
+        json.dumps({"apis": [{"id": "runpod", "name": "runpod", "key": "legacy-key", "agents": ["runpod-expert"]}], "ssh": []}),
+        encoding="utf-8",
+    )
+    assert granted_api(tmp_path, "runpod-expert", "runpod") == "legacy-key"
+    save_api(tmp_path, ident="openai", name="openai", key="oa-1", grant_agent="developer")
+    path = store_path(tmp_path)
+    assert path == tmp_path / "link-store" / "link-store.json"
+    assert path.is_file()
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert path.parent.stat().st_mode & 0o777 == 0o700
+    assert "legacy-key" in path.read_text(encoding="utf-8")
+    assert granted_api(tmp_path, "developer", "openai") == "oa-1"
+    assert "oa-1" not in json.dumps(public_store(tmp_path))
+
+
+def test_runpod_api_matches_named_key_and_save_auto_grants(tmp_path):
+    saved = save_api(tmp_path, ident="", name="runpod API", key="rk-named", grant_agent="developer")
+    assert saved["id"] == "runpod-api"
+    assert "developer" in saved["agents"]
+    assert granted_api(tmp_path, "developer", "runpod") == ""
+    assert granted_api_named(tmp_path, "developer", "runpod") == "rk-named"
+    ssh = save_ssh(tmp_path, {"label": "RunPod SSH", "private_key": "ssh-only", "agent": "developer"})
+    assert "developer" in ssh["agents"]
+    assert granted_ssh(tmp_path, "developer")["private_key"] == "ssh-only"
+    captain = save_api(tmp_path, ident="other", name="other", key="k2", grant_agent="captain-first-mate")
+    assert "captain-first-mate" not in captain["agents"]

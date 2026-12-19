@@ -13,7 +13,7 @@ from datetime import date
 from pathlib import Path
 from urllib.request import Request
 
-from hermes_swarm.link_store import granted_api, granted_ssh
+from hermes_swarm.link_store import granted_api_named, granted_ssh
 from hermes_swarm.lora_registry import find_lora, sync_pending
 from hermes_swarm.media_library import publish_chat, remember_image
 
@@ -272,7 +272,7 @@ def _activity(home: Path) -> dict:
 
 
 def _api_key(home: Path, agent: str) -> str:
-    key = granted_api(home, agent, "runpod") or os.environ.get("RUNPOD_API_KEY", "").strip()
+    key = granted_api_named(home, agent, "runpod") or os.environ.get("RUNPOD_API_KEY", "").strip()
     if not key:
         raise RunPodError("RunPod is not connected.")
     return key

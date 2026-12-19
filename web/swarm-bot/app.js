@@ -2986,7 +2986,7 @@ function acceptLiveStep(previous, incoming) {
   if (!incoming) return previous || null;
   if (!previous) return { ...incoming, shown_at: Date.now() / 1000 };
   if (incoming.tool_phase === "completed" || incoming.tool_phase === "failed") {
-    return { phase: "thinking", label: "", event_at: incoming.event_at, model: incoming.model || previous.model, shown_at: Date.now() / 1000 };
+    return { ...previous, tool_phase: incoming.tool_phase, event_at: incoming.event_at || previous.event_at, model: incoming.model || previous.model };
   }
   const specific = previous.phase === "tool" || previous.phase === "notice" || previous.phase === "approval";
   if (genericPhase(incoming) && specific) return { ...previous, elapsed: incoming.elapsed ?? previous.elapsed };
@@ -3019,6 +3019,25 @@ function stopLiveStatus() {
   if (!liveStatusTimer) return;
   window.clearInterval(liveStatusTimer);
   liveStatusTimer = 0;
+}
+
+function toolStatusText(name) {
+  const key = String(name || "").trim().toLowerCase();
+  const labels = {
+    runpod_status: "Checking RunPod status…",
+    runpod_start: "Starting RunPod pod…",
+    runpod_stop: "Stopping RunPod pod…",
+    runpod_ssh_exec: "Running command on RunPod…",
+    runpod_generate_image: "Generating image on RunPod…",
+    runpod_generate_video: "Generating video on RunPod…",
+    terminal: "Running command…",
+    shell: "Running command…",
+    execute_code: "Running command…",
+    web_search: "Searching the web…",
+    search: "Searching the web…",
+    read_file: "Reading files…",
+  };
+  return labels[key] || "";
 }
 
 function phaseLabel(data) {
@@ -3060,8 +3079,10 @@ function phaseLabel(data) {
     const name = data.tool || data.detail;
     const started = Number(data.started) || Number(data.event_at) || Date.now() / 1000;
     const elapsed = Math.max(0, Date.now() / 1000 - started);
-    const verb = name === "execute_code" || name === "terminal" || String(name).startsWith("execute_") ? "Running" : "Calling";
     const shown = elapsed < 10 ? `${elapsed.toFixed(1)}s` : `${Math.round(elapsed)}s`;
+    const mapped = toolStatusText(name);
+    if (mapped) return `${mapped} · ${shown}`;
+    const verb = String(name).startsWith("execute_") ? "Running" : "Calling";
     return `${verb} ${name} · ${shown}`;
   }
   const words = { thinking: "Thinking", analyzing: "Analyzing", typing: "Typing" };
@@ -3235,11 +3256,8 @@ async function sendComposerMessage(text, files, options = {}) {
         if (stop.done) return;
         progressErrors += 1;
         if (statusHold) continue;
-        if (progressErrors < 8) {
-          setStatus(`Still working… (${Math.round((Date.now() - startedAt) / 1000)}s)`);
-          continue;
-        }
-        setStatus(`Still working… check connection (${Math.round((Date.now() - startedAt) / 1000)}s)`);
+        if (progressErrors < 6) continue;
+        setStatus("Still working…");
       }
     }
   })();
@@ -4640,7 +4658,7 @@ $("info-panel")?.addEventListener("submit", async (event) => {
       $("info-error").textContent = "";
       if (apiForm) {
         const fields = new FormData(apiForm);
-        state.linkStore = await api("/api/link-store", { method: "POST", body: JSON.stringify({ kind: "api", name: fields.get("api-label"), key: fields.get("api-token") }) });
+        state.linkStore = await api("/api/link-store", { method: "POST", body: JSON.stringify({ kind: "api", name: fields.get("api-label"), key: fields.get("api-token"), agent: state.current }) });
       } else if (sshForm) {
         const fields = new FormData(sshForm);
         state.linkStore = await api("/api/link-store", { method: "POST", body: JSON.stringify({
@@ -4653,6 +4671,7 @@ $("info-panel")?.addEventListener("submit", async (event) => {
           password: fields.get("ssh-adv-pass"),
           pod_id: fields.get("pod_id"),
           loras_dir: fields.get("loras_dir"),
+          agent: state.current,
         }) });
       } else if (loraForm) {
         const fields = new FormData(loraForm);

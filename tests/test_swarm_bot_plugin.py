@@ -193,3 +193,23 @@ def test_swarm_command_handler_runs(tmp_path, monkeypatch):
     assert isinstance(started, str)
     assert "Swarm finished (done)" in started
     assert "[[herdz-swarm:" in started
+
+
+def test_calling_agent_resolves_from_profile_home_and_env(tmp_path, monkeypatch):
+    plugin = _load(PLUGIN / "__init__.py", "swarm_bot_plugin_calling_agent")
+    monkeypatch.delenv("HERMES_PROFILE", raising=False)
+    monkeypatch.delenv("HERMES_AGENT", raising=False)
+    monkeypatch.delenv("HERMES_SWARM_AGENT", raising=False)
+    monkeypatch.delenv("HERMES_PROFILE_NAME", raising=False)
+    profile = tmp_path / "profiles" / "developer"
+    profile.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(profile))
+    assert plugin._calling_agent() == "developer"
+    monkeypatch.setenv("HERMES_PROFILE", "media")
+    assert plugin._calling_agent() == "media"
+    monkeypatch.delenv("HERMES_PROFILE", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    assert plugin._calling_agent() == "runpod-expert"
+    source = (PLUGIN / "__init__.py").read_text(encoding="utf-8")
+    assert 'agent = "runpod-expert"' not in source
+    assert "agent = _calling_agent()" in source
