@@ -60,18 +60,20 @@ def save_api(home: Path, *, ident: str, name: str, key: str, agents: list[str] |
 
 
 def save_ssh(home: Path, payload: dict) -> dict:
-    ident = _ident(str(payload.get("id") or payload.get("label") or ""))
+    ident = _ident(str(payload.get("id") or payload.get("label") or payload.get("name") or ""))
     data = load_store(home)
     row = _find(data["ssh"], ident) or {"id": ident, "agents": []}
-    row["label"] = str(payload.get("label") or ident).strip()[:80]
+    row["label"] = str(payload.get("label") or payload.get("name") or ident).strip()[:80]
     row["host"] = str(payload.get("host") or row.get("host") or "").strip()[:200]
     row["username"] = str(payload.get("username") or row.get("username") or "").strip()[:80]
-    try:
-        row["port"] = int(payload.get("port") or row.get("port") or 22)
-    except (TypeError, ValueError) as exc:
-        raise LinkError("port is invalid") from exc
-    if not row["host"] or not row["username"]:
-        raise LinkError("host and username are required")
+    raw_port = payload.get("port")
+    if raw_port not in (None, ""):
+        try:
+            row["port"] = int(raw_port)
+        except (TypeError, ValueError) as exc:
+            raise LinkError("port is invalid") from exc
+    elif not row.get("port"):
+        row["port"] = 0
     private_key = str(payload.get("private_key") or "")
     password = str(payload.get("password") or "")
     if private_key.strip():
@@ -154,7 +156,7 @@ def _public_ssh(row: dict) -> dict:
         "id": str(row.get("id") or ""),
         "label": str(row.get("label") or row.get("id") or ""),
         "host": str(row.get("host") or ""),
-        "port": int(row.get("port") or 22),
+        "port": int(row.get("port") or 0),
         "username": str(row.get("username") or ""),
         "pod_id": str(row.get("pod_id") or ""),
         "loras_dir": str(row.get("loras_dir") or "/workspace/ComfyUI/models/loras"),

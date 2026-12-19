@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_swarm.link_store import LinkError, granted_api, public_store, save_api, save_ssh, set_grant
+from hermes_swarm.link_store import LinkError, granted_api, granted_ssh, public_store, save_api, save_ssh, set_grant
 from hermes_swarm.lora_registry import load_loras, sync_lora, sync_pending
 from hermes_swarm.media_library import resolve_media
 from hermes_swarm.bot_ui import AgentDirectory, load_agent_activity, mark_agent_talked
@@ -18,6 +18,8 @@ from hermes_swarm.runpod_gen import (
     idle_watch,
     image_workflow,
     pod_status,
+    resolve_ssh,
+    ssh_exec,
     start_pod,
     stop_pod,
     touch_activity,
@@ -192,6 +194,76 @@ def test_last_talked_at_is_stored_and_listed(tmp_path):
     assert "const linkGrant" in script
     assert "last_talked_at" in script
     assert "linkSectionsHtml()" not in script.split("function appsHtml()", 1)[1].split("function apisHtml()", 1)[0]
+    assert 'const CACHE = "swarm-bot-61"' in (page / "sw.js").read_text(encoding="utf-8")
+    assert 'name="api-token"' in script
+    assert 'name="ssh-secret"' in script
+    assert "ssh-advanced" in script
+    assert "Show secret" in script
+    assert 'autocomplete="new-password"' in script
+    html = (page / "index.html").read_text(encoding="utf-8")
+    assert 'data-secret-toggle' in html
+
+
+def test_ssh_saves_with_only_label_and_private_key(tmp_path):
+    saved = save_ssh(tmp_path, {"label": "RunPod SSH", "private_key": "ssh-key-only"})
+    assert saved["label"] == "RunPod SSH"
+    assert saved["host"] == ""
+    assert saved["username"] == ""
+    assert saved["saved"] is True
+    assert "ssh-key-only" not in json.dumps(public_store(tmp_path))
+    row = granted_ssh(tmp_path, "runpod-expert")
+    assert row is None
+    set_grant(tmp_path, "ssh", saved["id"], "runpod-expert", True)
+    stored = granted_ssh(tmp_path, "runpod-expert")
+    assert stored["private_key"] == "ssh-key-only"
+    assert not stored.get("host")
+    assert not stored.get("username")
+
+
+def test_resolve_runpod_ssh_proxy_when_host_missing(tmp_path):
+    save_api(tmp_path, ident="runpod", name="runpod", key="rk-1")
+    set_grant(tmp_path, "api", "runpod", "runpod-expert", True)
+    save_ssh(tmp_path, {"label": "RunPod SSH", "private_key": "ssh-key-only", "agents": ["runpod-expert"]})
+    calls = []
+
+    def opener(request, timeout=30):
+        del timeout
+        calls.append(request.full_url)
+        if request.full_url == f"{REST}/pods":
+            return _Body({"pods": [{"id": "pod9", "status": "RUNNING"}]})
+        if request.full_url == f"{REST}/pods/pod9":
+            return _Body({
+                "id": "pod9",
+                "status": "RUNNING",
+                "ssh": {
+                    "proxy": {"host": "ssh.runpod.io", "port": 22, "username": "pod9-64411eb2"},
+                    "direct": None,
+                },
+            })
+        return _Body({})
+
+    resolved = resolve_ssh(tmp_path, "runpod-expert", opener=opener)
+    assert resolved["host"] == "ssh.runpod.io"
+    assert resolved["port"] == 22
+    assert resolved["username"] == "pod9-64411eb2"
+    assert resolved["pod_id"] == "pod9"
+    assert f"{REST}/pods" in calls
+    seen = {}
+
+    def runner(argv, check=False, capture_output=True, text=True):
+        del check, capture_output, text
+        seen["argv"] = argv
+
+        class Done:
+            returncode = 0
+            stdout = "ok"
+            stderr = ""
+
+        return Done()
+
+    assert ssh_exec(tmp_path, "runpod-expert", "nvidia-smi", opener=opener, runner=runner) == "ok"
+    assert "pod9-64411eb2@ssh.runpod.io" in seen["argv"]
+    assert "ssh-key-only" not in " ".join(seen["argv"])
 
 
 def test_generate_images_saves_media_and_hides_paths(tmp_path):

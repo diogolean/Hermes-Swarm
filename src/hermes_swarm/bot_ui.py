@@ -2426,6 +2426,9 @@ class BotHandler(BaseHTTPRequestHandler):
             elif action == "grant":
                 set_grant(Path(home), str(body.get("kind") or ""), str(body.get("id") or ""), str(body.get("agent") or ""), bool(body.get("enabled")))
             elif str(body.get("kind") or "") == "ssh":
+                if not body.get("label") and body.get("name"):
+                    body = dict(body)
+                    body["label"] = body.get("name")
                 save_ssh(Path(home), body)
             else:
                 save_api(Path(home), ident=str(body.get("id") or ""), name=str(body.get("name") or ""), key=str(body.get("key") or ""))

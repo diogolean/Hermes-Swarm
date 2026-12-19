@@ -2778,6 +2778,12 @@ async function loadAccount() {
 
 let sessionEpoch = 0;
 
+document.addEventListener("click", (event) => {
+  const toggle = event.target.closest("[data-secret-toggle]");
+  if (!toggle) return;
+  event.preventDefault();
+  toggleSecretField(toggle);
+});
 $("login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = new FormData(event.target);
@@ -4634,17 +4640,17 @@ $("info-panel")?.addEventListener("submit", async (event) => {
       $("info-error").textContent = "";
       if (apiForm) {
         const fields = new FormData(apiForm);
-        state.linkStore = await api("/api/link-store", { method: "POST", body: JSON.stringify({ kind: "api", name: fields.get("name"), key: fields.get("key") }) });
+        state.linkStore = await api("/api/link-store", { method: "POST", body: JSON.stringify({ kind: "api", name: fields.get("api-label"), key: fields.get("api-token") }) });
       } else if (sshForm) {
         const fields = new FormData(sshForm);
         state.linkStore = await api("/api/link-store", { method: "POST", body: JSON.stringify({
           kind: "ssh",
-          label: fields.get("label"),
+          label: fields.get("ssh-label"),
           host: fields.get("host"),
           port: fields.get("port"),
-          username: fields.get("username"),
-          private_key: fields.get("private_key"),
-          password: fields.get("password"),
+          username: fields.get("ssh-adv-user"),
+          private_key: fields.get("ssh-secret"),
+          password: fields.get("ssh-adv-pass"),
           pod_id: fields.get("pod_id"),
           loras_dir: fields.get("loras_dir"),
         }) });
@@ -5349,9 +5355,22 @@ function linkSectionsHtml() {
     return `<div class="lib-row"><input type="checkbox" data-link-grant="ssh" data-link-id="${escapeHtml(item.id)}" ${on ? "checked" : ""}><span class="skill-copy"><strong>${escapeHtml(item.label || item.id)}</strong><small>${escapeHtml(item.host || "")}</small></span><button type="button" data-link-delete="ssh" data-link-id="${escapeHtml(item.id)}">Delete</button></div>`;
   }).join("");
   return `<section class="info-card"><h3>APIs</h3><div class="link-list">${apis || `<p class="hint">No API connections.</p>`}</div></section>
-    <form id="api-link" class="info-card info-form"><h3>Add API</h3><label>Name<input name="name" required></label><label>Key<input name="key" type="password" autocomplete="off" required></label><button type="submit">Save</button></form>
+    <form id="api-link" class="info-card info-form" autocomplete="off"><h3>Add API</h3><label>Name<input name="api-label" autocomplete="off" data-lpignore="true" data-1p-ignore="true" required></label><label>Key<span class="secret-field"><input name="api-token" type="password" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" required>${secretToggleHtml()}</span></label><button type="submit">Save</button></form>
     <section class="info-card"><h3>SSH</h3><div class="link-list">${ssh || `<p class="hint">No SSH connections.</p>`}</div></section>
-    <form id="ssh-link" class="info-card info-form"><h3>Add SSH</h3><label>Label<input name="label" required></label><label>Host<input name="host" required></label><label>Port<input name="port" value="22"></label><label>Username<input name="username" required></label><label>Private key<textarea name="private_key" rows="3"></textarea></label><label>Password<input name="password" type="password" autocomplete="off"></label><label>Pod id<input name="pod_id"></label><label>LoRA directory<input name="loras_dir" value="/workspace/ComfyUI/models/loras"></label><button type="submit">Save</button></form>`;
+    <form id="ssh-link" class="info-card info-form" autocomplete="off"><h3>Add SSH</h3><label>Name<input name="ssh-label" autocomplete="off" data-lpignore="true" data-1p-ignore="true" placeholder="RunPod SSH" required></label><label>Key<span class="secret-field"><textarea name="ssh-secret" class="is-masked" rows="3" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" required></textarea>${secretToggleHtml()}</span></label><details class="ssh-advanced"><summary>Advanced (optional)</summary><label>Host<input name="host" autocomplete="off" data-lpignore="true" data-1p-ignore="true"></label><label>Port<input name="port" autocomplete="off" data-lpignore="true" data-1p-ignore="true"></label><label>Username<input name="ssh-adv-user" autocomplete="off" data-lpignore="true" data-1p-ignore="true"></label><label>Password<span class="secret-field"><input name="ssh-adv-pass" type="password" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true">${secretToggleHtml()}</span></label><label>Pod id<input name="pod_id" autocomplete="off" data-lpignore="true" data-1p-ignore="true"></label><label>LoRA directory<input name="loras_dir" value="/workspace/ComfyUI/models/loras" autocomplete="off" data-lpignore="true" data-1p-ignore="true"></label></details><button type="submit">Save</button></form>`;
+}
+
+function secretToggleHtml() {
+  return `<button type="button" class="secret-toggle" data-secret-toggle aria-label="Show secret"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="2.4" fill="none" stroke="currentColor" stroke-width="1.7"/></svg></button>`;
+}
+
+function toggleSecretField(button) {
+  const field = button && button.parentElement && button.parentElement.querySelector("input, textarea");
+  if (!field) return;
+  const hidden = field.classList.contains("is-masked") || field.type === "password";
+  if (field.tagName === "TEXTAREA") field.classList.toggle("is-masked", !hidden);
+  else field.type = hidden ? "text" : "password";
+  button.setAttribute("aria-label", hidden ? "Hide secret" : "Show secret");
 }
 
 function lorasHtml() {

@@ -130,6 +130,17 @@ def sync_lora(home: Path, row: dict, agent: str, *, runner=None, pod_running: bo
         row["status"] = "pending"
         _replace(home, row)
         return row
+    if not str(ssh.get("host") or "").strip() or not str(ssh.get("username") or "").strip():
+        try:
+            import urllib.request
+
+            from hermes_swarm.runpod_gen import resolve_ssh
+
+            ssh = resolve_ssh(home, agent, opener=urllib.request.urlopen)
+        except Exception:
+            row["status"] = "pending"
+            _replace(home, row)
+            return row
     remote = str(ssh.get("loras_dir") or "/workspace/ComfyUI/models/loras").rstrip("/") + "/" + local.name
     try:
         _scp(ssh, local, remote, runner=runner)

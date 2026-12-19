@@ -143,6 +143,19 @@ button { cursor: pointer; }
   margin-top: 6px;
   margin-bottom: 4px;
 }
+.secret-field { position: relative; display: block; }
+.secret-field input, .secret-field textarea { width: 100%; padding-right: 36px; box-sizing: border-box; }
+.secret-field textarea.is-masked { -webkit-text-security: disc; }
+.secret-toggle {
+  position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+  width: 28px; height: 28px; border: 0; background: transparent; color: #9a9a9a;
+  display: grid; place-items: center; padding: 0; cursor: pointer;
+}
+.secret-toggle svg { width: 16px; height: 16px; }
+.secret-toggle:hover { color: #e6e6e6; }
+.ssh-advanced { display: grid; gap: 10px; }
+.ssh-advanced summary { cursor: pointer; color: #bdbdbd; font-size: 12px; }
+.login-form .secret-field input { text-align: center; }
 .login-form input,
 .login-form button[type="submit"] {
   width: 100%;

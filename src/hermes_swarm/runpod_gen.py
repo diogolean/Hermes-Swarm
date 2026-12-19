@@ -89,7 +89,7 @@ def video_workflow(image_name: str, prompt: str, *, seed: int = 1) -> dict:
 
 def pod_status(home: Path, agent: str, *, opener, pod_id: str = "") -> dict:
     key = _api_key(home, agent)
-    pod = pod_id or _pod_id(home, agent)
+    pod = pod_id or _pod_id(home, agent, opener=opener)
     payload = _get(opener, f"{REST}/pods/{pod}", key)
     runtime = payload.get("runtime") if isinstance(payload.get("runtime"), dict) else {}
     stats_ok = False
@@ -116,7 +116,7 @@ def start_pod(home: Path, agent: str, *, opener, confirm: bool, pod_id: str = ""
         cost = status.get("cost_per_hr") or "unknown"
         raise RunPodError(f"Confirm start. Cost is {cost} per hour.")
     key = _api_key(home, agent)
-    pod = pod_id or _pod_id(home, agent)
+    pod = pod_id or _pod_id(home, agent, opener=opener)
     _post(opener, f"{REST}/pods/{pod}/action", key, {"action": "start"})
     ready = False
     for _ in range(30):
@@ -136,18 +136,20 @@ def start_pod(home: Path, agent: str, *, opener, confirm: bool, pod_id: str = ""
 
 def stop_pod(home: Path, agent: str, *, opener, pod_id: str = "") -> dict:
     key = _api_key(home, agent)
-    pod = pod_id or _pod_id(home, agent)
+    pod = pod_id or _pod_id(home, agent, opener=opener)
     _post(opener, f"{REST}/pods/{pod}/action", key, {"action": "stop"})
     return {"id": pod, "status": "stopped"}
 
 
-def ssh_exec(home: Path, agent: str, command: str, *, runner=None) -> str:
-    ssh = granted_ssh(home, agent)
-    if ssh is None:
-        raise RunPodError("no SSH connection is granted to this agent")
+def ssh_exec(home: Path, agent: str, command: str, *, runner=None, opener=None) -> str:
     text = (command or "").strip()
     if not text:
         raise RunPodError("command is required")
+    if opener is None:
+        import urllib.request
+
+        opener = urllib.request.urlopen
+    ssh = resolve_ssh(home, agent, opener=opener)
     output = _ssh(ssh, text, runner=runner)
     return _redact(output, ssh)
 
@@ -168,7 +170,7 @@ def generate_images(
     lora = find_lora(home, lora_name) or find_lora(home, "greta")
     if lora is None:
         raise RunPodError("LoRA not found")
-    pod = pod_id or _pod_id(home, agent)
+    pod = pod_id or _pod_id(home, agent, opener=opener)
     root = base_url or comfy_base(pod)
     paths: list[str] = []
     markers: list[str] = []
@@ -210,7 +212,7 @@ def generate_video(home: Path, agent: str, image_path: str, prompt: str, *, open
     source = Path(image_path)
     if not source.is_file():
         raise RunPodError("source image not found")
-    pod = pod_id or _pod_id(home, agent)
+    pod = pod_id or _pod_id(home, agent, opener=opener)
     root = base_url or comfy_base(pod)
     publish_chat(Path(home), agent, "", kind="progress", fields={"label": "RunPod: generating video"})
     graph = video_workflow(source.name, prompt)
@@ -276,12 +278,62 @@ def _api_key(home: Path, agent: str) -> str:
     return key
 
 
-def _pod_id(home: Path, agent: str) -> str:
+def _pod_id(home: Path, agent: str, *, opener=None) -> str:
     ssh = granted_ssh(home, agent) or {}
     pod = str(ssh.get("pod_id") or os.environ.get("RUNPOD_POD_ID") or "").strip()
-    if not pod:
+    if pod:
+        return pod
+    if opener is None:
         raise RunPodError("pod id is not configured")
-    return pod
+    return _primary_pod_id(home, agent, opener=opener)
+
+
+def _primary_pod_id(home: Path, agent: str, *, opener) -> str:
+    key = _api_key(home, agent)
+    payload = _get(opener, f"{REST}/pods", key)
+    rows = payload.get("pods") if isinstance(payload.get("pods"), list) else []
+    pods = [row for row in rows if isinstance(row, dict) and str(row.get("id") or "").strip()]
+    if not pods:
+        raise RunPodError("pod id is not configured")
+    running = [row for row in pods if str(row.get("status") or row.get("desiredStatus") or "").upper() == "RUNNING"]
+    chosen = running[0] if running else pods[0]
+    return str(chosen.get("id") or "").strip()
+
+
+def _ssh_endpoint(payload: dict) -> dict:
+    block = payload.get("ssh") if isinstance(payload.get("ssh"), dict) else {}
+    for name in ("direct", "proxy"):
+        item = block.get(name)
+        if isinstance(item, dict) and str(item.get("host") or "").strip() and str(item.get("username") or "").strip():
+            return {
+                "host": str(item.get("host") or "").strip(),
+                "port": int(item.get("port") or 22),
+                "username": str(item.get("username") or "").strip(),
+            }
+    return {}
+
+
+def resolve_ssh(home: Path, agent: str, *, opener) -> dict:
+    """Fill missing SSH host, port, and username from the RunPod pod."""
+    ssh = dict(granted_ssh(home, agent) or {})
+    if not ssh:
+        raise RunPodError("no SSH connection is granted to this agent")
+    if str(ssh.get("host") or "").strip() and str(ssh.get("username") or "").strip():
+        ssh["port"] = int(ssh.get("port") or 22)
+        return ssh
+    pod = _pod_id(home, agent, opener=opener)
+    payload = _get(opener, f"{REST}/pods/{pod}", _api_key(home, agent))
+    endpoint = _ssh_endpoint(payload)
+    if not endpoint:
+        raise RunPodError("RunPod SSH is not ready")
+    if not str(ssh.get("host") or "").strip():
+        ssh["host"] = endpoint["host"]
+        ssh["port"] = endpoint["port"]
+    if not str(ssh.get("username") or "").strip():
+        ssh["username"] = endpoint["username"]
+    ssh["port"] = int(ssh.get("port") or endpoint["port"] or 22)
+    ssh["pod_id"] = str(ssh.get("pod_id") or pod)
+    return ssh
 
 
 def _confirm_required(home: Path, agent: str) -> bool:
