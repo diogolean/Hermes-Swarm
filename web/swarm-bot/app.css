@@ -1573,6 +1573,17 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 }
 .term-input input { flex: 1; min-width: 0; }
 .term-task { display: grid; gap: 8px; }
+.swarm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; margin-top: 8px; }
+#captains .swarm-grid { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
+#captains .swarm-tail { max-height: 140px; }
+#captain-cloud header, .captain-lane-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#captain-modes[hidden], #captain-agents[hidden], #captain-project-wrap[hidden] { display: none; }
+#captains .info-card { background: #121212; border: 1px solid #242424; border-radius: 16px; padding: 12px; display: grid; gap: 8px; }
+#captains .swarm-card button, #captains .term-head button { width: auto; justify-self: start; }
+.swarm-card { border: 1px solid #242424; border-radius: 10px; padding: 8px; display: grid; gap: 6px; }
+.swarm-bar { height: 4px; background: #222; border-radius: 99px; overflow: hidden; }
+.swarm-bar i { display: block; height: 100%; background: #8fbf9a; }
+.swarm-tail { margin: 0; max-height: 88px; overflow: auto; font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; color: #cfcfcf; }
 .usage-wrap { position: relative; }
 .usage-pill {
   border: 1px solid #2a2a2a; background: #141414; color: #d8d8d8; border-radius: 999px;

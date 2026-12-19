@@ -1370,7 +1370,7 @@ class BotHandler(BaseHTTPRequestHandler):
             if path == "/api/ask":
                 self._ask()
                 return
-            if path == "/api/captain/lanes" or path.startswith("/api/captain/lanes/"):
+            if path == "/api/captain/lanes" or path.startswith("/api/captain/lanes/") or path == "/api/captain/swarm" or path.startswith("/api/captain/swarms/"):
                 self._captain_post(path)
                 return
             if path == "/api/logout":
@@ -4031,8 +4031,15 @@ class BotHandler(BaseHTTPRequestHandler):
         from hermes_swarm import captain
 
         try:
-            if path == "/api/captain/lanes":
+            if path == "/api/captain/lanes" or path == "/api/captain/status":
                 self._json(200, captain.captain_status())
+                return
+            if path == "/api/captain/swarms":
+                self._json(200, captain.list_swarms())
+                return
+            swarm_parts = path.strip("/").split("/")
+            if len(swarm_parts) == 4 and swarm_parts[:3] == ["api", "captain", "swarms"]:
+                self._json(200, captain.swarm_status(swarm_parts[3]))
                 return
             parts = path.strip("/").split("/")
             if len(parts) == 5 and parts[:3] == ["api", "captain", "lanes"] and parts[4] == "output":
@@ -4043,6 +4050,12 @@ class BotHandler(BaseHTTPRequestHandler):
             if len(parts) >= 4 and parts[:3] == ["api", "captain", "preview"]:
                 project = parts[3]
                 rel = "/".join(parts[4:])
+                if not rel and not urlparse(self.path).path.endswith("/"):
+                    self.send_response(302)
+                    self.send_header("Location", f"/api/captain/preview/{project}/")
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    return
                 target = captain.resolve_preview_file(captain.workspaces_root(), project, rel)
                 import mimetypes
 
@@ -4066,13 +4079,26 @@ class BotHandler(BaseHTTPRequestHandler):
         try:
             body = self._read_json()
             if path == "/api/captain/lanes":
+                agent = str(body.get("agent") or "")
+                if agent == "captain-first-mate":
+                    raise captain.CaptainError("agent is not available")
                 row = captain.create_lane(
                     str(body.get("name") or ""),
                     str(body.get("project") or "") or None,
                     str(body.get("prompt") or "") or None,
-                    str(body.get("agent") or "") or None,
+                    agent or None,
                 )
                 self._json(200, row)
+                return
+            if path == "/api/captain/swarm":
+                agents = body.get("agents") if isinstance(body.get("agents"), list) else []
+                body = dict(body)
+                body["agents"] = [item for item in agents if str(item) != "captain-first-mate"]
+                self._json(200, captain.start_swarm(body))
+                return
+            stop_parts = path.strip("/").split("/")
+            if len(stop_parts) == 5 and stop_parts[:3] == ["api", "captain", "swarms"] and stop_parts[4] == "stop":
+                self._json(200, captain.stop_swarm(stop_parts[3]))
                 return
             parts = path.strip("/").split("/")
             if len(parts) == 5 and parts[:3] == ["api", "captain", "lanes"] and parts[4] == "input":

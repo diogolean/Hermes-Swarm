@@ -12,7 +12,7 @@
   <link rel="icon" href="/icon-192.png" sizes="192x192">
   <link rel="icon" href="/icon-512.png" sizes="512x512">
   <link rel="apple-touch-icon" href="/icon-192.png">
-  <link rel="stylesheet" href="/app.css?v=20251216-civitai">
+  <link rel="stylesheet" href="/app.css?v=20251219-captains">
 </head>
 <body>
   <div id="boot-loading" class="boot-loading" hidden aria-busy="true">
@@ -62,7 +62,7 @@
           <svg class="icon-to-dark" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 14.5A8.5 8.5 0 0 1 9.5 3 7 7 0 1 0 21 14.5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
         </button>
         <button id="open-captains" class="foot-btn" type="button" aria-label="Captains" title="Captains">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.4c-3.3 0-5.8 2.4-5.8 5.5 0 1.8.8 3.2 2 4.1v1.7c0 .6.5 1.1 1.1 1.1h5.4c.6 0 1.1-.5 1.1-1.1V13c1.2-.9 2-2.3 2-4.1 0-3.1-2.5-5.5-5.8-5.5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M9.4 8.6h.01M14.6 8.6h.01M10.3 11.4c.5.6 2.9.6 3.4 0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M9.6 15.8v1.8M12 15.8v2.1M14.4 15.8v1.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M4.6 19.2 8.2 16.8M19.4 19.2 15.8 16.8M4.8 16.6l3.6 2.8M19.2 16.6l-3.6 2.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
         </button>
         <button id="open-skills" class="foot-btn" type="button" aria-label="Skills" title="Skills">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5h7.5L19 9v10.5H7V4.5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M14.5 4.5V9H19M9.5 12.5h5M9.5 15.5h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
@@ -384,13 +384,19 @@
       </section>
       <section id="captains" class="connections" hidden>
         <h2>Captains</h2>
-        <p class="hint">A captain connects outbound from its own machine. HERDZ does not open a port on that network.</p>
+        <p class="hint">Cloud Captain runs in the VPS sandbox. Other captains connect outbound from their own machines.</p>
+        <div id="captain-cloud" class="connection"></div>
         <form id="captain-dispatch" class="connection-form">
           <label>Captain <select id="captain-target"></select></label>
+          <div id="captain-modes" class="term-lanes"></div>
+          <div id="captain-agents" class="term-lanes" hidden></div>
+          <label id="captain-project-wrap">Project <input id="captain-project" autocomplete="off"></label>
           <label>Task <textarea id="captain-prompt" rows="3" required></textarea></label>
-          <button class="is-primary" type="submit">Dispatch</button>
+          <button class="is-primary" type="submit" id="captain-launch">Launch</button>
         </form>
         <p id="captain-error" class="error"></p>
+        <div id="captain-lanes"></div>
+        <div id="captain-board"></div>
         <div id="captain-list"></div>
       </section>
     </main>
@@ -488,6 +494,6 @@
     </aside>
   </div>
   <script src="/intake.js?v=20251215-steer"></script>
-  <script src="/app.js?v=20251216-civitai"></script>
+  <script src="/app.js?v=20251219-captains"></script>
 </body>
 </html>

@@ -22,6 +22,7 @@ const activeChats = {};
 let runLogPollTimer = 0;
 let captainTimer = 0;
 let terminalPoll = 0;
+let captainSwarmPoll = 0;
 const KNOWN_MODELS = {
   "deepseek-flash": "DeepSeek V4 Flash",
   "deepseek-v4-pro": "DeepSeek V4 Pro",
@@ -1872,6 +1873,10 @@ function chatBody() {
 function stopCaptains() {
   if (captainTimer) window.clearInterval(captainTimer);
   captainTimer = 0;
+  if (!terminalViewOpen() && captainSwarmPoll) {
+    window.clearInterval(captainSwarmPoll);
+    captainSwarmPoll = 0;
+  }
 }
 
 function showChatChrome(visible) {
@@ -4531,10 +4536,81 @@ async function loadHubTokens() {
   return data;
 }
 
+const CLOUD_CAPTAIN_ID = "cloud-sandbox";
+let captainsSnapshot = { captains: [], tasks: [] };
+
+function previewHref(url) {
+  const text = String(url || "");
+  if (!text) return "";
+  return text.endsWith("/") ? text : `${text}/`;
+}
+
+function captainAgentChoices() {
+  return (state.agents || []).filter((agent) => agent.id !== "captain-first-mate");
+}
+
+function swarmBoardHtml(swarms) {
+  return (swarms || []).map((swarm) => {
+    const cards = (swarm.lanes || []).map((lane) => {
+      const turn = Number(lane.max_turns) ? Math.min(100, Math.round((Number(lane.turn) || 0) / Number(lane.max_turns) * 100)) : 0;
+      const href = previewHref(lane.preview_url);
+      const open = href ? `<a href="${escapeHtml(href)}" target="_blank" rel="noopener">Open App</a>` : "";
+      return `<article class="swarm-card"><header><strong>${escapeHtml(lane.agent || lane.lane)}</strong> <span class="term-pill">${escapeHtml(lane.status || "")}</span></header><div class="swarm-bar"><i style="width:${turn}%"></i></div><p class="hint">Turn ${lane.turn || 0}/${lane.max_turns || 0} · ${lane.elapsed_sec || 0}s</p><p class="hint">${escapeHtml(lane.last_step || "")}</p><pre class="swarm-tail">${escapeHtml(lane.output || "")}</pre><button type="button" data-lane="${escapeHtml(lane.lane)}">Focus Terminal</button>${open}</article>`;
+    }).join("");
+    const synthesis = swarm.synthesis ? `<section class="info-card"><h3>Synthesis</h3><pre class="swarm-tail">${escapeHtml(swarm.synthesis)}</pre></section>` : "";
+    return `<section class="info-card"><div class="term-head"><span class="term-pill">${escapeHtml(swarm.mode === "council" ? "Council" : "Swarm")}</span><span>${(swarm.counts && swarm.counts.done) || 0}/${(swarm.counts && swarm.counts.total) || 0} done</span><span>${swarm.elapsed_sec || 0}s</span><button type="button" data-swarm-stop="${escapeHtml(swarm.swarm_id)}">Stop All</button></div><div class="swarm-bar"><i style="width:${swarm.percent || 0}%"></i></div><div class="swarm-grid">${cards}</div>${synthesis}</section>`;
+  }).join("");
+}
+
+function captainLanesHtml(lanes) {
+  const rows = (lanes || []).map((lane) => {
+    const tone = lane.stalled ? "stalled" : (lane.status || "idle");
+    const href = previewHref(lane.preview_url);
+    const open = href ? ` <a href="${escapeHtml(href)}" target="_blank" rel="noopener">Open App</a>` : "";
+    return `<div class="captain-lane-row"><button type="button" class="term-pill${lane.name === terminalState.active ? " is-active" : ""}" data-lane="${escapeHtml(lane.name)}"><span class="term-dot is-${escapeHtml(tone)}"></span> ${escapeHtml(lane.name)}</button>${open}<button type="button" class="term-pill" data-lane-stop="${escapeHtml(lane.name)}">Stop</button></div>`;
+  }).join("");
+  return `<section class="connection"><header><strong>Lanes</strong></header>${rows || `<p class="hint">No lanes.</p>`}</section>`;
+}
+
+function drawCaptainCloud() {
+  const online = Boolean(terminalState.online);
+  $("captain-cloud").innerHTML = `<header><strong>Cloud Captain (VPS Sandbox)</strong> <span class="captain-status ${online ? "is-online" : ""}">${online ? "Cloud Captain · Online" : "Cloud Captain · Offline"}</span></header>
+    <p class="captain-meta">herdz-captain-sandbox${online ? " · ready to dispatch" : " · sandbox is offline"}</p>`;
+}
+
+function drawCaptainControls() {
+  const cloud = !$("captain-target").value || $("captain-target").value === CLOUD_CAPTAIN_ID;
+  $("captain-modes").hidden = !cloud;
+  $("captain-project-wrap").hidden = !cloud;
+  $("captain-agents").hidden = !cloud || terminalState.mode === "single";
+  if (!cloud) {
+    $("captain-launch").textContent = "Dispatch";
+    $("captain-project").required = false;
+    return;
+  }
+  const modes = ["single", "swarm", "council"].map((mode) => `<button type="button" class="term-pill${terminalState.mode === mode ? " is-active" : ""}" data-captain-mode="${mode}">${mode === "single" ? "Single" : mode === "swarm" ? "Swarm" : "Council"}</button>`).join("");
+  $("captain-modes").innerHTML = modes;
+  const chips = captainAgentChoices().map((agent) => `<button type="button" class="term-pill${terminalState.picked.includes(agent.id) ? " is-active" : ""}" data-captain-agent="${escapeHtml(agent.id)}">${escapeHtml(agent.name || agent.id)}</button>`).join("");
+  $("captain-agents").innerHTML = `<button type="button" class="term-pill" data-captain-pick="all">Select All</button><button type="button" class="term-pill" data-captain-pick="clear">Clear</button>${chips}`;
+  $("captain-project").required = terminalState.mode === "single";
+  $("captain-launch").textContent = terminalState.mode === "council" ? "Launch Council" : terminalState.mode === "swarm" ? "Launch Swarm" : "Launch";
+}
+
 function drawCaptains(data) {
-  const captains = data.captains || [];
-  const tasks = data.tasks || [];
-  $("captain-target").innerHTML = captains.map((captain) => `<option value="${escapeHtml(captain.id)}">${escapeHtml(captain.name)}</option>`).join("");
+  captainsSnapshot = data || captainsSnapshot;
+  const captains = captainsSnapshot.captains || [];
+  const tasks = captainsSnapshot.tasks || [];
+  const previous = $("captain-target").value;
+  const options = [`<option value="${CLOUD_CAPTAIN_ID}">Cloud Captain (VPS Sandbox)</option>`].concat(
+    captains.map((captain) => `<option value="${escapeHtml(captain.id)}">${escapeHtml(captain.name)}</option>`),
+  );
+  $("captain-target").innerHTML = options.join("");
+  const known = previous && [...$("captain-target").options].some((option) => option.value === previous);
+  $("captain-target").value = known ? previous : CLOUD_CAPTAIN_ID;
+  drawCaptainCloud();
+  drawCaptainControls();
+  $("captain-lanes").innerHTML = captainLanesHtml(terminalState.lanes);
+  $("captain-board").innerHTML = swarmBoardHtml(terminalState.swarms);
   $("captain-list").innerHTML = captains.map((captain) => {
     const own = tasks.filter((task) => task.captain_id === captain.id).slice(0, 6);
     const lines = own.map((task) => `<li>${escapeHtml(task.status)} · ${escapeHtml(task.title || task.id)}${task.result ? ` — ${escapeHtml(task.result.slice(0, 180))}` : ""}</li>`).join("");
@@ -4544,12 +4620,41 @@ function drawCaptains(data) {
       <p class="captain-meta">${escapeHtml(captain.machine || "machine unknown")}${caps ? ` · ${escapeHtml(caps)}` : ""}</p>
       <ul>${lines || "<li>No tasks</li>"}</ul>
     </article>`;
-  }).join("") || "<p>No captains connected. Start the connector on the captain machine.</p>";
+  }).join("") || (terminalState.online ? "" : `<p class="hint">No outbound captains connected.</p>`);
+}
+
+async function refreshCaptainState() {
+  try {
+    const cloud = await api("/api/captain/status");
+    terminalState.online = Boolean(cloud.container_running);
+    terminalState.lanes = cloud.lanes || [];
+  } catch (error) {
+    const lanes = await api("/api/captain/lanes");
+    terminalState.online = Boolean(lanes.container_running);
+    terminalState.lanes = lanes.lanes || [];
+  }
+  try {
+    const groups = await api("/api/captain/swarms");
+    terminalState.swarms = groups.swarms || [];
+  } catch (error) {
+    terminalState.swarms = terminalState.swarms || [];
+  }
+  if (!terminalState.active && terminalState.lanes[0]) terminalState.active = terminalState.lanes[0].name;
+  syncSwarmPoll();
 }
 
 async function refreshCaptains() {
-  const data = await api("/api/captains");
+  let data = captainsSnapshot;
+  try {
+    data = await api("/api/captains");
+  } catch (error) {
+    data = captainsSnapshot.captains ? captainsSnapshot : { captains: [], tasks: [] };
+  }
+  await refreshCaptainState();
   drawCaptains(data);
+  if (infoState.tab === "terminal" && !$("info-panel").hidden) {
+    refreshTerminal().catch(() => {});
+  }
 }
 
 $("mcp-token-form").addEventListener("submit", async (event) => {
@@ -4618,7 +4723,7 @@ $("open-captains").addEventListener("click", async () => {
   $("skills-page").hidden = true;
   $("captains").hidden = false;
   $("agent-name").textContent = "Captains";
-  $("agent-desc").textContent = "Outbound connectors and their tasks";
+  $("agent-desc").textContent = "Cloud Captain and outbound connectors";
   $("sidebar").classList.remove("is-open");
   stopCaptains();
   try {
@@ -4637,13 +4742,77 @@ $("open-captains").addEventListener("click", async () => {
 $("captain-dispatch").addEventListener("submit", async (event) => {
   event.preventDefault();
   try {
-    await api("/api/captains/dispatch", {
-      method: "POST",
-      body: JSON.stringify({ captain: $("captain-target").value, prompt: $("captain-prompt").value.trim() }),
-    });
+    const prompt = $("captain-prompt").value.trim();
+    const target = $("captain-target").value || CLOUD_CAPTAIN_ID;
+    if (target === CLOUD_CAPTAIN_ID) {
+      const project = $("captain-project").value.trim();
+      if (terminalState.mode === "single") {
+        await api("/api/captain/lanes", { method: "POST", body: JSON.stringify({ name: project, project, prompt, agent: state.current === "captain-first-mate" ? "" : state.current }) });
+        terminalState.active = project;
+      } else {
+        const agents = terminalState.picked.filter((id) => id !== "captain-first-mate");
+        if (!agents.length) throw new Error("Choose at least one agent");
+        const started = await api("/api/captain/swarm", { method: "POST", body: JSON.stringify({ mode: terminalState.mode, name: project, prompt, agents }) });
+        terminalState.active = ((started.lanes || [])[0] || {}).lane || "";
+      }
+    } else {
+      await api("/api/captains/dispatch", {
+        method: "POST",
+        body: JSON.stringify({ captain: target, prompt }),
+      });
+    }
     $("captain-prompt").value = "";
     $("captain-error").textContent = "";
     await refreshCaptains();
+  } catch (error) {
+    $("captain-error").textContent = error.message;
+  }
+});
+
+$("captain-target").addEventListener("change", () => {
+  drawCaptainControls();
+});
+
+$("captains").addEventListener("click", async (event) => {
+  try {
+    const modeBtn = event.target.closest("[data-captain-mode]");
+    if (modeBtn) {
+      terminalState.mode = modeBtn.dataset.captainMode;
+      drawCaptainControls();
+      return;
+    }
+    const pickBtn = event.target.closest("[data-captain-pick]");
+    if (pickBtn) {
+      terminalState.picked = pickBtn.dataset.captainPick === "all" ? captainAgentChoices().map((agent) => agent.id) : [];
+      drawCaptainControls();
+      return;
+    }
+    const agentBtn = event.target.closest("[data-captain-agent]");
+    if (agentBtn) {
+      const id = agentBtn.dataset.captainAgent;
+      if (id === "captain-first-mate") return;
+      terminalState.picked = terminalState.picked.includes(id) ? terminalState.picked.filter((item) => item !== id) : terminalState.picked.concat(id);
+      drawCaptainControls();
+      return;
+    }
+    const stopAll = event.target.closest("[data-swarm-stop]");
+    if (stopAll) {
+      await api(`/api/captain/swarms/${encodeURIComponent(stopAll.dataset.swarmStop)}/stop`, { method: "POST", body: "{}" });
+      await refreshCaptains();
+      return;
+    }
+    const stopBtn = event.target.closest("[data-lane-stop]");
+    if (stopBtn) {
+      await api(`/api/captain/lanes/${encodeURIComponent(stopBtn.dataset.laneStop)}`, { method: "DELETE" });
+      if (terminalState.active === stopBtn.dataset.laneStop) terminalState.active = "";
+      await refreshCaptains();
+      return;
+    }
+    const laneBtn = event.target.closest("[data-lane]");
+    if (laneBtn) {
+      terminalState.active = laneBtn.dataset.lane;
+      await refreshCaptains();
+    }
   } catch (error) {
     $("captain-error").textContent = error.message;
   }
@@ -4739,8 +4908,15 @@ $("info-panel")?.addEventListener("submit", async (event) => {
       if (taskForm) {
         const fields = new FormData(taskForm);
         const project = String(fields.get("project") || "").trim();
-        await api("/api/captain/lanes", { method: "POST", body: JSON.stringify({ name: project, project, prompt: String(fields.get("prompt") || ""), agent: state.current }) });
-        terminalState.active = project;
+        const prompt = String(fields.get("prompt") || "");
+        if (terminalState.mode === "single") {
+          await api("/api/captain/lanes", { method: "POST", body: JSON.stringify({ name: project, project, prompt, agent: state.current }) });
+          terminalState.active = project;
+        } else {
+          const agents = terminalState.picked.filter((id) => id !== "captain-first-mate");
+          const started = await api("/api/captain/swarm", { method: "POST", body: JSON.stringify({ mode: terminalState.mode, name: project, prompt, agents }) });
+          terminalState.active = ((started.lanes || [])[0] || {}).lane || "";
+        }
         terminalState.taskOpen = false;
       } else {
         const text = String(new FormData(termForm).get("text") || "");
@@ -5483,27 +5659,61 @@ function appsHtml() {
     <form id="apps-connect" class="info-card info-form"><h3>Connect an MCP server</h3><label>Server<select name="service">${MCP_SERVERS.map((id) => `<option value="${escapeHtml(id)}">${escapeHtml(id)}</option>`).join("")}</select></label><button type="submit">Connect</button></form>`;
 }
 
-let terminalState = { lanes: [], active: "", output: "", online: false, taskOpen: false, pinned: true };
+let terminalState = { lanes: [], active: "", output: "", online: false, taskOpen: false, pinned: true, mode: "single", picked: [], swarms: [] };
 
 function terminalHtml() {
   const lanes = terminalState.lanes || [];
   const pills = lanes.map((lane) => {
     const tone = lane.stalled ? "stalled" : (lane.status || "idle");
-    const open = lane.preview_url ? ` <a href="${escapeHtml(lane.preview_url)}" target="_blank" rel="noopener">Open App</a>` : "";
+    const href = previewHref(lane.preview_url);
+    const open = href ? ` <a href="${escapeHtml(href)}" target="_blank" rel="noopener">Open App</a>` : "";
     return `<button type="button" class="term-pill${lane.name === terminalState.active ? " is-active" : ""}" data-lane="${escapeHtml(lane.name)}"><span class="term-dot is-${escapeHtml(tone)}"></span> ${escapeHtml(lane.name)}</button>${open}<button type="button" class="term-pill" data-lane-stop="${escapeHtml(lane.name)}">Stop</button>`;
   }).join("");
-  const task = terminalState.taskOpen ? `<form id="captain-task" class="info-card info-form term-task"><label>Project<input name="project" autocomplete="off" required></label><label>Task<textarea name="prompt" rows="3" required></textarea></label><button type="submit">Launch</button></form>` : "";
-  return `<section class="info-card"><div class="term-head"><span class="term-dot${terminalState.online ? " is-on" : ""}"></span><span>${terminalState.online ? "Sandbox online" : "Sandbox offline"}</span><button type="button" id="lane-add">+ Lane</button><button type="button" id="task-toggle">+ Task</button></div></section>
+  const modes = ["single", "swarm", "council"].map((mode) => `<button type="button" class="term-pill${terminalState.mode === mode ? " is-active" : ""}" data-captain-mode="${mode}">${mode === "single" ? "Single" : mode === "swarm" ? "Swarm" : "Council"}</button>`).join("");
+  const chips = captainAgentChoices().map((agent) => `<button type="button" class="term-pill${terminalState.picked.includes(agent.id) ? " is-active" : ""}" data-captain-agent="${escapeHtml(agent.id)}">${escapeHtml(agent.name || agent.id)}</button>`).join("");
+  const multi = terminalState.mode !== "single" ? `<div class="term-lanes"><button type="button" class="term-pill" data-captain-pick="all">Select All</button><button type="button" class="term-pill" data-captain-pick="clear">Clear</button>${chips}</div>` : "";
+  const launchLabel = terminalState.mode === "council" ? "Launch Council" : "Launch Swarm";
+  const task = terminalState.taskOpen ? `<form id="captain-task" class="info-card info-form term-task"><div class="term-lanes">${modes}</div>${multi}<label>Project<input name="project" autocomplete="off" ${terminalState.mode === "single" ? "required" : ""}></label><label>Task<textarea name="prompt" rows="3" required></textarea></label><button type="submit">${terminalState.mode === "single" ? "Launch" : launchLabel}</button></form>` : "";
+  const status = terminalState.online ? "Cloud Captain · Online" : "Cloud Captain · Offline";
+  return `<section class="info-card"><div class="term-head"><span class="term-dot${terminalState.online ? " is-on" : ""}"></span><span>${status}</span><button type="button" id="lane-add">+ Lane</button><button type="button" id="task-toggle">+ Task</button></div></section>
     ${task}
+    ${swarmBoardHtml(terminalState.swarms)}
     <div class="term-lanes">${pills || `<p class="hint">No lanes.</p>`}</div>
     <pre id="term-view" class="term-view">${escapeHtml(terminalState.output || "")}</pre>
     <form id="term-send" class="term-input"><input name="text" placeholder="$ Type command…" autocomplete="off"><button type="submit">Send</button></form>`;
 }
 
+function captainsViewOpen() {
+  return Boolean($("captains") && !$("captains").hidden);
+}
+
+function terminalViewOpen() {
+  return infoState.tab === "terminal" && $("info-panel") && !$("info-panel").hidden;
+}
+
 function stopTerminalPoll() {
-  if (!terminalPoll) return;
-  window.clearInterval(terminalPoll);
+  if (terminalPoll) window.clearInterval(terminalPoll);
   terminalPoll = 0;
+  if (!captainsViewOpen() && captainSwarmPoll) {
+    window.clearInterval(captainSwarmPoll);
+    captainSwarmPoll = 0;
+  }
+}
+
+function syncSwarmPoll() {
+  const live = (terminalState.swarms || []).some((swarm) => Number((swarm.counts || {}).running) > 0);
+  const watching = captainsViewOpen() || terminalViewOpen();
+  if (!live || !watching) {
+    if (captainSwarmPoll) window.clearInterval(captainSwarmPoll);
+    captainSwarmPoll = 0;
+    return;
+  }
+  if (captainSwarmPoll) return;
+  captainSwarmPoll = window.setInterval(() => {
+    if (document.hidden) return;
+    if (terminalViewOpen()) refreshTerminal().catch(() => {});
+    else if (captainsViewOpen()) refreshCaptains().catch(() => {});
+  }, 2500);
 }
 
 function startTerminalPoll() {
@@ -5516,9 +5726,7 @@ function startTerminalPoll() {
 }
 
 async function refreshTerminal() {
-  const data = await api("/api/captain/lanes");
-  terminalState.online = Boolean(data.container_running);
-  terminalState.lanes = data.lanes || [];
+  await refreshCaptainState();
   if (!terminalState.active && terminalState.lanes[0]) terminalState.active = terminalState.lanes[0].name;
   if (terminalState.active) {
     const view = $("term-view");
@@ -5529,6 +5737,7 @@ async function refreshTerminal() {
   } else {
     terminalState.output = terminalState.online ? "" : "Sandbox offline.";
   }
+  if (captainsViewOpen()) drawCaptains(captainsSnapshot);
   const body = $("info-body");
   if (!body || infoState.tab !== "terminal") return;
   const active = document.activeElement;
@@ -5963,6 +6172,32 @@ $("info-body").addEventListener("click", async (event) => {
   if (event.target.closest("#task-toggle")) {
     terminalState.taskOpen = !terminalState.taskOpen;
     renderInfo();
+    return;
+  }
+  const modeBtn = event.target.closest("[data-captain-mode]");
+  if (modeBtn) {
+    terminalState.mode = modeBtn.dataset.captainMode;
+    renderInfo();
+    return;
+  }
+  const pickBtn = event.target.closest("[data-captain-pick]");
+  if (pickBtn) {
+    const ids = (state.agents || []).filter((agent) => agent.id !== "captain-first-mate").map((agent) => agent.id);
+    terminalState.picked = pickBtn.dataset.captainPick === "all" ? ids : [];
+    renderInfo();
+    return;
+  }
+  const agentBtn = event.target.closest("[data-captain-agent]");
+  if (agentBtn) {
+    const id = agentBtn.dataset.captainAgent;
+    terminalState.picked = terminalState.picked.includes(id) ? terminalState.picked.filter((item) => item !== id) : terminalState.picked.concat(id);
+    renderInfo();
+    return;
+  }
+  const stopAll = event.target.closest("[data-swarm-stop]");
+  if (stopAll) {
+    await api(`/api/captain/swarms/${encodeURIComponent(stopAll.dataset.swarmStop)}/stop`, { method: "POST", body: "{}" });
+    await refreshTerminal();
     return;
   }
   const laneBtn = event.target.closest("[data-lane]");

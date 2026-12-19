@@ -150,7 +150,7 @@ def test_panel_context_and_usage_endpoints(tmp_path):
         page = Path(__file__).resolve().parents[1] / "web" / "swarm-bot"
         assert 'id="compact-arm"' in (page / "index.html").read_text(encoding="utf-8")
         assert 'id="usage-today"' in (page / "index.html").read_text(encoding="utf-8")
-        assert 'const CACHE = "swarm-bot-64"' in (page / "sw.js").read_text(encoding="utf-8")
+        assert 'const CACHE = "swarm-bot-65"' in (page / "sw.js").read_text(encoding="utf-8")
         plugin = (Path(__file__).resolve().parents[1] / "plugins" / "swarm-bot" / "__init__.py").read_text(encoding="utf-8")
         assert "supermemory_search" in plugin and "supermemory_add" in plugin
     finally:

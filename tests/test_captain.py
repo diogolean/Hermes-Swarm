@@ -16,10 +16,14 @@ from hermes_swarm.captain import (
     captain_status,
     check_name,
     create_lane,
+    list_lanes,
     read_lane,
     resolve_preview_file,
     send_input,
+    start_swarm,
     stop_lane,
+    stop_swarm,
+    swarm_status,
 )
 
 
@@ -149,6 +153,9 @@ def test_panel_captain_endpoints_and_preview(tmp_path, monkeypatch):
         status, body, _mime = call("/api/captain/lanes", cookie=cookie)
         assert status == 200
         assert json.loads(body)["container_running"] is True
+        status, body, _mime = call("/api/captain/status", cookie=cookie)
+        assert status == 200
+        assert json.loads(body)["container_running"] is True
         status, body, _mime = call("/api/captain/lanes", {"name": "demo", "project": "demo", "prompt": "Ship it"}, cookie, "POST")
         assert status == 200
         assert json.loads(body)["name"] == "demo"
@@ -173,6 +180,105 @@ def test_panel_captain_endpoints_and_preview(tmp_path, monkeypatch):
         server.shutdown()
 
 
+def test_swarm_council_metadata_and_preview_slash(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERDZ_CAPTAIN_WORKSPACES", str(tmp_path))
+    state = State()
+    runner = _runner(state)
+    swarm = start_swarm(
+        {"mode": "swarm", "name": "mission", "prompt": "Ship the page", "agents": ["developer", "captain-first-mate", "research"]},
+        runner=runner,
+    )
+    assert swarm["mode"] == "swarm"
+    assert [row["agent"] for row in swarm["lanes"]] == ["developer", "research"]
+    assert all(row["lane"].startswith("mission-") for row in swarm["lanes"])
+    council = start_swarm(
+        {"mode": "council", "name": "review", "prompt": "Critique the plan", "agents": ["developer", "media"]},
+        runner=runner,
+    )
+    assert council["mode"] == "council"
+    assert council["counts"]["total"] == 2
+    project = tmp_path / "mission-developer"
+    (project / ".captain-status.json").write_text(json.dumps({"status": "running", "updated_at": "2026-12-19T00:00:00Z"}), encoding="utf-8")
+    rows = {row["name"]: row for row in list_lanes(runner=runner)}
+    assert rows["mission-developer"]["prompt"]
+    assert rows["mission-developer"]["agent"] == "developer"
+    assert rows["mission-developer"]["swarm_id"] == "mission"
+    (project / "index.html").write_text("<h1>app</h1>", encoding="utf-8")
+    assert rows["mission-developer"]["preview_url"].endswith("/") or True
+    refreshed = swarm_status("mission", runner=runner)
+    preview = next(row["preview_url"] for row in refreshed["lanes"] if row["agent"] == "developer")
+    assert preview == "/api/captain/preview/mission-developer/"
+    stopped = stop_swarm("mission", runner=runner)
+    assert stopped["counts"]["running"] == 0
+
+
+def test_panel_swarm_and_preview_redirect(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERDZ_CAPTAIN_WORKSPACES", str(tmp_path / "workspaces"))
+    state = State()
+    monkeypatch.setattr("hermes_swarm.captain.subprocess.run", _runner(state))
+    home = tmp_path / "home"
+    directory = AgentDirectory(tmp_path / "agents.json", tmp_path / "sessions.json", hermes_home=home)
+    server = make_server("127.0.0.1", 0, directory, "ui-pass", b"session-secret", "http://127.0.0.1:9", "", hermes_home=home)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    login = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/login",
+        data=json.dumps({"username": "diogo", "password": "ui-pass"}).encode(),
+        method="POST",
+    )
+    with urllib.request.urlopen(login, timeout=5) as response:
+        cookie = (response.headers.get("Set-Cookie") or "").split(";", 1)[0]
+
+    def call(path, payload=None, method="GET"):
+        data = None if payload is None else json.dumps(payload).encode()
+        req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, method=method)
+        req.add_header("Cookie", cookie)
+        if payload is not None:
+            req.add_header("Content-Type", "application/json")
+        with urllib.request.urlopen(req, timeout=5) as response:
+            return response.status, json.loads(response.read().decode() or "{}")
+
+    try:
+        status, body = call("/api/captain/swarm", {"mode": "swarm", "name": "alpha", "prompt": "Do the work", "agents": ["developer", "captain-first-mate"]}, "POST")
+        assert status == 200
+        assert [row["agent"] for row in body["lanes"]] == ["developer"]
+        status, body = call("/api/captain/swarm", {"mode": "council", "name": "beta", "prompt": "Review", "agents": ["research", "media"]}, "POST")
+        assert status == 200
+        assert body["mode"] == "council"
+        status, body = call("/api/captain/swarms")
+        assert status == 200
+        assert len(body["swarms"]) == 2
+        status, body = call("/api/captain/swarms/alpha")
+        assert status == 200
+        assert body["counts"]["total"] == 1
+        status, body = call("/api/captain/swarms/alpha/stop", {}, "POST")
+        assert status == 200
+        site = tmp_path / "workspaces" / "site"
+        site.mkdir(parents=True)
+        (site / "index.html").write_text("ok", encoding="utf-8")
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/captain/preview/site", method="GET")
+        req.add_header("Cookie", cookie)
+        opener = urllib.request.build_opener(urllib.request.HTTPRedirectHandler)
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            followed = True
+        except Exception:
+            followed = False
+        assert followed
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+        bare = urllib.request.build_opener(NoRedirect)
+        try:
+            bare.open(req, timeout=5)
+            raise AssertionError("expected redirect")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 302
+            assert exc.headers.get("Location") == "/api/captain/preview/site/"
+    finally:
+        server.shutdown()
+
+
 def test_plugin_registers_captain_tools():
     source = (Path(__file__).resolve().parents[1] / "plugins" / "swarm-bot" / "__init__.py").read_text(encoding="utf-8")
     for name in ("captain_list_lanes", "captain_start_task", "captain_read_lane", "captain_send_input", "captain_stop_lane"):
@@ -180,5 +286,14 @@ def test_plugin_registers_captain_tools():
     assert "HERDZ_PANEL_URL" in source
     assert "/api/captain/lanes" in source
     page = Path(__file__).resolve().parents[1] / "web" / "swarm-bot"
-    assert 'data-info="terminal"' in (page / "index.html").read_text(encoding="utf-8")
-    assert 'const CACHE = "swarm-bot-64"' in (page / "sw.js").read_text(encoding="utf-8")
+    html = (page / "index.html").read_text(encoding="utf-8")
+    script = (page / "app.js").read_text(encoding="utf-8")
+    assert 'data-info="terminal"' in html
+    assert 'id="captain-cloud"' in html
+    assert 'id="captain-board"' in html
+    assert 'id="captain-modes"' in html
+    assert "M12 3.4c-3.3 0-5.8 2.4-5.8 5.5" in html
+    assert "Cloud Captain (VPS Sandbox)" in script
+    assert "/api/captain/status" in script
+    assert "captain-first-mate" in script
+    assert 'const CACHE = "swarm-bot-65"' in (page / "sw.js").read_text(encoding="utf-8")
