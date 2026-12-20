@@ -1709,85 +1709,45 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 }
 .model-pill--active { white-space: nowrap; flex: 0 0 auto; }
 
-:root[data-chrome="compact"] .chat-bar { gap: 8px; padding: 8px 10px; }
-:root[data-chrome="compact"] .usage-label { display: none; }
-:root[data-chrome="compact"] .usage-pill,
-:root[data-chrome="compact"] .mode-pill { padding: 4px 7px; font-size: 11px; }
-:root[data-chrome="compact"] .model-pill--active { padding: 4px 8px; font-size: 11px; }
-:root[data-chrome="compact"] .model-active-wrap { gap: 5px; }
-:root[data-chrome="compact"] .composer { padding-left: max(10px, env(safe-area-inset-left)); padding-right: max(10px, env(safe-area-inset-right)); }
-:root[data-chrome="compact"] .input-shell { padding: 8px 10px 6px; }
-:root[data-chrome="compact"] .input-row,
-:root[data-chrome="compact"] .input-chips,
-:root[data-chrome="compact"] .input-actions { gap: 4px; }
-:root[data-chrome="compact"] .input-chips .qa-arm { height: 32px; padding: 0 7px; font-size: 10.5px; }
-:root[data-chrome="compact"] .clip,
-:root[data-chrome="compact"] #composer .input-actions .composer-circle-btn {
-  width: 32px; height: 32px; min-width: 32px; flex: 0 0 32px;
+:root {
+  --chrome-scale: 1;
+  --chip-font: calc(8px + 3px * var(--chrome-scale));
+  --chip-pad: calc(3px + 7px * var(--chrome-scale));
+  --chip-gap: calc(2px + 2px * var(--chrome-scale));
+  --chip-h: calc(26px + 8px * var(--chrome-scale));
+  --action-size: calc(26px + 10px * var(--chrome-scale));
+  --header-font: calc(8px + 4.5px * var(--chrome-scale));
+  --header-pad-x: calc(4px + 7px * var(--chrome-scale));
+  --header-gap: calc(3px + 9px * var(--chrome-scale));
+  --shell-pad-x: calc(4px + 8px * var(--chrome-scale));
 }
-
-:root[data-chrome="tight"] .chat-bar { gap: 6px; padding: 7px 8px; }
-:root[data-chrome="tight"] .usage-label { display: none; }
-:root[data-chrome="tight"] .usage-pill,
-:root[data-chrome="tight"] .mode-pill { padding: 3px 6px; font-size: 10px; }
-:root[data-chrome="tight"] .usage-pill { gap: 0; }
-:root[data-chrome="tight"] .model-pill--active { padding: 3px 6px; font-size: 10px; }
-:root[data-chrome="tight"] .model-active-wrap { gap: 4px; }
-:root[data-chrome="tight"] .composer { padding-left: max(8px, env(safe-area-inset-left)); padding-right: max(8px, env(safe-area-inset-right)); }
-:root[data-chrome="tight"] .input-shell { padding: 7px 8px 6px; }
-:root[data-chrome="tight"] .input-row,
-:root[data-chrome="tight"] .input-chips,
-:root[data-chrome="tight"] .input-actions { gap: 3px; }
-:root[data-chrome="tight"] .input-chips .qa-arm { height: 30px; padding: 0 5px; font-size: 10px; }
-:root[data-chrome="tight"] .clip,
-:root[data-chrome="tight"] #composer .input-actions .composer-circle-btn {
-  width: 30px; height: 30px; min-width: 30px; flex: 0 0 30px;
+.chat-bar {
+  gap: var(--header-gap);
+  padding-left: max(var(--header-pad-x), env(safe-area-inset-left));
+  padding-right: max(var(--header-pad-x), env(safe-area-inset-right));
 }
-:root[data-chrome="tight"] .clip svg,
-:root[data-chrome="tight"] #composer .input-actions .composer-circle-btn svg { width: 15px; height: 15px; }
-
-:root[data-chrome="tighter"] .chat-bar { gap: 4px; padding: 6px; }
-:root[data-chrome="tighter"] .usage-label { display: none; }
-:root[data-chrome="tighter"] .usage-pill,
-:root[data-chrome="tighter"] .mode-pill { padding: 3px 5px; font-size: 9px; }
-:root[data-chrome="tighter"] .usage-pill { gap: 0; }
-:root[data-chrome="tighter"] .usage-nums { font-size: 9px; }
-:root[data-chrome="tighter"] .model-pill--active { padding: 3px 5px; font-size: 9px; }
-:root[data-chrome="tighter"] .model-active-wrap { gap: 3px; }
-:root[data-chrome="tighter"] .composer { padding-left: max(6px, env(safe-area-inset-left)); padding-right: max(6px, env(safe-area-inset-right)); }
-:root[data-chrome="tighter"] .input-shell { padding: 6px 6px 5px; border-radius: 18px; }
-:root[data-chrome="tighter"] .input-row,
-:root[data-chrome="tighter"] .input-chips,
-:root[data-chrome="tighter"] .input-actions { gap: 2px; }
-:root[data-chrome="tighter"] .input-chips .qa-arm { height: 28px; padding: 0 4px; font-size: 9px; }
-:root[data-chrome="tighter"] .clip,
-:root[data-chrome="tighter"] #composer .input-actions .composer-circle-btn {
-  width: 28px; height: 28px; min-width: 28px; flex: 0 0 28px;
+.usage-pill, .mode-pill, .model-pill--active {
+  font-size: var(--header-font);
+  padding-left: var(--header-pad-x);
+  padding-right: var(--header-pad-x);
 }
-:root[data-chrome="tighter"] .clip svg,
-:root[data-chrome="tighter"] #composer .input-actions .composer-circle-btn svg { width: 14px; height: 14px; }
-:root[data-chrome="tighter"] #open-sidebar,
-:root[data-chrome="tighter"] #info-toggle { width: 28px; height: 28px; }
-
-:root[data-chrome="min"] .chat-bar { gap: 3px; padding: 5px 4px; }
-:root[data-chrome="min"] .usage-label { display: none; }
-:root[data-chrome="min"] .usage-pill,
-:root[data-chrome="min"] .mode-pill { padding: 2px 4px; font-size: 8px; }
-:root[data-chrome="min"] .usage-pill { gap: 0; }
-:root[data-chrome="min"] .usage-nums { font-size: 8px; }
-:root[data-chrome="min"] .model-pill--active { padding: 2px 4px; font-size: 8px; }
-:root[data-chrome="min"] .model-active-wrap { gap: 2px; }
-:root[data-chrome="min"] .composer { padding-left: max(4px, env(safe-area-inset-left)); padding-right: max(4px, env(safe-area-inset-right)); }
-:root[data-chrome="min"] .input-shell { padding: 5px 4px 4px; border-radius: 16px; }
-:root[data-chrome="min"] .input-row,
-:root[data-chrome="min"] .input-chips,
-:root[data-chrome="min"] .input-actions { gap: 2px; }
-:root[data-chrome="min"] .input-chips .qa-arm { height: 26px; padding: 0 3px; font-size: 8px; }
-:root[data-chrome="min"] .clip,
-:root[data-chrome="min"] #composer .input-actions .composer-circle-btn {
-  width: 26px; height: 26px; min-width: 26px; flex: 0 0 26px;
+.model-active-wrap { gap: calc(2px + 4px * var(--chrome-scale)); }
+.composer {
+  padding-left: max(var(--shell-pad-x), env(safe-area-inset-left));
+  padding-right: max(var(--shell-pad-x), env(safe-area-inset-right));
 }
-:root[data-chrome="min"] .clip svg,
-:root[data-chrome="min"] #composer .input-actions .composer-circle-btn svg { width: 13px; height: 13px; }
-:root[data-chrome="min"] #open-sidebar,
-:root[data-chrome="min"] #info-toggle { width: 26px; height: 26px; }
+.input-shell { padding-left: var(--shell-pad-x); padding-right: var(--shell-pad-x); }
+.input-row, .input-chips, .input-actions { gap: var(--chip-gap); }
+.input-chips .qa-arm {
+  height: var(--chip-h);
+  padding: 0 var(--chip-pad);
+  font-size: var(--chip-font);
+}
+.clip,
+#composer .input-actions .composer-circle-btn {
+  width: var(--action-size);
+  height: var(--action-size);
+  min-width: var(--action-size);
+  flex: 0 0 var(--action-size);
+}
+:root[data-chrome-fit="tight"] .usage-label { display: none; }

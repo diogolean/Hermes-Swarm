@@ -312,7 +312,7 @@ def test_plugin_registers_captain_tools():
     assert "Start Captain" in script
     assert "/api/captain/status" in script
     assert "captain-first-mate" in script
-    assert 'const CACHE = "swarm-bot-69"' in (page / "sw.js").read_text(encoding="utf-8")
+    assert 'const CACHE = "swarm-bot-70"' in (page / "sw.js").read_text(encoding="utf-8")
 
 
 def test_terminal_keys_stay_in_sandbox(tmp_path, monkeypatch):

@@ -29,9 +29,10 @@ def test_ui_keeps_mode_and_composer_contract():
     assert "message_id" in script and "chatHistory().some" in script
     assert "reply-choice" in script
     assert ".usage-label { display: none; }" in css
-    assert 'const CACHE = "swarm-bot-69"' in (root / "sw.js").read_text(encoding="utf-8")
+    assert 'const CACHE = "swarm-bot-70"' in (root / "sw.js").read_text(encoding="utf-8")
     assert "function fitChrome()" in script
-    assert 'data-chrome="min"' in css
+    assert "--chrome-scale" in css
+    assert "chipsBox.scrollWidth" in script
 
 
 def test_runpod_status_does_not_start_and_start_requires_confirm(tmp_path, monkeypatch):

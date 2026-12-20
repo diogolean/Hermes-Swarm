@@ -2370,8 +2370,8 @@ function showModel(model) {
   const price = priceSnippet(row && row.price_label);
   const pill = $("model-pill");
   if (pill) {
-    const chrome = document.documentElement.dataset.chrome || "";
-    const narrow = Boolean(chrome) || window.matchMedia("(max-width: 640px)").matches;
+    const scale = Number(getComputedStyle(document.documentElement).getPropertyValue("--chrome-scale") || "1");
+    const narrow = scale < 0.999 || window.matchMedia("(max-width: 640px)").matches;
     pill.textContent = narrow || !price ? shortLabelOf(model) : `${shortLabelOf(model)} · ${price}`;
     pill.title = `${label} (${model}). /flash = DeepSeek V4 Flash, /v4 = DeepSeek V4 Pro, /hydrogen = Gemini 4 Hydrogen, /modelo <id>.`;
   }
@@ -5573,39 +5573,68 @@ const drawerKey = "cadu-drawer";
 function readBox(key) {
   try { return JSON.parse(localStorage.getItem(key) || "{}"); } catch (error) { return {}; }
 }
-const CHROME_STEPS = ["", "compact", "tight", "tighter", "min"];
+let chromeFitting = false;
+
+function boxContains(inner, outer) {
+  if (!inner || !outer) return true;
+  const a = inner.getBoundingClientRect();
+  const b = outer.getBoundingClientRect();
+  return a.width > 0 && a.left >= b.left - 0.5 && a.right <= b.right + 0.5;
+}
 
 function chromeFits() {
   const header = document.querySelector(".chat-bar");
   const row = document.querySelector("#composer .input-row");
+  const chipsBox = document.querySelector("#composer .input-chips");
   const chips = [...document.querySelectorAll("#composer .input-chips .qa-arm")];
+  const actions = [...document.querySelectorAll("#composer .input-actions .composer-circle-btn, #composer .clip")].filter((el) => el.offsetParent !== null);
   const labels = [...document.querySelectorAll(".mode-pill, .usage-pill, .model-pill--active")];
+  if (chips.length !== 5) return false;
   if (header && header.scrollWidth > header.clientWidth + 1) return false;
+  if (chipsBox && chipsBox.scrollWidth > chipsBox.clientWidth + 1) return false;
   if (row && row.scrollWidth > row.clientWidth + 1) return false;
-  if (chips.some((chip) => chip.scrollWidth > chip.clientWidth + 1 || chip.textContent.trim() === "")) return false;
-  if (labels.some((pill) => pill.scrollWidth > pill.clientWidth + 1)) return false;
-  return chips.length === 5;
+  if (chips.some((chip) => chip.scrollWidth > chip.clientWidth + 1 || chip.textContent.trim() === "" || !boxContains(chip, chipsBox) || !boxContains(chip, row))) return false;
+  if (actions.some((button) => !boxContains(button, row))) return false;
+  if (labels.some((pill) => pill.scrollWidth > pill.clientWidth + 1 || !boxContains(pill, header))) return false;
+  return true;
+}
+
+function applyChromeScale(scale) {
+  const root = document.documentElement;
+  const next = Math.max(0, Math.min(1, scale));
+  root.style.setProperty("--chrome-scale", next.toFixed(3));
+  root.dataset.chromeFit = next < 0.92 ? "tight" : "roomy";
 }
 
 function fitChrome() {
-  const root = document.documentElement;
-  const width = Math.round(document.querySelector(".chat")?.clientWidth || window.innerWidth);
-  let start = 0;
-  if (width <= 320) start = 4;
-  else if (width <= 360) start = 3;
-  else if (width <= 390) start = 2;
-  else if (width <= 768) start = 1;
-  for (let index = start; index < CHROME_STEPS.length; index += 1) {
-    const step = CHROME_STEPS[index];
-    if (step) root.dataset.chrome = step;
-    else delete root.dataset.chrome;
-    if (chromeFits()) {
+  if (chromeFitting) return;
+  chromeFitting = true;
+  try {
+    const available = Math.round(document.querySelector(".chat")?.clientWidth || window.innerWidth);
+    let scale = available >= 920 ? 1 : Math.max(0, Math.min(1, (available - 300) / 520));
+    const settle = (next) => {
+      applyChromeScale(next);
       if (state.model) showModel(state.model);
-      return;
+      void document.querySelector("#composer .input-row")?.offsetWidth;
+      return chromeFits();
+    };
+    if (!settle(scale)) {
+      for (let step = 0; step < 24 && scale > 0; step += 1) {
+        scale = Math.max(0, scale - 0.04);
+        if (settle(scale)) break;
+      }
     }
+    while (scale < 1) {
+      const grown = Math.min(1, scale + 0.04);
+      if (!settle(grown)) {
+        settle(scale);
+        break;
+      }
+      scale = grown;
+    }
+  } finally {
+    chromeFitting = false;
   }
-  root.dataset.chrome = "min";
-  if (state.model) showModel(state.model);
 }
 
 function applySidebar() {
