@@ -1967,15 +1967,71 @@ class BotHandler(BaseHTTPRequestHandler):
             on_progress=on_progress,
         )
 
+    def _runpod_chat_turn(self, home, profile: str, model: str, message: str, progress: str, session_key: str):
+        from hermes_swarm.runpod_chat import complete_chat, mode_for_model
+
+        route = mode_for_model(Path(home) if home is not None else None, model)
+        if route is None:
+            return None
+        if home is None:
+            raise BotUIError("RunPod chat is not connected.")
+        try:
+            from hermes_swarm.runpod_gen import pod_status
+
+            row = pod_status(Path(home), "runpod-expert", opener=getattr(self, "urlopen", urllib.request.urlopen))
+            running = str(row.get("status") or "").strip().upper() == "RUNNING"
+        except Exception:
+            running = False
+        if not running:
+            raise BotUIError("RunPod is off.")
+        try:
+            reply = complete_chat(
+                route["base_url"],
+                route["id"],
+                message,
+                opener=getattr(self, "urlopen", urllib.request.urlopen),
+            )
+        except ValueError as exc:
+            raise BotUIError(str(exc) or "RunPod chat request failed") from None
+        message_id = ""
+        if home is not None and profile in self.directory.agents:
+            from hermes_swarm.hermes_transcript import append_turn, db_for_profile, resolve_chat_target
+
+            agent_obj = self.directory.agents[profile]
+            api_profile, session_id = resolve_chat_target(Path(home), agent_obj)
+            message_id = append_turn(
+                db_for_profile(Path(home), api_profile),
+                session_id,
+                message,
+                reply,
+                home=Path(home),
+                agent_id=profile,
+                run_id=progress or "",
+                session_source="panel",
+            )
+        return {"model": model, "reply": reply, "session": session_key, "run_id": progress, "message_id": message_id}
+
     def _runpod_mode_status(self) -> None:
         home = getattr(self, "hermes_home", None) or self.directory.hermes_home
+        from hermes_swarm.runpod_chat import load_chat_modes
+
+        modes = load_chat_modes(Path(home) if home is not None else None)
         payload = {
             "running": False,
             "status": "",
             "cost_per_hr": "0.24",
+            "reason": modes.get("reason") or "",
             "models": {
-                "obliterated": {"id": "", "label": "Obliterated", "configured": False},
-                "advanced": {"id": "", "label": "Advanced", "configured": False},
+                "obliterated": {
+                    "id": modes["obliterated"]["id"],
+                    "label": "Obliterated",
+                    "configured": bool(modes["obliterated"]["configured"]),
+                },
+                "advanced": {
+                    "id": modes["advanced"]["id"],
+                    "label": "Advanced",
+                    "configured": bool(modes["advanced"]["configured"]),
+                },
             },
         }
         if home is None:
@@ -3410,6 +3466,11 @@ class BotHandler(BaseHTTPRequestHandler):
                 self._json(200, swarm_reply)
                 return
             model = self._panel_chat_model(session_key, client_model, profile)
+            runpod_reply = self._runpod_chat_turn(home, profile, model, message, progress, session_key)
+            if runpod_reply is not None:
+                ok = True
+                self._json(200, runpod_reply)
+                return
             catalog_rows: list = []
             try:
                 catalog_rows = self._models_view().get("models") or []

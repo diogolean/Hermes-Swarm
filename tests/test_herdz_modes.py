@@ -29,7 +29,9 @@ def test_ui_keeps_mode_and_composer_contract():
     assert "message_id" in script and "chatHistory().some" in script
     assert "reply-choice" in script
     assert ".usage-label { display: none; }" in css
-    assert 'const CACHE = "swarm-bot-68"' in (root / "sw.js").read_text(encoding="utf-8")
+    assert 'const CACHE = "swarm-bot-69"' in (root / "sw.js").read_text(encoding="utf-8")
+    assert "function fitChrome()" in script
+    assert 'data-chrome="min"' in css
 
 
 def test_runpod_status_does_not_start_and_start_requires_confirm(tmp_path, monkeypatch):
@@ -72,9 +74,130 @@ def test_runpod_status_does_not_start_and_start_requires_confirm(tmp_path, monke
         assert body["running"] is False
         assert body["models"]["obliterated"]["configured"] is False
         assert body["models"]["advanced"]["configured"] is False
+        assert "ComfyUI" in body["reason"]
         assert body["cost_per_hr"] == "0.24"
         status, body = call("/api/runpod/start", {"confirm": False})
         assert status == 400
         assert calls == []
+    finally:
+        server.shutdown()
+
+
+class _Reply:
+    def __init__(self, payload):
+        self._payload = json.dumps(payload).encode()
+
+    def read(self):
+        return self._payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+
+def test_runpod_chat_routes_only_when_a_model_endpoint_is_configured(tmp_path):
+    from hermes_swarm.link_store import save_api, save_ssh, set_grant
+    from hermes_swarm.runpod_chat import load_chat_modes
+
+    home = tmp_path / "home"
+    home.mkdir()
+    assert load_chat_modes(home)["obliterated"]["configured"] is False
+    chat_dir = home / "swarm-bot"
+    chat_dir.mkdir()
+    (chat_dir / "runpod-chat.json").write_text(
+        json.dumps(
+            {
+                "obliterated": {
+                    "id": "qwen-obliterated",
+                    "base_url": "https://pod.example/v1",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    modes = load_chat_modes(home)
+    assert modes["obliterated"]["configured"] is True
+    assert modes["advanced"]["configured"] is False
+
+    save_api(home, ident="runpod", name="runpod", key="rk-1")
+    set_grant(home, "api", "runpod", "runpod-expert", True)
+    save_ssh(
+        home,
+        {
+            "label": "pod",
+            "host": "pod.example",
+            "username": "root",
+            "private_key": "ssh-key",
+            "pod_id": "pod1",
+            "agents": ["runpod-expert"],
+        },
+    )
+    seen = []
+
+    def opener(request, timeout=30):
+        del timeout
+        url = request.full_url
+        seen.append(url)
+        if url.endswith("/action"):
+            raise AssertionError("RunPod must not be started")
+        if "/pods/" in url:
+            return _Reply({"id": "pod1", "status": "RUNNING", "costPerHr": "0.24"})
+        if url.endswith("/system_stats"):
+            return _Reply({"ok": True})
+        if url.endswith("/chat/completions"):
+            body = json.loads(request.data.decode())
+            assert body["model"] == "qwen-obliterated"
+            assert body["messages"][0]["content"] == "hello from obliterated"
+            return _Reply({"choices": [{"message": {"content": "runpod says hi"}}]})
+        raise AssertionError(url)
+
+    directory = AgentDirectory(tmp_path / "agents.json", tmp_path / "sessions.json", hermes_home=home)
+    server = make_server(
+        "127.0.0.1",
+        0,
+        directory,
+        "ui-pass",
+        b"session-secret",
+        "http://127.0.0.1:9",
+        "",
+        hermes_home=home,
+        urlopen=opener,
+    )
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    login = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/login",
+        data=json.dumps({"username": "diogo", "password": "ui-pass"}).encode(),
+        method="POST",
+    )
+    with urllib.request.urlopen(login, timeout=5) as response:
+        cookie = (response.headers.get("Set-Cookie") or "").split(";", 1)[0]
+
+    def call(path, payload=None):
+        data = None if payload is None else json.dumps(payload).encode()
+        req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, method="GET" if payload is None else "POST")
+        req.add_header("Cookie", cookie)
+        if payload is not None:
+            req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=5) as response:
+                return response.status, json.loads(response.read().decode())
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode() or "{}")
+
+    try:
+        status, body = call("/api/runpod/status")
+        assert status == 200
+        assert body["running"] is True
+        assert body["models"]["obliterated"]["configured"] is True
+        assert body["models"]["obliterated"]["id"] == "qwen-obliterated"
+        assert body["models"]["advanced"]["configured"] is False
+        status, body = call("/api/chat", {"agent": "general", "message": "hello from obliterated", "model": "qwen-obliterated"})
+        assert status == 200
+        assert body["reply"] == "runpod says hi"
+        assert any(url.endswith("/chat/completions") for url in seen)
+        assert all("/action" not in url for url in seen)
     finally:
         server.shutdown()

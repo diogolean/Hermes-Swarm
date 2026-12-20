@@ -2370,7 +2370,8 @@ function showModel(model) {
   const price = priceSnippet(row && row.price_label);
   const pill = $("model-pill");
   if (pill) {
-    const narrow = window.matchMedia("(max-width: 640px)").matches;
+    const chrome = document.documentElement.dataset.chrome || "";
+    const narrow = Boolean(chrome) || window.matchMedia("(max-width: 640px)").matches;
     pill.textContent = narrow || !price ? shortLabelOf(model) : `${shortLabelOf(model)} · ${price}`;
     pill.title = `${label} (${model}). /flash = DeepSeek V4 Flash, /v4 = DeepSeek V4 Pro, /hydrogen = Gemini 4 Hydrogen, /modelo <id>.`;
   }
@@ -2528,17 +2529,29 @@ function drawTierPairs() {
   }
 }
 
-let runpodMode = { running: false, configured: false, active: "", previous: "" };
+let runpodMode = {
+  running: false,
+  configured: false,
+  active: "",
+  previous: "",
+  models: { obliterated: { configured: false, id: "" }, advanced: { configured: false, id: "" } },
+  reason: "",
+};
+
+function runpodModeReady(mode) {
+  const row = (runpodMode.models && runpodMode.models[mode]) || {};
+  return Boolean(runpodMode.running && row.configured && row.id);
+}
 
 function paintRunpodModes() {
   for (const [id, mode] of [["mode-obliterated", "obliterated"], ["mode-advanced", "advanced"]]) {
     const button = $(id);
     if (!button) continue;
-    const ready = Boolean(runpodMode.running && runpodMode.configured);
+    const ready = runpodModeReady(mode);
     const active = ready && runpodMode.active === mode;
     button.classList.toggle("is-inactive", !ready);
     button.classList.toggle("is-active", active);
-    button.title = ready ? (active ? "Return to the previous model" : "Use this RunPod mode") : "Inactive";
+    button.title = ready ? (active ? "Return to the previous model" : "Use this RunPod mode") : (runpodMode.reason || "Inactive");
   }
 }
 
@@ -2547,11 +2560,17 @@ async function refreshRunpodModes() {
     const data = await api("/api/runpod/status");
     const models = data.models || {};
     runpodMode.running = Boolean(data.running);
-    runpodMode.configured = Boolean((models.obliterated && models.obliterated.configured) || (models.advanced && models.advanced.configured));
+    runpodMode.models = {
+      obliterated: models.obliterated || { configured: false, id: "" },
+      advanced: models.advanced || { configured: false, id: "" },
+    };
+    runpodMode.configured = Boolean(runpodMode.models.obliterated.configured || runpodMode.models.advanced.configured);
+    runpodMode.reason = data.reason || "";
     runpodMode.cost = data.cost_per_hr || "0.24";
   } catch (error) {
     runpodMode.running = false;
     runpodMode.configured = false;
+    runpodMode.models = { obliterated: { configured: false, id: "" }, advanced: { configured: false, id: "" } };
   }
   paintRunpodModes();
 }
@@ -2564,7 +2583,7 @@ function askRunpodStart() {
 
 async function chooseRunpodMode(mode) {
   await refreshRunpodModes();
-  if (runpodMode.active === mode && runpodMode.running && runpodMode.configured) {
+  if (runpodMode.active === mode && runpodModeReady(mode)) {
     runpodMode.active = "";
     if (runpodMode.previous) setModel(runpodMode.previous, providerOf(runpodMode.previous));
     paintRunpodModes();
@@ -2574,13 +2593,15 @@ async function chooseRunpodMode(mode) {
     askRunpodStart();
     return;
   }
-  if (!runpodMode.configured) {
-    window.alert("This RunPod model is not connected.");
+  if (!runpodModeReady(mode)) {
+    window.alert(runpodMode.reason || "This RunPod model is not connected.");
     return;
   }
   runpodMode.previous = state.model;
   runpodMode.active = mode;
   paintRunpodModes();
+  const picked = runpodMode.models[mode] || {};
+  if (picked.id) await setModel(picked.id, "runpod");
 }
 
 function drawModelResults(query, { menu = false } = {}) {
@@ -2594,7 +2615,7 @@ function drawModelResults(query, { menu = false } = {}) {
   list.innerHTML = "";
   if (menu && !needle) {
     for (const mode of [{ id: "runpod-obliterated", label: "Obliterated" }, { id: "runpod-advanced", label: "Advanced" }]) {
-      const inactive = !runpodMode.running || !runpodMode.configured;
+      const inactive = !runpodModeReady(mode.id === "runpod-advanced" ? "advanced" : "obliterated");
       const entry = document.createElement("li");
       const button = document.createElement("button");
       button.type = "button";
@@ -2891,6 +2912,7 @@ async function boot({ fromLogin = false } = {}) {
   await loadAccount();
   $("app").hidden = false;
   $("login").hidden = true;
+  fitChrome();
   if (!fromLogin) {
     $("boot-loading").hidden = true;
   }
@@ -5551,11 +5573,47 @@ const drawerKey = "cadu-drawer";
 function readBox(key) {
   try { return JSON.parse(localStorage.getItem(key) || "{}"); } catch (error) { return {}; }
 }
+const CHROME_STEPS = ["", "compact", "tight", "tighter", "min"];
+
+function chromeFits() {
+  const header = document.querySelector(".chat-bar");
+  const row = document.querySelector("#composer .input-row");
+  const chips = [...document.querySelectorAll("#composer .input-chips .qa-arm")];
+  const labels = [...document.querySelectorAll(".mode-pill, .usage-pill, .model-pill--active")];
+  if (header && header.scrollWidth > header.clientWidth + 1) return false;
+  if (row && row.scrollWidth > row.clientWidth + 1) return false;
+  if (chips.some((chip) => chip.scrollWidth > chip.clientWidth + 1 || chip.textContent.trim() === "")) return false;
+  if (labels.some((pill) => pill.scrollWidth > pill.clientWidth + 1)) return false;
+  return chips.length === 5;
+}
+
+function fitChrome() {
+  const root = document.documentElement;
+  const width = Math.round(document.querySelector(".chat")?.clientWidth || window.innerWidth);
+  let start = 0;
+  if (width <= 320) start = 4;
+  else if (width <= 360) start = 3;
+  else if (width <= 390) start = 2;
+  else if (width <= 768) start = 1;
+  for (let index = start; index < CHROME_STEPS.length; index += 1) {
+    const step = CHROME_STEPS[index];
+    if (step) root.dataset.chrome = step;
+    else delete root.dataset.chrome;
+    if (chromeFits()) {
+      if (state.model) showModel(state.model);
+      return;
+    }
+  }
+  root.dataset.chrome = "min";
+  if (state.model) showModel(state.model);
+}
+
 function applySidebar() {
   const saved = readBox(sidebarKey);
   const width = Math.min(420, Math.max(220, Number(saved.width) || 300));
   document.documentElement.style.setProperty("--sidebar-width", `${width}px`);
   $("app").classList.toggle("is-rail", Boolean(saved.rail));
+  fitChrome();
   const drawer = readBox(drawerKey);
   if (drawer.width) $("editor-drawer").style.width = `${Math.min(640, Math.max(280, Number(drawer.width)))}px`;
 }
@@ -5651,9 +5709,19 @@ function placeOpenComposerMenus() {
   if (!$("access-menu")?.hidden) placeAboveButton($("access-menu"), $("access-arm"));
   if (!$("council-menu")?.hidden) placeRosterMenu();
 }
-window.addEventListener("resize", placeOpenComposerMenus);
-window.visualViewport?.addEventListener("resize", placeOpenComposerMenus);
+window.addEventListener("resize", () => {
+  placeOpenComposerMenus();
+  fitChrome();
+});
+window.visualViewport?.addEventListener("resize", () => {
+  placeOpenComposerMenus();
+  fitChrome();
+});
 window.visualViewport?.addEventListener("scroll", placeOpenComposerMenus);
+if (window.ResizeObserver) {
+  const chromeWatch = new ResizeObserver(() => fitChrome());
+  if (document.querySelector(".chat")) chromeWatch.observe(document.querySelector(".chat"));
+}
 $("sidebar-collapse").addEventListener("click", () => {
   const saved = readBox(sidebarKey);
   saved.rail = !$("app").classList.contains("is-rail");
