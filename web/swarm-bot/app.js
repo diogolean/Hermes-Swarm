@@ -1500,6 +1500,26 @@ function connectCardHtml(id) {
   </aside>`;
 }
 
+function replyChoicesHtml(item, index) {
+  const items = chatHistory();
+  if (item.pending || index !== items.length - 1) return "";
+  const text = String(item.text || "");
+  const portuguese = /\b(não|voce|você|sim ou|escolha)\b/i.test(text);
+  const options = [];
+  for (const line of text.split("\n")) {
+    const match = line.match(/^\s*([A-D])[).:\-]\s+(\S.*)$/);
+    if (match) options.push(match[1]);
+  }
+  let choices = [];
+  if (options.length >= 2) choices = options;
+  else if (/\b(yes or no|yes\/no)\b/i.test(text)) choices = ["Yes", "No"];
+  else if (/\b(sim ou n[aã]o)\b/i.test(text)) choices = ["Sim", "Não"];
+  else if (/\b(reply ok|respond with ok|please confirm|acknowledg)/i.test(text)) choices = ["OK"];
+  if (!choices.length) return "";
+  if (portuguese && choices[0] === "Yes") choices = ["Sim", "Não"];
+  return `<div class="reply-choices">${choices.map((choice) => `<button type="button" class="reply-choice" data-reply-choice="${escapeHtml(choice)}">${escapeHtml(choice)}</button>`).join("")}</div>`;
+}
+
 function bubbleHtml(item, index, userItem = null) {
   const text = item.text || "";
   if (item.role === "error") {
@@ -1549,7 +1569,7 @@ function bubbleHtml(item, index, userItem = null) {
     const swarmHtml = swarmSplit.ids.map((id) => `<section class="swarm-block" data-swarm="${escapeHtml(id)}"><p class="hint">Loading swarm…</p></section>`).join("");
     const councilHtml = councilSplit.ids.map((id) => `<section class="council-block" data-council="${escapeHtml(id)}"><p class="hint">Loading council…</p></section>`).join("");
     const qa = split.qaTail ? `<aside class="qa-card"><strong>Judge</strong><pre>${escapeHtml(split.qaTail)}</pre></aside>` : "";
-    return rendered + cards + swarmHtml + councilHtml + qa + turnMetaHtml(item, split.meta, userItem, copyKey);
+    return rendered + replyChoicesHtml(item, index) + cards + swarmHtml + councilHtml + qa + turnMetaHtml(item, split.meta, userItem, copyKey);
   }
   if (item.role === "user") {
     const inner = userBubbleHtml(item, index);
@@ -1723,6 +1743,9 @@ function applyLiveEvent(event) {
   }
   const text = String(event.text || "").trim();
   if (!text) return;
+  const messageId = String(event.message_id || "");
+  if (messageId && chatHistory().some((item) => String(item.id || "") === messageId)) return;
+  if (event.persisted && chatHistory().some((item) => item.role === "assistant" && String(item.text || "").trim() === text)) return;
   const marker = text.split("\n").find((line) => line.startsWith("[["));
   if (marker && chatHistory().some((item) => (item.text || "").includes(marker))) return;
   const pending = chatHistory().find((item) => item.role === "assistant" && item.pending);
@@ -2347,7 +2370,8 @@ function showModel(model) {
   const price = priceSnippet(row && row.price_label);
   const pill = $("model-pill");
   if (pill) {
-    pill.textContent = price ? `${shortLabelOf(model)} · ${price}` : shortLabelOf(model);
+    const narrow = window.matchMedia("(max-width: 640px)").matches;
+    pill.textContent = narrow || !price ? shortLabelOf(model) : `${shortLabelOf(model)} · ${price}`;
     pill.title = `${label} (${model}). /flash = DeepSeek V4 Flash, /v4 = DeepSeek V4 Pro, /hydrogen = Gemini 4 Hydrogen, /modelo <id>.`;
   }
 }
@@ -2504,6 +2528,61 @@ function drawTierPairs() {
   }
 }
 
+let runpodMode = { running: false, configured: false, active: "", previous: "" };
+
+function paintRunpodModes() {
+  for (const [id, mode] of [["mode-obliterated", "obliterated"], ["mode-advanced", "advanced"]]) {
+    const button = $(id);
+    if (!button) continue;
+    const ready = Boolean(runpodMode.running && runpodMode.configured);
+    const active = ready && runpodMode.active === mode;
+    button.classList.toggle("is-inactive", !ready);
+    button.classList.toggle("is-active", active);
+    button.title = ready ? (active ? "Return to the previous model" : "Use this RunPod mode") : "Inactive";
+  }
+}
+
+async function refreshRunpodModes() {
+  try {
+    const data = await api("/api/runpod/status");
+    const models = data.models || {};
+    runpodMode.running = Boolean(data.running);
+    runpodMode.configured = Boolean((models.obliterated && models.obliterated.configured) || (models.advanced && models.advanced.configured));
+    runpodMode.cost = data.cost_per_hr || "0.24";
+  } catch (error) {
+    runpodMode.running = false;
+    runpodMode.configured = false;
+  }
+  paintRunpodModes();
+}
+
+function askRunpodStart() {
+  const box = $("runpod-confirm");
+  if (!box) return;
+  box.hidden = false;
+}
+
+async function chooseRunpodMode(mode) {
+  await refreshRunpodModes();
+  if (runpodMode.active === mode && runpodMode.running && runpodMode.configured) {
+    runpodMode.active = "";
+    if (runpodMode.previous) setModel(runpodMode.previous, providerOf(runpodMode.previous));
+    paintRunpodModes();
+    return;
+  }
+  if (!runpodMode.running) {
+    askRunpodStart();
+    return;
+  }
+  if (!runpodMode.configured) {
+    window.alert("This RunPod model is not connected.");
+    return;
+  }
+  runpodMode.previous = state.model;
+  runpodMode.active = mode;
+  paintRunpodModes();
+}
+
 function drawModelResults(query, { menu = false } = {}) {
   const list = $("model-results");
   if (!list) return;
@@ -2513,6 +2592,22 @@ function drawModelResults(query, { menu = false } = {}) {
     ? pool.filter((item) => !needle || `${item.label} ${item.id} ${item.provider || ""}`.toLowerCase().includes(needle))
     : pool;
   list.innerHTML = "";
+  if (menu && !needle) {
+    for (const mode of [{ id: "runpod-obliterated", label: "Obliterated" }, { id: "runpod-advanced", label: "Advanced" }]) {
+      const inactive = !runpodMode.running || !runpodMode.configured;
+      const entry = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "model-choice";
+      button.textContent = inactive ? `${mode.label} (inactive)` : mode.label;
+      button.addEventListener("click", () => {
+        closeModelMenu();
+        chooseRunpodMode(mode.id === "runpod-advanced" ? "advanced" : "obliterated");
+      });
+      entry.appendChild(button);
+      list.appendChild(entry);
+    }
+  }
   for (const item of rows) {
     const entry = document.createElement("li");
     const button = document.createElement("button");
@@ -4002,6 +4097,11 @@ $("transcript").addEventListener("scroll", () => {
 }, { passive: true });
 
 $("transcript").addEventListener("click", async (event) => {
+  const reply = event.target.closest("[data-reply-choice]");
+  if (reply) {
+    await sendComposerMessage(reply.dataset.replyChoice || "", []);
+    return;
+  }
   const opener = event.target.closest(".gen-open");
   if (opener) {
     event.preventDefault();
@@ -4341,6 +4441,7 @@ async function refreshUsageToday() {
   if (!pill) return;
   const data = await api("/api/usage/today");
   pill.innerHTML = `<span class="usage-label">Tokens</span> <span class="usage-nums">${formatUsd(data.usd)} · ${formatTokens(data.tokens)}</span>`;
+  refreshRunpodModes().catch(() => {});
   const pop = $("usage-pop");
   if (!pop || pop.hidden) return;
   const period = (label, row) => {
@@ -5503,6 +5604,24 @@ for (const button of document.querySelectorAll("[data-tier-kind]")) {
     drawModelResults($("model-query")?.value || "", { menu: true });
   });
 }
+$("mode-obliterated")?.addEventListener("click", () => { chooseRunpodMode("obliterated").catch(() => {}); });
+$("mode-advanced")?.addEventListener("click", () => { chooseRunpodMode("advanced").catch(() => {}); });
+$("runpod-confirm")?.addEventListener("click", async (event) => {
+  const box = $("runpod-confirm");
+  if (event.target.closest("[data-runpod-no]")) {
+    if (box) box.hidden = true;
+    return;
+  }
+  if (!event.target.closest("[data-runpod-yes]")) return;
+  try {
+    await api("/api/runpod/start", { method: "POST", body: JSON.stringify({ confirm: true }) });
+    if (box) box.hidden = true;
+    await refreshRunpodModes();
+  } catch (error) {
+    if (box) box.hidden = true;
+    window.alert(error.message);
+  }
+});
 $("model-pill").addEventListener("click", (event) => {
   event.stopPropagation();
   const menu = $("model-menu");

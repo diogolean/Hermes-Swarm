@@ -1319,6 +1319,9 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/usage/today":
             self._guard(self._usage_today)
             return
+        if path == "/api/runpod/status":
+            self._guard(self._runpod_mode_status)
+            return
         if path == "/api/context/status":
             self._guard(self._context_status)
             return
@@ -1425,6 +1428,13 @@ class BotHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/connections/provider-key":
                 self._save_provider_key()
+                return
+            if path == "/api/runpod/start":
+                try:
+                    self._user()
+                    self._runpod_mode_start()
+                except BotUIError as exc:
+                    self._json(400 if "Confirm start" in str(exc) or "not connected" in str(exc) else 401, {"error": str(exc)})
                 return
             if path == "/api/chat":
                 self._chat()
@@ -1956,6 +1966,44 @@ class BotHandler(BaseHTTPRequestHandler):
             method_skill=method_skill,
             on_progress=on_progress,
         )
+
+    def _runpod_mode_status(self) -> None:
+        home = getattr(self, "hermes_home", None) or self.directory.hermes_home
+        payload = {
+            "running": False,
+            "status": "",
+            "cost_per_hr": "0.24",
+            "models": {
+                "obliterated": {"id": "", "label": "Obliterated", "configured": False},
+                "advanced": {"id": "", "label": "Advanced", "configured": False},
+            },
+        }
+        if home is None:
+            self._json(200, payload)
+            return
+        try:
+            from hermes_swarm.runpod_gen import pod_status
+
+            row = pod_status(Path(home), "runpod-expert", opener=getattr(self, "urlopen", urllib.request.urlopen))
+            status = str(row.get("status") or "")
+            payload["status"] = status
+            payload["running"] = status.strip().upper() == "RUNNING"
+            if row.get("cost_per_hr") not in (None, ""):
+                payload["cost_per_hr"] = str(row.get("cost_per_hr"))
+        except Exception:
+            payload["running"] = False
+        self._json(200, payload)
+
+    def _runpod_mode_start(self) -> None:
+        body = self._read_json()
+        if body.get("confirm") is not True:
+            raise BotUIError("Confirm start. Cost is 0.24 per hour.")
+        home = getattr(self, "hermes_home", None) or self.directory.hermes_home
+        if home is None:
+            raise BotUIError("RunPod is not connected.")
+        from hermes_swarm.runpod_gen import start_pod
+
+        self._json(200, start_pod(Path(home), "runpod-expert", opener=getattr(self, "urlopen", urllib.request.urlopen), confirm=True))
 
     def _usage_today(self) -> None:
         from hermes_swarm.context_compact import usage_periods, usage_today
