@@ -18,7 +18,7 @@ from hermes_swarm.lora_registry import find_lora, sync_pending
 from hermes_swarm.media_library import publish_chat, remember_image
 
 REST = "https://api.runpod.io/v2"
-IDLE_DEFAULT = 15
+IDLE_DEFAULT = 30
 
 
 class RunPodError(ValueError):
@@ -244,19 +244,57 @@ def touch_activity(home: Path, pod_id: str, *, now: float | None = None) -> None
     path.write_text(json.dumps(data) + "\n", encoding="utf-8")
 
 
+def _write_activity(home: Path, data: dict) -> None:
+    path = Path(home) / "swarm-bot" / "runpod-activity.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data) + "\n", encoding="utf-8")
+
+
+def _already_stopped(status: str) -> bool:
+    return status.strip().upper() in {"EXITED", "STOPPED", "TERMINATED"}
+
+
 def idle_watch(home: Path, agent: str, *, opener, now: float | None = None, idle_minutes: int = IDLE_DEFAULT) -> list[str]:
     """Stop a pod that has been idle longer than the limit and has no running job."""
     stamp = float(now if now is not None else time.time())
     stopped = []
-    for pod, row in _activity(home).items():
-        if row.get("running"):
+    data = _activity(home)
+    changed = False
+    for pod, row in list(data.items()):
+        if not isinstance(row, dict) or row.get("running"):
             continue
-        age = stamp - float(row.get("at") or 0)
+        at = float(row.get("at") or 0)
+        age = stamp - at
         if age < max(1, int(idle_minutes)) * 60:
             continue
-        stop_pod(home, agent, opener=opener, pod_id=pod)
-        publish_chat(Path(home), agent, "RunPod stopped after idle time.", kind="batch", key=f"idle:{pod}:{int(stamp)}")
+        if row.get("idle_handled") == at or row.get("idle_failed") == at:
+            continue
+        try:
+            current = str(pod_status(home, agent, opener=opener, pod_id=pod).get("status") or "")
+        except RunPodError:
+            row["idle_failed"] = at
+            data[pod] = row
+            changed = True
+            continue
+        if _already_stopped(current):
+            row["idle_handled"] = at
+            data[pod] = row
+            changed = True
+            continue
+        try:
+            stop_pod(home, agent, opener=opener, pod_id=pod)
+        except RunPodError:
+            row["idle_failed"] = at
+            data[pod] = row
+            changed = True
+            continue
+        publish_chat(Path(home), agent, "RunPod stopped after idle time.", kind="batch", key=f"idle:{pod}:{int(at)}")
+        row["idle_handled"] = at
+        data[pod] = row
+        changed = True
         stopped.append(pod)
+    if changed:
+        _write_activity(home, data)
     return stopped
 
 
@@ -433,7 +471,9 @@ def _ssh(ssh: dict, command: str, *, runner=None) -> str:
         argv = ["ssh", "-p", str(int(ssh.get("port") or 22)), "-o", "StrictHostKeyChecking=accept-new"]
         if ssh.get("private_key"):
             handle = tempfile.NamedTemporaryFile("w", delete=False)
-            handle.write(str(ssh.get("private_key")))
+            from hermes_swarm.link_store import normalize_ssh_private_key
+
+            handle.write(normalize_ssh_private_key(str(ssh.get("private_key"))))
             handle.close()
             key_path = handle.name
             os.chmod(key_path, 0o600)

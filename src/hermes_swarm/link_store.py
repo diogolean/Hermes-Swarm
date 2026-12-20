@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import textwrap
 from pathlib import Path
 
 _ID = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
@@ -13,6 +14,26 @@ _AGENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,48}$")
 
 class LinkError(ValueError):
     """A public connection-store failure. The message has no secret."""
+
+
+_OPENSSH_BEGIN = "-----BEGIN " + "OPENSSH PRIVATE KEY-----"
+_OPENSSH_END = "-----END " + "OPENSSH PRIVATE KEY-----"
+
+
+def normalize_ssh_private_key(value: str) -> str:
+    """Restore OpenSSH armor when only the key body was pasted. Never logs the key."""
+    text = (value or "").strip()
+    if not text:
+        return ""
+    if text.upper().startswith("SHA256:"):
+        raise LinkError("Paste the private key, not the fingerprint.")
+    if _OPENSSH_BEGIN in text and _OPENSSH_END in text:
+        return text + ("\n" if not text.endswith("\n") else "")
+    compact = "".join(text.split())
+    if len(compact) >= 80 and re.fullmatch(r"[A-Za-z0-9+/=]+", compact):
+        body = "\n".join(textwrap.wrap(compact, 70))
+        return f"{_OPENSSH_BEGIN}\n{body}\n{_OPENSSH_END}\n"
+    return value
 
 
 def store_path(home: Path) -> Path:
@@ -89,7 +110,7 @@ def save_ssh(home: Path, payload: dict) -> dict:
     private_key = str(payload.get("private_key") or "")
     password = str(payload.get("password") or "")
     if private_key.strip():
-        row["private_key"] = private_key
+        row["private_key"] = normalize_ssh_private_key(private_key)
     if password.strip():
         row["password"] = password
     if not row.get("private_key") and not row.get("password"):

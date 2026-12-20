@@ -174,7 +174,9 @@ def _scp(ssh: dict, local: Path, remote: str, *, runner=None) -> None:
         argv = ["scp", "-P", str(int(ssh.get("port") or 22)), "-o", "StrictHostKeyChecking=accept-new"]
         if ssh.get("private_key"):
             handle = tempfile.NamedTemporaryFile("w", delete=False)
-            handle.write(str(ssh.get("private_key")))
+            from hermes_swarm.link_store import normalize_ssh_private_key
+
+            handle.write(normalize_ssh_private_key(str(ssh.get("private_key"))))
             handle.close()
             key_path = handle.name
             os.chmod(key_path, 0o600)

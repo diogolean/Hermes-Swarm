@@ -158,6 +158,7 @@ def test_start_requires_confirm_and_idle_watch_stops(tmp_path, monkeypatch):
     touch_activity(home, "pod1", now=100)
     stopped = idle_watch(home, "runpod-expert", opener=opener, now=100 + 16 * 60, idle_minutes=15)
     assert stopped == ["pod1"]
+    assert idle_watch(home, "runpod-expert", opener=opener, now=100 + 16 * 60 + 8, idle_minutes=15) == []
     assert any(url == f"{REST}/pods/pod1/action" and action == "stop" for url, action in calls)
     assert any(url == f"{REST}/pods/pod1" for url, _action in calls)
     stop_pod(home, "runpod-expert", opener=opener)
@@ -327,3 +328,63 @@ def test_runpod_api_matches_named_key_and_save_auto_grants(tmp_path):
     assert granted_ssh(tmp_path, "developer")["private_key"] == "ssh-only"
     captain = save_api(tmp_path, ident="other", name="other", key="k2", grant_agent="captain-first-mate")
     assert "captain-first-mate" not in captain["agents"]
+
+
+def test_idle_default_is_thirty_minutes_and_failed_stop_is_quiet(tmp_path):
+    from hermes_swarm.runpod_gen import IDLE_DEFAULT
+
+    assert IDLE_DEFAULT == 30
+    home = _home(tmp_path)
+    calls = []
+
+    def opener(request, timeout=30):
+        del timeout
+        action = ""
+        if request.data:
+            action = json.loads(request.data.decode()).get("action") or ""
+        calls.append((request.full_url, action))
+        if request.full_url.endswith("/action"):
+            raise RunPodError("stop failed")
+        if request.full_url.endswith("/system_stats"):
+            return _Body({"ok": True})
+        return _Body({"status": "RUNNING"})
+
+    touch_activity(home, "pod1", now=100)
+    assert idle_watch(home, "runpod-expert", opener=opener, now=100 + 16 * 60) == []
+    assert idle_watch(home, "runpod-expert", opener=opener, now=100 + 31 * 60) == []
+    assert idle_watch(home, "runpod-expert", opener=opener, now=100 + 31 * 60 + 8) == []
+    assert sum(1 for _url, action in calls if action == "stop") == 1
+
+
+def test_idle_watch_skips_a_pod_that_is_already_stopped(tmp_path):
+    home = _home(tmp_path)
+    calls = []
+
+    def opener(request, timeout=30):
+        del timeout
+        calls.append(request.full_url)
+        if request.full_url.endswith("/system_stats"):
+            return _Body({"ok": True})
+        return _Body({"status": "EXITED"})
+
+    touch_activity(home, "pod1", now=100)
+    assert idle_watch(home, "runpod-expert", opener=opener, now=100 + 31 * 60) == []
+    assert idle_watch(home, "runpod-expert", opener=opener, now=100 + 40 * 60) == []
+    assert not any(url.endswith("/action") for url in calls)
+
+
+def test_ssh_key_body_gets_armor_and_fingerprint_is_rejected(tmp_path):
+    from hermes_swarm.link_store import normalize_ssh_private_key
+
+    body = "\n".join(["A" * 64, "B" * 64, "C" * 64, "D" * 64, "E" * 20])
+    saved = save_ssh(tmp_path, {"label": "RunPod SSH", "private_key": body, "agent": "developer"})
+    stored = granted_ssh(tmp_path, "developer")["private_key"]
+    assert stored.startswith("-----BEGIN " + "OPENSSH PRIVATE KEY-----\n")
+    assert stored.rstrip().endswith("-----END " + "OPENSSH PRIVATE KEY-----")
+    assert "A" * 64 in stored
+    assert saved["saved"] is True
+    with pytest.raises(LinkError, match="fingerprint"):
+        save_ssh(tmp_path, {"label": "RunPod SSH", "private_key": "SHA256:4FjI12aiwM978NqhsmDbC7i+hU9vFBJKoGLfouQBbYY"})
+    with pytest.raises(LinkError, match="fingerprint"):
+        normalize_ssh_private_key("SHA256:abc")
+
