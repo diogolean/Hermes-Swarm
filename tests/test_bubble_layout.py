@@ -9,7 +9,7 @@ def test_user_bubble_css_does_not_shrink_to_the_placeholder():
     css = (ROOT / "web/swarm-bot/app.css").read_text(encoding="utf-8")
     script = (ROOT / "web/swarm-bot/app.js").read_text(encoding="utf-8")
     worker = (ROOT / "web/swarm-bot/sw.js").read_text(encoding="utf-8")
-    assert 'const CACHE = "swarm-bot-70"' in worker
+    assert 'const CACHE = "swarm-bot-71"' in worker
     assert ".chat-turn .bubble.user" in css
     assert "width: max-content;" in css
     assert "max-width: min(80%, 36rem);" in css
@@ -59,6 +59,8 @@ def test_user_bubble_css_does_not_shrink_to_the_placeholder():
     assert "chipsBox.scrollWidth" in script
     assert "boxContains(chip, chipsBox)" in script
     assert "width <= 390" not in script
+    assert 'setQaChipShort(true)' in script
+    assert 'button.textContent = short ? "QA" : full' in script
     assert "#composer.is-busy .send { display: none; }" in narrow
     assert "safe-area-inset-bottom" in css
     assert "safe-area-inset-left" in css

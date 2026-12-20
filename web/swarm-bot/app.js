@@ -2549,9 +2549,10 @@ function paintRunpodModes() {
     if (!button) continue;
     const ready = runpodModeReady(mode);
     const active = ready && runpodMode.active === mode;
+    button.disabled = false;
     button.classList.toggle("is-inactive", !ready);
     button.classList.toggle("is-active", active);
-    button.title = ready ? (active ? "Return to the previous model" : "Use this RunPod mode") : (runpodMode.reason || "Inactive");
+    button.title = ready ? (active ? "Return to the previous model" : "Use this RunPod mode") : "Turn on RunPod? US$0.24/hour";
   }
 }
 
@@ -3653,17 +3654,13 @@ function drawQaArm() {
   const name = shortLabelOf(judgeId);
   const on = Boolean(state.agentModels.qa_enabled);
   const phrase = on ? `QA Judge on · ${labelOf(judgeId)}` : "QA Judge off · open to choose judge";
-  const long = button.querySelector(".chip-long");
-  const short = button.querySelector(".chip-short");
-  if (long && short) {
-    long.textContent = on ? `QA Judge · ${name}` : "QA Judge";
-    short.textContent = "QA";
-  } else {
-    button.textContent = on ? `QA Judge · ${name}` : "QA Judge";
-  }
+  const full = on ? `QA Judge · ${name}` : "QA Judge";
+  button.dataset.qaFull = full;
+  button.textContent = button.dataset.qaShort === "1" ? "QA" : full;
   button.title = phrase;
   button.setAttribute("aria-label", phrase);
   button.setAttribute("aria-pressed", on ? "true" : "false");
+  fitChrome();
   const toggle = $("qa-enabled-toggle");
   const label = $("qa-toggle-label");
   if (toggle) toggle.checked = on;
@@ -5599,6 +5596,14 @@ function chromeFits() {
   return true;
 }
 
+function setQaChipShort(short) {
+  const button = $("qa-arm");
+  if (!button) return;
+  const full = button.dataset.qaFull || "QA Judge";
+  button.dataset.qaShort = short ? "1" : "0";
+  button.textContent = short ? "QA" : full;
+}
+
 function applyChromeScale(scale) {
   const root = document.documentElement;
   const next = Math.max(0, Math.min(1, scale));
@@ -5611,26 +5616,34 @@ function fitChrome() {
   chromeFitting = true;
   try {
     const available = Math.round(document.querySelector(".chat")?.clientWidth || window.innerWidth);
-    let scale = available >= 920 ? 1 : Math.max(0, Math.min(1, (available - 300) / 520));
     const settle = (next) => {
       applyChromeScale(next);
       if (state.model) showModel(state.model);
       void document.querySelector("#composer .input-row")?.offsetWidth;
       return chromeFits();
     };
-    if (!settle(scale)) {
-      for (let step = 0; step < 24 && scale > 0; step += 1) {
-        scale = Math.max(0, scale - 0.04);
-        if (settle(scale)) break;
+    const fitScale = () => {
+      let scale = available >= 920 ? 1 : Math.max(0, Math.min(1, (available - 300) / 520));
+      if (!settle(scale)) {
+        for (let step = 0; step < 24 && scale > 0; step += 1) {
+          scale = Math.max(0, scale - 0.04);
+          if (settle(scale)) break;
+        }
       }
-    }
-    while (scale < 1) {
-      const grown = Math.min(1, scale + 0.04);
-      if (!settle(grown)) {
-        settle(scale);
-        break;
+      while (scale < 1) {
+        const grown = Math.min(1, scale + 0.04);
+        if (!settle(grown)) {
+          settle(scale);
+          break;
+        }
+        scale = grown;
       }
-      scale = grown;
+      return chromeFits();
+    };
+    setQaChipShort(false);
+    if (!fitScale()) {
+      setQaChipShort(true);
+      fitScale();
     }
   } finally {
     chromeFitting = false;

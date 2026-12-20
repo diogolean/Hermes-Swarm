@@ -1594,7 +1594,8 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
   border: 1px solid #2a2a2a; background: #141414; color: #ddd; border-radius: 999px;
   padding: 5px 8px; font-size: 12px; white-space: nowrap;
 }
-.mode-pill.is-inactive { opacity: 0.45; }
+.mode-pill { cursor: pointer; pointer-events: auto; }
+.mode-pill.is-inactive { opacity: 0.45; cursor: pointer; pointer-events: auto; }
 .mode-pill.is-active { border-color: #fbbf24; color: #fbbf24; }
 .runpod-confirm {
   position: fixed; top: 56px; right: 12px; z-index: 20;
@@ -1711,15 +1712,15 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 
 :root {
   --chrome-scale: 1;
-  --chip-font: calc(8px + 3px * var(--chrome-scale));
-  --chip-pad: calc(3px + 7px * var(--chrome-scale));
-  --chip-gap: calc(2px + 2px * var(--chrome-scale));
-  --chip-h: calc(26px + 8px * var(--chrome-scale));
-  --action-size: calc(26px + 10px * var(--chrome-scale));
-  --header-font: calc(8px + 4.5px * var(--chrome-scale));
-  --header-pad-x: calc(4px + 7px * var(--chrome-scale));
-  --header-gap: calc(3px + 9px * var(--chrome-scale));
-  --shell-pad-x: calc(4px + 8px * var(--chrome-scale));
+  --chip-font: calc(7px + 4px * var(--chrome-scale));
+  --chip-pad: calc(2px + 8px * var(--chrome-scale));
+  --chip-gap: calc(1px + 3px * var(--chrome-scale));
+  --chip-h: calc(24px + 10px * var(--chrome-scale));
+  --action-size: calc(22px + 14px * var(--chrome-scale));
+  --header-font: calc(7px + 5.5px * var(--chrome-scale));
+  --header-pad-x: calc(3px + 8px * var(--chrome-scale));
+  --header-gap: calc(2px + 10px * var(--chrome-scale));
+  --shell-pad-x: calc(3px + 9px * var(--chrome-scale));
 }
 .chat-bar {
   gap: var(--header-gap);

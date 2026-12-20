@@ -29,10 +29,13 @@ def test_ui_keeps_mode_and_composer_contract():
     assert "message_id" in script and "chatHistory().some" in script
     assert "reply-choice" in script
     assert ".usage-label { display: none; }" in css
-    assert 'const CACHE = "swarm-bot-70"' in (root / "sw.js").read_text(encoding="utf-8")
+    assert 'const CACHE = "swarm-bot-71"' in (root / "sw.js").read_text(encoding="utf-8")
     assert "function fitChrome()" in script
     assert "--chrome-scale" in css
     assert "chipsBox.scrollWidth" in script
+    assert "Turn on RunPod? US$0.24/hour" in html
+    assert "askRunpodStart()" in script
+    assert "button.disabled = false" in script
 
 
 def test_runpod_status_does_not_start_and_start_requires_confirm(tmp_path, monkeypatch):
