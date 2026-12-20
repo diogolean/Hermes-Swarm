@@ -302,6 +302,29 @@ def read_session(session: str, lines: int = 120, *, runner=None) -> dict:
     return {"session": name, "output": output}
 
 
+_TMUX_KEYS = {
+    "Enter", "BSpace", "Tab", "Escape", "Up", "Down", "Left", "Right",
+    "Home", "End", "PPage", "NPage", "DC",
+    "C-c", "C-d", "C-l", "C-u", "C-a", "C-e", "C-k", "C-w",
+}
+
+
+def send_keys(session: str, *, text: str = "", key: str = "", enter: bool = False, runner=None) -> dict:
+    name = ensure_session(session, runner=runner)
+    if key:
+        if key not in _TMUX_KEYS:
+            raise CaptainError("key is invalid")
+        _exec(["tmux", "send-keys", "-t", name, key], runner=runner)
+    payload = text if isinstance(text, str) else ""
+    if "\x00" in payload:
+        raise CaptainError("input is invalid")
+    if payload:
+        _exec(["tmux", "send-keys", "-t", name, "-l", "--", payload], runner=runner)
+    if enter:
+        _exec(["tmux", "send-keys", "-t", name, "Enter"], runner=runner)
+    return {"ok": True, "session": name}
+
+
 def send_session(session: str, text: str, enter: bool = True, *, runner=None) -> dict:
     name = ensure_session(session, runner=runner)
     payload = text if isinstance(text, str) else ""

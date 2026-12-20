@@ -1589,7 +1589,13 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
   border: 1px solid #2a2a2a; background: #141414; color: #d8d8d8; border-radius: 999px;
   padding: 5px 9px; font-size: 12px; white-space: nowrap; display: inline-flex; align-items: baseline; gap: 8px;
 }
-.usage-label { color: #8d8d8d; font-size: 10px; letter-spacing: 0.08em; font-weight: 600; }
+.usage-label { color: #8d8d8d; font-size: 11px; font-weight: 600; }
+.term-shell { position: relative; }
+.term-view.is-live { outline: none; caret-color: #fbbf24; cursor: text; }
+.term-view.is-live:focus { border-color: #3a3a3a; }
+.term-keys {
+  position: absolute; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; margin: 0;
+}
 .usage-nums { color: #fbbf24; font-variant-numeric: tabular-nums; font-weight: 600; }
 .open-app {
   display: inline-flex; align-items: center; gap: 4px; border: 1px solid #2a2a2a; background: #141414;
@@ -1623,7 +1629,7 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
   .cockpit-body, .cockpit-split { grid-template-columns: 1fr; }
 }
 .usage-pop {
-  position: absolute; right: 0; top: calc(100% + 6px); z-index: 5; width: min(280px, 80vw);
+  position: absolute; left: 0; right: auto; top: calc(100% + 6px); z-index: 5; width: min(240px, calc(100vw - 24px));
   background: #121212; border: 1px solid #2a2a2a; border-radius: 12px; padding: 10px; color: #ddd; font-size: 12px;
 }
 .model-active-wrap { flex-direction: row; align-items: center; justify-content: flex-end; flex-wrap: nowrap; }
@@ -1671,10 +1677,15 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 }
 
 @media (max-width: 640px) {
-  .usage-pill { padding: 4px 7px; gap: 5px; }
+  .chat-bar { flex-wrap: wrap; }
+  .name-hit { flex: 1 1 auto; min-width: 0; }
+  #info-toggle { order: 2; }
+  .model-switch { order: 3; flex: 1 1 100%; max-width: none; margin-left: 0; }
+  .model-active-wrap { justify-content: flex-start; flex-wrap: nowrap; }
+  .usage-pill { padding: 3px 6px; gap: 4px; font-size: 10px; }
   .usage-label { font-size: 9px; }
-  .usage-nums { font-size: 11px; }
-  .model-pill--active { max-width: 88px; }
+  .usage-nums { font-size: 10px; }
+  .model-pill--active { max-width: none; flex: 1 1 auto; }
   .input-shell { padding: 8px 8px 6px; }
   .input-row, .input-chips, .input-actions { gap: 4px; }
   .input-chips .qa-arm-wrap { flex: 0 0 auto; }

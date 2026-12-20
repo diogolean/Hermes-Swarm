@@ -109,6 +109,16 @@ def test_usage_today_math_and_empty(tmp_path):
     assert today["usd"] == cost_usd("deepseek-flash", 1_000_000, 1_000_000)
     assert today["usd"] == 0.75
     assert today["by_agent"]["developer"]["tokens"] == 2_000_000
+    from hermes_swarm.context_compact import usage_periods
+
+    periods = usage_periods(tmp_path)
+    assert periods["today"]["available"] is True
+    assert periods["today"]["tokens"] == 2_000_000
+    assert periods["days_7"]["available"] is True
+    assert periods["days_30"]["tokens"] == 2_000_000
+    empty_periods = usage_periods(tmp_path / "missing")
+    assert empty_periods["today"]["available"] is False
+    assert empty_periods["days_7"]["usd"] is None
 
 
 def test_panel_context_and_usage_endpoints(tmp_path):
@@ -141,6 +151,9 @@ def test_panel_context_and_usage_endpoints(tmp_path):
         assert status == 200
         assert body["tokens"] == 0
         assert body["usd"] == 0
+        assert body["periods"]["today"]["available"] is False
+        assert body["periods"]["days_7"]["available"] is False
+        assert body["periods"]["days_30"]["available"] is False
         status, body = call("/api/context/status?agent=developer", cookie=cookie)
         assert status == 200
         assert body["messages"] >= 6
@@ -150,7 +163,7 @@ def test_panel_context_and_usage_endpoints(tmp_path):
         page = Path(__file__).resolve().parents[1] / "web" / "swarm-bot"
         assert 'id="compact-arm"' in (page / "index.html").read_text(encoding="utf-8")
         assert 'id="usage-today"' in (page / "index.html").read_text(encoding="utf-8")
-        assert 'const CACHE = "swarm-bot-66"' in (page / "sw.js").read_text(encoding="utf-8")
+        assert 'const CACHE = "swarm-bot-67"' in (page / "sw.js").read_text(encoding="utf-8")
         plugin = (Path(__file__).resolve().parents[1] / "plugins" / "swarm-bot" / "__init__.py").read_text(encoding="utf-8")
         assert "supermemory_search" in plugin and "supermemory_add" in plugin
     finally:

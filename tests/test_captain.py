@@ -15,6 +15,7 @@ from hermes_swarm.captain import (
     CaptainError,
     agent_terminal,
     captain_status,
+    send_keys,
     check_name,
     create_lane,
     dispatch_verdict,
@@ -305,11 +306,27 @@ def test_plugin_registers_captain_tools():
     assert 'id="usage-today"' in html
     assert html.find('id="usage-today"') < html.find('id="model-pill"')
     assert "M12 3.4c-3.3 0-5.8 2.4-5.8 5.5" in html
-    assert "TOKENS TODAY" in script
+    assert "Tokens" in script
+    html_tabs = html[html.find('id="info-tabs"'):html.find('id="info-tabs"') + 900]
+    assert html_tabs.rfind('data-info="runlog"') < html_tabs.rfind('data-info="terminal"')
     assert "Start Captain" in script
     assert "/api/captain/status" in script
     assert "captain-first-mate" in script
-    assert 'const CACHE = "swarm-bot-66"' in (page / "sw.js").read_text(encoding="utf-8")
+    assert 'const CACHE = "swarm-bot-67"' in (page / "sw.js").read_text(encoding="utf-8")
+
+
+def test_terminal_keys_stay_in_sandbox(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERDZ_CAPTAIN_WORKSPACES", str(tmp_path))
+    state = State()
+    runner = _runner(state)
+    row = send_keys("agent-developer", text="p", runner=runner)
+    assert row["session"] == "agent-developer"
+    send_keys("agent-developer", key="Enter", runner=runner)
+    send_keys("global-cmd", key="C-c", runner=runner)
+    with pytest.raises(CaptainError, match="invalid"):
+        send_keys("global-cmd", key="C-x;rm", runner=runner)
+    with pytest.raises(CaptainError, match="not available"):
+        send_keys("agent-captain-first-mate", text="x", runner=runner)
 
 
 def test_captain_starts_stopped_and_toggles(tmp_path, monkeypatch):

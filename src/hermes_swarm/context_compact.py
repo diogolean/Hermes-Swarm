@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -244,6 +244,97 @@ def _ledger_rows(home: Path) -> list[dict]:
         if isinstance(row, dict):
             rows.append(row)
     return rows
+
+
+def _sum_usage(rows: list[dict]) -> dict:
+    prompt = completion = 0
+    usd = 0.0
+    by_agent: dict[str, dict] = {}
+    by_model: dict[str, dict] = {}
+    for row in rows:
+        pin = int(row.get("prompt_tokens") or 0)
+        pout = int(row.get("completion_tokens") or 0)
+        model = str(row.get("model") or row.get("served_model") or "")
+        agent = str(row.get("agent") or "")
+        piece = cost_usd(model, pin, pout)
+        prompt += pin
+        completion += pout
+        usd += piece
+        for bucket, key in ((by_agent, agent or "-"), (by_model, model or "-")):
+            item = bucket.setdefault(key, {"usd": 0.0, "prompt_tokens": 0, "completion_tokens": 0, "tokens": 0})
+            item["prompt_tokens"] += pin
+            item["completion_tokens"] += pout
+            item["tokens"] += pin + pout
+            item["usd"] = round(item["usd"] + piece, 6)
+    return {
+        "usd": round(usd, 6),
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "tokens": prompt + completion,
+        "by_agent": by_agent,
+        "by_model": by_model,
+        "recorded": bool(rows),
+    }
+
+
+def _rows_since(home: Path, start: datetime) -> list[dict]:
+    rows = []
+    for row in _ledger_rows(home):
+        stamp = _parse_ts(str(row.get("ts") or ""))
+        if stamp is not None and stamp >= start:
+            rows.append(row)
+    if rows:
+        return rows
+    path = Path(home) / "swarm-bot" / "usage.db"
+    if not path.is_file():
+        return []
+    try:
+        from hermes_swarm.usage_store import telemetry
+    except ImportError:
+        return []
+    try:
+        found = telemetry(home, limit=2000)
+    except Exception:
+        return []
+    kept = []
+    for row in found if isinstance(found, list) else []:
+        if not isinstance(row, dict):
+            continue
+        stamp = _parse_ts(str(row.get("ts") or ""))
+        if stamp is None or stamp < start:
+            continue
+        kept.append(
+            {
+                "agent": row.get("agent") or "",
+                "model": row.get("served_model") or row.get("requested_model") or "",
+                "prompt_tokens": int(row.get("prompt_tokens") or 0),
+                "completion_tokens": int(row.get("completion_tokens") or 0),
+            }
+        )
+    return kept
+
+
+def usage_period(home: Path | None, days: int) -> dict:
+    if home is None:
+        return {"available": False, "usd": None, "tokens": None, "days": days}
+    now = datetime.now(SAO_PAULO)
+    if days <= 1:
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    else:
+        start = (now - timedelta(days=days - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    rows = _rows_since(home, start)
+    if not rows:
+        return {"available": False, "usd": None, "tokens": None, "days": days}
+    summed = _sum_usage(rows)
+    return {"available": True, "usd": summed["usd"], "tokens": summed["tokens"], "days": days}
+
+
+def usage_periods(home: Path | None) -> dict:
+    return {
+        "today": usage_period(home, 1),
+        "days_7": usage_period(home, 7),
+        "days_30": usage_period(home, 30),
+    }
 
 
 def usage_today(home: Path | None) -> dict:

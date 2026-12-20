@@ -924,11 +924,12 @@ function talkedStamp(agent) {
 }
 
 function sortedAgents() {
-  const rank = new Map(recentIds().map((id, index) => [id, index]));
   return [...state.agents].sort((a, b) => {
     const talked = talkedStamp(b) - talkedStamp(a);
     if (talked) return talked;
-    return (rank.has(a.id) ? rank.get(a.id) : 1000) - (rank.has(b.id) ? rank.get(b.id) : 1000);
+    const named = String(a.name || a.id).localeCompare(String(b.name || b.id));
+    if (named) return named;
+    return String(a.id).localeCompare(String(b.id));
   });
 }
 
@@ -2111,6 +2112,34 @@ function applyAgentStatus(rows) {
   else drawAgents();
 }
 
+let transcriptSyncTimer = 0;
+
+function chatSurfaceOpen() {
+  const body = document.querySelector(".chat-body");
+  return Boolean(body && !body.hidden && state.current && state.current !== "captain");
+}
+
+function startTranscriptSync() {
+  if (transcriptSyncTimer) return;
+  const tick = async () => {
+    if (document.hidden || !chatSurfaceOpen()) return;
+    const before = (state.transcript || []).map((item) => `${item.id || ""}:${item.role || ""}:${item.text || ""}`).join("|");
+    try {
+      await loadTranscript({ preserveLocal: true });
+    } catch (error) {
+      return;
+    }
+    const after = (state.transcript || []).map((item) => `${item.id || ""}:${item.role || ""}:${item.text || ""}`).join("|");
+    if (after === before) return;
+    drawTranscript();
+    scrollTranscriptToEnd();
+  };
+  transcriptSyncTimer = window.setInterval(tick, 2500);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) tick();
+  });
+}
+
 function startAgentStatus() {
   if (statusTimer) return;
   const tick = async () => {
@@ -2774,6 +2803,7 @@ async function boot({ fromLogin = false } = {}) {
   if (!$("info-panel").hidden) loadInfo().catch(() => {});
   loadConnectionGrants().catch(() => {});
   startAgentStatus();
+  startTranscriptSync();
   refreshUsageToday().catch(() => {});
 }
 
@@ -4310,12 +4340,15 @@ async function refreshUsageToday() {
   const pill = $("usage-today");
   if (!pill) return;
   const data = await api("/api/usage/today");
-  pill.innerHTML = `<span class="usage-label">TOKENS TODAY</span> <span class="usage-nums">${formatUsd(data.usd)} · ${formatTokens(data.tokens)}</span>`;
+  pill.innerHTML = `<span class="usage-label">Tokens</span> <span class="usage-nums">${formatUsd(data.usd)} · ${formatTokens(data.tokens)}</span>`;
   const pop = $("usage-pop");
   if (!pop || pop.hidden) return;
-  const agents = Object.entries(data.by_agent || {}).map(([name, row]) => `<p>${escapeHtml(name)} · ${formatUsd(row.usd)} · ${row.tokens || 0} tok</p>`).join("");
-  const models = Object.entries(data.by_model || {}).map(([name, row]) => `<p>${escapeHtml(name)} · ${formatUsd(row.usd)} · ${row.tokens || 0} tok</p>`).join("");
-  pop.innerHTML = `<p>Today ${formatUsd(data.usd)}</p><p>Input ${data.prompt_tokens || 0} · Output ${data.completion_tokens || 0}</p>${agents}${models}<button type="button" id="usage-refresh">Refresh</button>`;
+  const period = (label, row) => {
+    if (!row || !row.available) return `<p>${label} · Unavailable</p>`;
+    return `<p>${label} · <span class="usage-nums">${formatUsd(row.usd)} · ${formatTokens(row.tokens)}</span></p>`;
+  };
+  const periods = data.periods || {};
+  pop.innerHTML = `${period("Tokens today", periods.today)}${period("7 days", periods.days_7)}${period("30 days", periods.days_30)}<button type="button" id="usage-refresh">Refresh</button>`;
 }
 
 async function compactActiveAgent() {
@@ -4759,7 +4792,10 @@ async function openGlobalCmd() {
   $("sidebar").classList.remove("is-open");
   if ($("info-panel")) $("info-panel").hidden = true;
   stopCaptains();
+  globalTermLine = "";
   await refreshGlobalCmd();
+  startGlobalTermPoll();
+  if ($("global-term-keys")) $("global-term-keys").focus();
 }
 
 async function refreshGlobalCmd() {
@@ -4768,16 +4804,19 @@ async function refreshGlobalCmd() {
   const data = await api("/api/captain/global-terminal");
   const keep = document.activeElement && host.contains(document.activeElement) && document.activeElement.tagName === "INPUT";
   const draft = keep ? document.activeElement.value : "";
-  host.innerHTML = `<div class="global-term"><div class="term-head"><strong>Global Terminal</strong><span class="hint">global-cmd</span></div><pre id="global-term-view" class="term-view">${escapeHtml(data.output || "")}</pre><form id="global-cmd-send" class="term-input"><input name="text" placeholder="$ Type command, captain start, captain stop, captain status, or captain lanes" autocomplete="off"><button type="submit">Send</button></form></div>`;
+  const existing = $("global-term-view");
+  if (existing && $("global-term-keys")) {
+    existing.textContent = data.output || "";
+    existing.scrollTop = existing.scrollHeight;
+    if (document.activeElement && (document.activeElement.id === "global-term-view" || document.activeElement.id === "global-term-keys")) {
+      document.activeElement.focus();
+    }
+    return;
+  }
+  host.innerHTML = `<div class="global-term term-shell"><pre id="global-term-view" class="term-view is-live" tabindex="0" aria-label="Global Terminal">${escapeHtml(data.output || "")}</pre><input id="global-term-keys" class="term-keys" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Terminal input"></div>`;
   const view = $("global-term-view");
   if (view) view.scrollTop = view.scrollHeight;
-  if (keep) {
-    const field = host.querySelector("input[name=text]");
-    if (field) {
-      field.value = draft;
-      field.focus();
-    }
-  }
+  if (keep && $("global-term-keys")) $("global-term-keys").focus();
 }
 
 $("mcp-token-form").addEventListener("submit", async (event) => {
@@ -4991,18 +5030,92 @@ $("captains").addEventListener("submit", async (event) => {
   }
 });
 
-$("global-cmd").addEventListener("submit", async (event) => {
-  const form = event.target;
-  if (!(form instanceof HTMLFormElement) || form.id !== "global-cmd-send") return;
-  event.preventDefault();
-  try {
-    const text = String(new FormData(form).get("text") || "");
-    await api("/api/captain/global-terminal/send", { method: "POST", body: JSON.stringify({ text }) });
-    $("global-cmd-error").textContent = "";
-    await refreshGlobalCmd();
-  } catch (error) {
-    $("global-cmd-error").textContent = error.message;
+let globalTermLine = "";
+let globalTermPoll = 0;
+
+function globalCmdOpen() {
+  return Boolean($("global-cmd") && !$("global-cmd").hidden);
+}
+
+function startGlobalTermPoll() {
+  if (globalTermPoll) return;
+  globalTermPoll = window.setInterval(() => {
+    if (!globalCmdOpen() || document.hidden) return;
+    refreshGlobalCmd().catch(() => {});
+  }, 700);
+}
+
+async function sendTerminalKeys(scope, payload) {
+  if (scope === "global") {
+    await api("/api/captain/global-terminal/keys", { method: "POST", body: JSON.stringify(payload) });
+    return;
   }
+  if (terminalState.active) {
+    await api(`/api/captain/lanes/${encodeURIComponent(terminalState.active)}/keys`, { method: "POST", body: JSON.stringify(payload) });
+    return;
+  }
+  if (state.current && state.current !== "captain-first-mate") {
+    await api(`/api/captain/agent-terminal/${encodeURIComponent(state.current)}/keys`, { method: "POST", body: JSON.stringify(payload) });
+  }
+}
+
+async function handleTerminalKey(event, scope) {
+  const key = event.key;
+  if (event.ctrlKey && !event.metaKey && key.length === 1) {
+    const mapped = `C-${key.toLowerCase()}`;
+    if (["C-c", "C-d", "C-l", "C-u", "C-a", "C-e", "C-k", "C-w"].includes(mapped)) {
+      event.preventDefault();
+      if (scope === "global") globalTermLine = "";
+      await sendTerminalKeys(scope, { key: mapped });
+      if (scope === "global") await refreshGlobalCmd();
+      else await refreshTerminal();
+    }
+    return;
+  }
+  const special = { Enter: "Enter", Backspace: "BSpace", Tab: "Tab", Escape: "Escape", ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right", Home: "Home", End: "End", PageUp: "PPage", PageDown: "NPage", Delete: "DC" };
+  if (special[key]) {
+    event.preventDefault();
+    if (scope === "global" && key === "Enter") {
+      const command = globalTermLine.trim();
+      globalTermLine = "";
+      if (["captain start", "captain stop", "captain status", "captain lanes"].includes(command)) {
+        await sendTerminalKeys(scope, { key: "C-u" });
+        await api("/api/captain/global-terminal/send", { method: "POST", body: JSON.stringify({ text: command }) });
+      } else {
+        await sendTerminalKeys(scope, { key: "Enter" });
+      }
+      await refreshGlobalCmd();
+      return;
+    }
+    if (scope === "global" && key === "Backspace") globalTermLine = globalTermLine.slice(0, -1);
+    await sendTerminalKeys(scope, { key: special[key] });
+    if (scope === "global") await refreshGlobalCmd();
+    else await refreshTerminal();
+    return;
+  }
+  if (key.length === 1 && !event.metaKey && !event.altKey) {
+    event.preventDefault();
+    if (scope === "global") globalTermLine += key;
+    await sendTerminalKeys(scope, { text: key });
+    if (scope === "global") await refreshGlobalCmd();
+    else await refreshTerminal();
+  }
+}
+
+document.addEventListener("keydown", (event) => {
+  const target = event.target;
+  if (!(target instanceof HTMLElement)) return;
+  if (target.id === "term-keys" || target.id === "term-view") {
+    handleTerminalKey(event, "agent").catch((error) => { $("info-error").textContent = error.message; });
+  }
+  if (target.id === "global-term-keys" || target.id === "global-term-view") {
+    handleTerminalKey(event, "global").catch((error) => { $("global-cmd-error").textContent = error.message; });
+  }
+});
+
+document.addEventListener("click", (event) => {
+  if (event.target.closest("#term-view") && $("term-keys")) $("term-keys").focus();
+  if (event.target.closest("#global-term-view") && $("global-term-keys")) $("global-term-keys").focus();
 });
 
 async function showConnections() {
@@ -5861,8 +5974,8 @@ function terminalHtml() {
   return `<section class="info-card"><div class="term-head"><span class="term-dot${terminalState.online ? " is-on" : ""}"></span><span>${escapeHtml(status)}</span><button type="button" class="term-pill" id="lane-add">+ Lane</button><button type="button" class="term-pill" id="task-toggle">+ Task</button></div></section>
     ${task}
     <div class="term-lanes">${pills || `<p class="hint">No lanes for this agent.</p>`}</div>
-    <pre id="term-view" class="term-view">${escapeHtml(terminalState.output || "")}</pre>
-    <form id="term-send" class="term-input"><input name="text" placeholder="$ Type command…" autocomplete="off"><button type="submit">Send</button></form>`;
+    <div class="term-shell"><pre id="term-view" class="term-view is-live" tabindex="0" aria-label="Terminal">${escapeHtml(terminalState.output || "")}</pre>
+    <input id="term-keys" class="term-keys" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Terminal input"></div>`;
 }
 
 function captainsViewOpen() {
@@ -5904,7 +6017,7 @@ function startTerminalPoll() {
   terminalPoll = window.setInterval(() => {
     if (infoState.tab !== "terminal" || $("info-panel").hidden || document.hidden) return;
     refreshTerminal().catch(() => {});
-  }, 1500);
+  }, 700);
 }
 
 async function refreshTerminal() {
@@ -5929,12 +6042,26 @@ async function refreshTerminal() {
   const body = $("info-body");
   if (!body || infoState.tab !== "terminal") return;
   const active = document.activeElement;
-  const keep = active && body.contains(active) && (active.tagName === "INPUT" || active.tagName === "TEXTAREA");
+  const keepTerm = active && (active.id === "term-view" || active.id === "term-keys");
+  const keep = active && body.contains(active) && (active.tagName === "INPUT" || active.tagName === "TEXTAREA") && active.id !== "term-keys";
   const draft = keep ? active.value : "";
   const name = keep ? active.name : "";
+  const existing = $("term-view");
+  if (existing && $("term-keys") && !terminalState.taskOpen) {
+    existing.textContent = terminalState.output || "";
+    if (terminalState.pinned) existing.scrollTop = existing.scrollHeight;
+    const status = body.querySelector(".term-head span:not(.term-dot)");
+    const agent = currentAgent();
+    if (status) status.textContent = terminalState.online ? `${agent ? agent.name : "Agent"} · Online` : "Sandbox offline";
+    const dot = body.querySelector(".term-head .term-dot");
+    if (dot) dot.classList.toggle("is-on", Boolean(terminalState.online));
+    if (keepTerm) active.focus();
+    return;
+  }
   body.innerHTML = terminalHtml();
   const next = $("term-view");
   if (next && terminalState.pinned) next.scrollTop = next.scrollHeight;
+  if (keepTerm && $("term-keys")) $("term-keys").focus();
   if (keep && name) {
     const field = body.querySelector(`[name="${name}"]`);
     if (field) {

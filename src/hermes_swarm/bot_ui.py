@@ -1958,10 +1958,13 @@ class BotHandler(BaseHTTPRequestHandler):
         )
 
     def _usage_today(self) -> None:
-        from hermes_swarm.context_compact import usage_today
+        from hermes_swarm.context_compact import usage_periods, usage_today
 
         home = getattr(self, "hermes_home", None) or self.directory.hermes_home
-        self._json(200, usage_today(Path(home) if home is not None else None))
+        root = Path(home) if home is not None else None
+        payload = usage_today(root)
+        payload["periods"] = usage_periods(root)
+        self._json(200, payload)
 
     def _context_agent(self, agent_id: str):
         if agent_id not in self.directory.agents or agent_id == "captain-first-mate":
@@ -4122,6 +4125,9 @@ class BotHandler(BaseHTTPRequestHandler):
             if path == "/api/captain/global-terminal/send":
                 self._json(200, captain.send_terminal("global-cmd", str(body.get("text") or "")))
                 return
+            if path == "/api/captain/global-terminal/keys":
+                self._json(200, captain.send_keys("global-cmd", text=str(body.get("text") or ""), key=str(body.get("key") or ""), enter=bool(body.get("enter"))))
+                return
             if path == "/api/captain/main/send":
                 text = str(body.get("text") or "")
                 builtin = captain.handle_builtin(text)
@@ -4138,6 +4144,12 @@ class BotHandler(BaseHTTPRequestHandler):
                     raise captain.CaptainError("agent is not available")
                 session = captain.agent_session_name(send_parts[3])
                 self._json(200, captain.send_terminal(session, str(body.get("text") or "")))
+                return
+            if len(send_parts) == 5 and send_parts[:3] == ["api", "captain", "agent-terminal"] and send_parts[4] == "keys":
+                if send_parts[3] == "captain-first-mate":
+                    raise captain.CaptainError("agent is not available")
+                session = captain.agent_session_name(send_parts[3])
+                self._json(200, captain.send_keys(session, text=str(body.get("text") or ""), key=str(body.get("key") or ""), enter=bool(body.get("enter"))))
                 return
             if path == "/api/captain/lanes":
                 agent = str(body.get("agent") or "")
@@ -4168,6 +4180,10 @@ class BotHandler(BaseHTTPRequestHandler):
             if len(parts) == 5 and parts[:3] == ["api", "captain", "lanes"] and parts[4] == "input":
                 enter = body.get("enter")
                 self._json(200, captain.send_input(parts[3], str(body.get("text") or ""), True if enter is None else bool(enter)))
+                return
+            if len(parts) == 5 and parts[:3] == ["api", "captain", "lanes"] and parts[4] == "keys":
+                lane = captain.check_lane(parts[3])
+                self._json(200, captain.send_keys(f"lane-{lane}", text=str(body.get("text") or ""), key=str(body.get("key") or ""), enter=bool(body.get("enter"))))
                 return
             self._json(404, {"error": "not found"})
         except Exception as exc:

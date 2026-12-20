@@ -12,7 +12,7 @@
   <link rel="icon" href="/icon-192.png" sizes="192x192">
   <link rel="icon" href="/icon-512.png" sizes="512x512">
   <link rel="apple-touch-icon" href="/icon-192.png">
-  <link rel="stylesheet" href="/app.css?v=20251219-cockpit">
+  <link rel="stylesheet" href="/app.css?v=20251220-tokens">
 </head>
 <body>
   <div id="boot-loading" class="boot-loading" hidden aria-busy="true">
@@ -104,7 +104,7 @@
         <div class="model-switch">
           <div class="model-active-wrap">
             <div class="usage-wrap">
-              <button id="usage-today" class="usage-pill" type="button" aria-expanded="false" title="Today's usage"><span class="usage-label">TOKENS TODAY</span> <span class="usage-nums">$0.000 · 0</span></button>
+              <button id="usage-today" class="usage-pill" type="button" aria-expanded="false" title="Tokens"><span class="usage-label">Tokens</span> <span class="usage-nums">$0.000 · 0</span></button>
               <div id="usage-pop" class="usage-pop" hidden></div>
             </div>
             <button id="model-pill" class="model-pill model-pill--active" type="button" aria-haspopup="dialog" aria-expanded="false" title="Choose a model">DeepSeek V4 Flash</button>
@@ -421,11 +421,11 @@
         <button type="button" data-info="cron">Cron Jobs</button>
         <button type="button" data-info="mcp">MCP</button>
         <button type="button" data-info="apps">Apps</button>
-        <button type="button" data-info="terminal">Terminal</button>
         <button type="button" data-info="apis">APIs & SSH</button>
         <button type="button" data-info="loras">LoRAs</button>
         <button type="button" data-info="skills">Skills</button>
         <button type="button" data-info="runlog">Logs</button>
+        <button type="button" data-info="terminal">Terminal</button>
       </div>
       <div id="info-body" class="info-body"></div>
       <p id="info-error" class="error"></p>
@@ -488,6 +488,6 @@
     </aside>
   </div>
   <script src="/intake.js?v=20251215-steer"></script>
-  <script src="/app.js?v=20251219-cockpit"></script>
+  <script src="/app.js?v=20251220-tokens"></script>
 </body>
 </html>
