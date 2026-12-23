@@ -1,0 +1,30 @@
+version: 1
+skills:
+  - name: res
+    repo: https://github.com/alextnetto/res
+    commit: 1d05d9c4a9f96d3cd94e9fa49609f98d7e4b4563
+    skill_path: skills/reverse-engineering-saas
+    profiles:
+      - ui-reverse
+    license: MIT
+
+  - name: frontend-design
+    repo: https://github.com/anthropics/skills
+    commit: c82f95bc9d46711013adb11f692bcd915f559ce0
+    skill_path: skills/frontend-design
+    profiles:
+      - ui-reverse
+    license: Apache-2.0
+
+  - name: skillui
+    repo: https://github.com/amaancoderx/npxskillui
+    commit: d49998afcbc98260da88da91a5282352ad64a983
+    skill_path: skills/skillui
+    source: local-wrapper
+    profiles:
+      - ui-reverse
+    license: MIT
+    npm:
+      package: skillui
+      version: 1.3.4
+      integrity: sha512-zdVlZTvqGYeL07HQ6/D3y7b9YtENYvXN666x2hPNs6FTzgvnJ3cMHSI6wNKIzIyLaqLEjr12YTIezQCowYV1bg==

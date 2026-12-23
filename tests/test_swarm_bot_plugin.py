@@ -1,0 +1,135 @@
+"""The gateway plugin loads its own DSML parser and skips other models."""
+
+import importlib.util
+import logging
+import sys
+import types
+from pathlib import Path
+
+from hermes_swarm.dsml import plugin_dsml_path, preview_text, split_dsml
+
+ROOT = Path(__file__).resolve().parents[1]
+PLUGIN = ROOT / "plugins" / "swarm-bot"
+DSML_TEXT = (
+    '<｜DSML｜calls><｜DSML｜invoke name="bash">'
+    '<｜DSML｜parameter name="command" string="true">echo hi</｜DSML｜parameter>'
+    "</｜DSML｜invoke></｜DSML｜calls>"
+)
+
+
+def _load(path: Path, name: str):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_panel_uses_the_plugin_parser():
+    path = plugin_dsml_path()
+    assert path.resolve() == (PLUGIN / "dsml.py").resolve()
+    assert "import hermes_swarm" not in path.read_text(encoding="utf-8")
+    assert split_dsml.__code__.co_filename == str(path)
+    assert "DSML" not in preview_text(DSML_TEXT)
+    assert preview_text(DSML_TEXT) == "Tool call"
+    assert preview_text("Checking the workspace.\n" + DSML_TEXT).startswith("Checking the workspace.")
+
+
+def test_non_deepseek_response_is_not_rewritten():
+    parser = _load(PLUGIN / "dsml.py", "swarm_bot_dsml_test")
+
+    class ToolCall:
+        def __init__(self, id, name, arguments, provider_data=None):
+            self.id = id
+            self.name = name
+            self.arguments = arguments
+
+    class Normalized:
+        def __init__(self, content):
+            self.content = content
+            self.tool_calls = None
+            self.finish_reason = "stop"
+
+    class Transport:
+        def normalize_response(self, response, **kwargs):
+            del kwargs
+            return Normalized(response.content)
+
+    chat = types.ModuleType("agent.transports.chat_completions")
+    chat.ChatCompletionsTransport = Transport
+    types_mod = types.ModuleType("agent.transports.types")
+    types_mod.ToolCall = ToolCall
+    saved = {name: sys.modules.get(name) for name in ("agent", "agent.transports", "agent.transports.chat_completions", "agent.transports.types")}
+    sys.modules["agent"] = types.ModuleType("agent")
+    sys.modules["agent.transports"] = types.ModuleType("agent.transports")
+    sys.modules["agent.transports.chat_completions"] = chat
+    sys.modules["agent.transports.types"] = types_mod
+    try:
+        assert parser.install_transport_hook() is True
+
+        class Response:
+            def __init__(self, model, content):
+                self.model = model
+                self.content = content
+
+        other = Transport().normalize_response(Response("gemini-2.5-flash", DSML_TEXT))
+        assert "DSML" in other.content
+        assert other.tool_calls is None
+        recovered = Transport().normalize_response(Response("deepseek-flash", DSML_TEXT))
+        assert recovered.finish_reason == "tool_calls"
+        assert recovered.tool_calls[0].name == "bash"
+        assert "DSML" not in (recovered.content or "")
+    finally:
+        for name, module in saved.items():
+            if module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
+
+
+def test_missing_transport_warns_once(caplog):
+    plugin = _load(PLUGIN / "__init__.py", "swarm_bot_plugin_test")
+    plugin._dsml_warned = False
+    saved = {name: sys.modules.get(name) for name in ("agent", "agent.transports", "agent.transports.chat_completions", "agent.transports.types")}
+    for name in saved:
+        sys.modules.pop(name, None)
+    try:
+        with caplog.at_level(logging.WARNING, logger="swarm_bot"):
+            plugin._install_dsml()
+            plugin._install_dsml()
+    finally:
+        for name, module in saved.items():
+            if module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
+    warnings = [record.message for record in caplog.records if record.name == "swarm_bot"]
+    assert len(warnings) == 1
+    assert "DSML recovery did not install" in warnings[0]
+
+
+def test_register_uses_the_023_plugin_api():
+    plugin = _load(PLUGIN / "__init__.py", "swarm_bot_plugin_register")
+
+    class Context:
+        def __init__(self):
+            self.hooks = []
+            self.tools = []
+            self.commands = []
+
+        def register_hook(self, name, callback):
+            self.hooks.append((name, callback))
+
+        def register_tool(self, **kwargs):
+            self.tools.append(kwargs)
+
+        def register_command(self, name, handler, description=""):
+            self.commands.append(name)
+
+    ctx = Context()
+    plugin.register(ctx)
+    assert ctx.hooks[0][0] == "pre_llm_call"
+    assert ctx.tools[0]["name"] == "request_connection"
+    assert "parameters" in ctx.tools[0]["schema"]
+    assert ctx.tools[0]["handler"]() .endswith("[[herdz-connect:gmail]]")
+    assert ctx.commands == ["v4", "flash", "novoagente", "swarm", "council"]
+    assert "pre_tool_call" in [name for name, _callback in ctx.hooks]

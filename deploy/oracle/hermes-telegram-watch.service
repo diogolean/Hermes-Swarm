@@ -1,0 +1,12 @@
+[Unit]
+Description=Bind Hermes Swarm forum topics after the first group message
+After=docker.service
+
+[Service]
+Type=simple
+ExecStart=/bin/bash /home/ubuntu/hermes-deploy/deploy/oracle/watch-telegram-topics.sh
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target

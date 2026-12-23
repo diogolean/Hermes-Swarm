@@ -1,0 +1,10 @@
+[Unit]
+Description=Retry Tailscale Serve until the tailnet allows it
+
+[Timer]
+OnBootSec=30
+OnUnitActiveSec=2min
+AccuracySec=30
+
+[Install]
+WantedBy=timers.target

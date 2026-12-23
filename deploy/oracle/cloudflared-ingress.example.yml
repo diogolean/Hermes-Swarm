@@ -1,0 +1,10 @@
+# Token-based tunnels ignore this file. Put the same route in Zero Trust:
+# Networks -> Tunnels -> Public Hostname
+#   Subdomain: herdz
+#   Domain: diogolean.com
+#   Type: HTTP
+#   URL: 127.0.0.1:9120
+ingress:
+  - hostname: herdz.diogolean.com
+    service: http://127.0.0.1:9120
+  - service: http_status:404

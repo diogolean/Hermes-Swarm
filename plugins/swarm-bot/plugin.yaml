@@ -1,0 +1,4 @@
+name: swarm-bot
+version: 0.1.0
+description: Per-topic model switch, agent creation, and DeepSeek DSML tool-call recovery.
+author: Hermes Swarm

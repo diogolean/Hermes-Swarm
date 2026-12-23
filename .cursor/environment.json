@@ -1,0 +1,3 @@
+{
+  "install": "bash scripts/dev-install.sh"
+}

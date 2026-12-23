@@ -1,0 +1,55 @@
+# Secrets and local credentials
+.env
+.env.*
+!.env.example
+secrets/*
+!secrets/*.example
+!secrets/README.md
+!secrets/inventory.yaml
+*.pem
+*.key
+*.crt
+*.cer
+*.p8
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+*.kubeconfig
+auth.json
+credentials.json
+oci_api_key.pem
+
+# Runtime state
+var/
+hermes-data/
+data/
+logs/
+backups/*.zip
+backups/*.tar
+backups/*.tar.gz
+*.db
+*.db-shm
+*.db-wal
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+
+# Editors and OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Local Hermes homes created during development
+.hermes-home/
+tmp/

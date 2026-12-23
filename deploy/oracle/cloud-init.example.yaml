@@ -1,0 +1,32 @@
+# Example only. The supported host setup is deploy/oracle/bootstrap-ubuntu.sh.
+# Supply the public key through OCI at instance creation.
+# Do not commit a private key, a tenancy OCID, or a real public key.
+
+#cloud-config
+package_update: true
+packages:
+  - docker.io
+  - docker-compose-v2
+  - git
+  - curl
+  - unattended-upgrades
+
+users:
+  - name: hermes
+    groups: [docker]
+    shell: /bin/bash
+    sudo: ["ALL=(ALL) NOPASSWD: /usr/bin/docker, /usr/bin/docker-compose, /usr/bin/systemctl"]
+    ssh_authorized_keys:
+      - ${HERMES_SSH_PUBLIC_KEY}
+
+write_files:
+  - path: /etc/ssh/sshd_config.d/hermes-swarm.conf
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
+      AllowUsers ubuntu hermes
+
+runcmd:
+  - systemctl enable --now docker
+  - systemctl reload ssh || systemctl reload sshd
