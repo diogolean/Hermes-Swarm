@@ -236,6 +236,10 @@ def generate_qwen_edit(
         raise rg.RunPodError("a prompt is required")
     pod = pod_id or rg._pod_id(home, agent, opener=opener)
     root = rg.comfy_base(pod)
+    try:
+        rg.prepare_gpu_for_comfyui(home, agent, opener=opener, pod_id=pod)
+    except Exception:
+        pass
     w, h = resolve_size(source, width, height)
     stamp = date.today().isoformat()
     library = not out_dir

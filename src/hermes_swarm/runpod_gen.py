@@ -240,6 +240,113 @@ def free_comfyui_vram(
     except Exception:
         return False
 
+
+OBLITERATED_PORT = 19123
+
+
+def obliterated_root(pod_id: str) -> str:
+    if not str(pod_id or "").strip():
+        raise RunPodError("pod id is not configured")
+    return f"https://{str(pod_id).strip()}-{OBLITERATED_PORT}.proxy.runpod.net"
+
+
+def _obliterated_model_id(home: Path) -> str:
+    """Configured Obliterated model id, if any. Never raises."""
+    env_id = str(os.environ.get("RUNPOD_OBLITERATED_MODEL") or "").strip()
+    path = Path(home) / "swarm-bot" / "runpod-chat.json"
+    if path.is_file():
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            loaded = {}
+        if isinstance(loaded, dict):
+            row = loaded.get("obliterated") if isinstance(loaded.get("obliterated"), dict) else {}
+            saved = str(row.get("id") or loaded.get("model") or "").strip()
+            if saved:
+                return saved
+    return env_id
+
+
+def _ollama_headers() -> dict[str, str]:
+    headers = {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": "Mozilla/5.0"}
+    secret = str(os.environ.get("RUNPOD_CHAT_API_KEY") or "").strip()
+    if secret:
+        headers["Authorization"] = f"Bearer {secret}"
+    return headers
+
+
+def _read_json_body(response) -> dict:
+    raw = response.read()
+    if not raw:
+        return {}
+    try:
+        payload = json.loads(raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else raw)
+    except Exception:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def unload_obliterated_vram(
+    home: Path,
+    agent: str,
+    *,
+    opener=None,
+    pod_id: str = "",
+    timeout: float = 5.0,
+) -> bool:
+    """Best-effort: ask Ollama to drop Obliterated from VRAM (keep_alive 0) so ComfyUI can use the GPU.
+
+    Never raises: if the pod is off, Ollama is not up yet, or the pod id is unknown, returns False.
+    """
+    try:
+        pod = pod_id or _pod_id(home, agent, opener=opener)
+        root = obliterated_root(pod)
+        open_url = opener or urlopen
+        headers = _ollama_headers()
+        names: list[str] = []
+        try:
+            probe = Request(root + "/api/ps", headers=headers, method="GET")
+            with open_url(probe, timeout=timeout) as response:
+                payload = _read_json_body(response)
+            rows = payload.get("models") if isinstance(payload.get("models"), list) else []
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                name = str(row.get("name") or row.get("model") or "").strip()
+                if name and name not in names:
+                    names.append(name)
+        except Exception:
+            names = []
+        if not names:
+            configured = _obliterated_model_id(Path(home))
+            if configured:
+                names.append(configured)
+        if not names:
+            return False
+        unloaded = False
+        for name in names:
+            request = Request(
+                root + "/api/generate",
+                data=json.dumps({"model": name, "prompt": "", "keep_alive": 0, "stream": False}).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with open_url(request, timeout=timeout) as response:
+                response.read()
+            unloaded = True
+        return unloaded
+    except Exception:
+        return False
+
+
+def prepare_gpu_for_comfyui(home: Path, agent: str, *, opener=None, pod_id: str = "") -> bool:
+    """Unload Obliterated before a ComfyUI job. Failures stay non-fatal."""
+    try:
+        return bool(unload_obliterated_vram(Path(home), agent, opener=opener, pod_id=pod_id))
+    except Exception:
+        return False
+
+
 def _identity_key(text: str) -> str:
     """Loose comparison key: lowercase, punctuation collapsed to single spaces."""
     return re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
@@ -488,6 +595,7 @@ def generate_reference_images(
         raise RunPodError("a prompt is required")
     pod = pod_id or _pod_id(home, agent, opener=opener)
     root = base_url or comfy_base(pod)
+    prepare_gpu_for_comfyui(home, agent, opener=opener, pod_id=pod)
     uploaded = _upload_image(opener, root, source)
     paths, markers, qa_reports, drive_reports = [], [], [], []
     batch = batch_id or uuid.uuid4().hex[:12]
@@ -915,6 +1023,7 @@ def generate_images(
     _record_sent_prompt(home, agent, _format_prompt_note(model_label, subject, effective_rows))
     if not then_video and not batch_id and offset == 0:
         generation_started(agent, new=True)
+    prepare_gpu_for_comfyui(home, agent, opener=opener, pod_id=pod)
     touch_activity(home, pod, running=True)
     try:
         for index, prompt in enumerate(effective_rows, start=1):
@@ -976,6 +1085,7 @@ def generate_video(home: Path, agent: str, image_path: str, prompt: str, *, open
         raise RunPodError("source image not found")
     pod = pod_id or _pod_id(home, agent, opener=opener)
     root = base_url or comfy_base(pod)
+    prepare_gpu_for_comfyui(home, agent, opener=opener, pod_id=pod)
     model_label = _workflow_model_label(kind="video")
     vid_key = uuid.uuid4().hex[:12]
     _record_sent_prompt(home, agent, _format_prompt_note(model_label, "Video", [prompt]))
@@ -1049,6 +1159,7 @@ def generate_chained_video(
         raise RunPodError("source image not found")
     pod = pod_id or _pod_id(home, agent, opener=opener)
     root = base_url or comfy_base(pod)
+    prepare_gpu_for_comfyui(home, agent, opener=opener, pod_id=pod)
     segments, seg_length, approx_seconds = plan_chained_segments(duration_seconds, segment_prompts=segment_prompts)
     total_frames = 1 + segments * (seg_length - 1)
     prompts_for_graph = [str(p).strip() for p in (segment_prompts or []) if str(p).strip()]

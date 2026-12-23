@@ -121,6 +121,7 @@ def test_qwen_batch_loop_generates_every_prompt(tmp_path: Path, monkeypatch):
 
     monkeypatch.setattr(rg, "_pod_id", lambda *a, **k: "pod")
     monkeypatch.setattr(rg, "comfy_base", lambda pod: "http://comfy")
+    monkeypatch.setattr(rg, "prepare_gpu_for_comfyui", lambda *a, **k: True)
     monkeypatch.setattr(rg, "_upload_image", lambda *a, **k: "ref.png")
     monkeypatch.setattr(rg, "touch_activity", lambda *a, **k: None)
 

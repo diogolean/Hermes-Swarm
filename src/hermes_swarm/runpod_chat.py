@@ -1122,6 +1122,8 @@ def _craft_for_turn(ts: dict, *, kind: str, tool_prompts: list[str], character: 
         count = requested_image_count(user)
     if not user:
         user = "\n".join(tool_prompts)
+    if callable(ts.get("llm_call")):
+        _prepare_planning_gpu(home, ts)
     try:
         result = craft_prompts(
             user,
@@ -1317,6 +1319,25 @@ def _free_pod_vram_for_planning(home: Path, agent: str, opener) -> bool:
         return False
 
 
+def _unload_obliterated_for_generation(home: Path, agent: str, opener) -> bool:
+    """Best-effort Obliterated unload before ComfyUI generation (never raises, never blocks the job)."""
+    try:
+        from hermes_swarm.runpod_gen import unload_obliterated_vram
+
+        return bool(unload_obliterated_vram(Path(home), agent, opener=opener))
+    except Exception:
+        return False
+
+
+def _prepare_planning_gpu(home: Path | None, turn_state: dict | None, opener=None) -> bool:
+    """Free ComfyUI VRAM before Obliterated plans or translates prompts."""
+    if home is None:
+        return False
+    ts = turn_state if isinstance(turn_state, dict) else {}
+    agent = str(ts.get("agent") or "runpod-expert")
+    return _free_pod_vram_for_planning(Path(home), agent, opener if opener is not None else ts.get("opener"))
+
+
 def _plan_all_prompt_chunks(
     home: Path,
     agent: str,
@@ -1472,8 +1493,9 @@ def _run_pipelined_image_batch(
     if cancelled:
         stopped = True
 
-    # ---- Phase 2: generate ALL planned images straight through on ComfyUI ----
+    # ---- Phase 2: unload Obliterated, then generate ALL planned images straight through on ComfyUI ----
     if not stopped:
+        _unload_obliterated_for_generation(Path(home), agent, opener)
         for cidx, prompts in enumerate(planned_chunks):
             if callable(is_cancelled) and is_cancelled():
                 stopped = True
@@ -1654,8 +1676,9 @@ def _run_pipelined_video_batch(
     if cancelled:
         stopped = True
 
-    # ---- Phase 2: generate ALL planned videos straight through on ComfyUI ----
+    # ---- Phase 2: unload Obliterated, then generate ALL planned videos straight through on ComfyUI ----
     if not stopped:
+        _unload_obliterated_for_generation(Path(home), agent, opener)
         for pair in planned_pairs[:n]:
             if callable(is_cancelled) and is_cancelled():
                 stopped = True
@@ -1727,6 +1750,9 @@ def _execute_runpod_tool(home: Path, agent: str, name: str, args: dict, *, opene
     )
 
     markers: list[str] = []
+    if isinstance(turn_state, dict) and opener is not None:
+        turn_state.setdefault("opener", opener)
+        turn_state.setdefault("agent", agent)
     try:
         if name == "runpod_status":
             row = pod_status(home, agent, opener=opener)
@@ -1796,7 +1822,10 @@ def _execute_runpod_tool(home: Path, agent: str, name: str, args: dict, *, opene
             if ref_path and (engine == "qwen" or (engine != "pulid" and qwen_edit_request(user_msg))):
                 if qwen_mode not in {"fast", "quality"}:
                     qwen_mode = qwen_edit_request(user_msg) or "fast"
-                text, qmarkers = _run_qwen_edit(Path(home), agent, ref_path, vary_qwen_prompts(prompts, turn_state.get("llm_call") if isinstance(turn_state, dict) else None), qwen_mode, turn_state, opener)
+                llm_call = turn_state.get("llm_call") if isinstance(turn_state, dict) else None
+                if callable(llm_call):
+                    _prepare_planning_gpu(Path(home), turn_state if isinstance(turn_state, dict) else None, opener)
+                text, qmarkers = _run_qwen_edit(Path(home), agent, ref_path, vary_qwen_prompts(prompts, llm_call), qwen_mode, turn_state, opener)
                 markers.extend(qmarkers)
                 if qmarkers:
                     _remember_saved_ref(Path(home), agent, ref_path, str((turn_state or {}).get("conversation") or "") if isinstance(turn_state, dict) else "", turn_state)
@@ -2187,6 +2216,7 @@ def complete_chat(
         "conversation": conversation,
         "obliterated": _is_obliterated(home, model),
         "chat_model": model,
+        "opener": opener,
     }
     if not turn_state["attachments"] and home is not None:
         turn_state["attachments"] = _image_attachments(Path(home), message)
@@ -2234,6 +2264,8 @@ def complete_chat(
             except Exception:
                 want = 1
             want = max(1, min(want, 30))
+            if callable(llm_call):
+                _prepare_planning_gpu(Path(home), turn_state, opener)
             summary, qwen_markers = _run_qwen_edit(
                 Path(home), agent, str(turn_state["attachments"][0]), _qwen_edit_prompts(str(turn_state.get("user_message") or message), want, llm_call), qwen_mode, turn_state, opener,
             )
@@ -2272,6 +2304,9 @@ def complete_chat(
                 return _finish_turn(home, agent, reply_text, turn_state, batch_markers, opener=opener, use_tools=use_tools)
     max_rounds = 3 if use_tools else 1
     for _round in range(max_rounds):
+        if home is not None:
+            # ComfyUI may still hold the shared GPU from the previous job or tool round.
+            _free_pod_vram_for_planning(Path(home), agent, opener)
         body: dict = {"model": model, "messages": messages}
         if use_tools:
             body["tools"] = RUNPOD_TOOLS
