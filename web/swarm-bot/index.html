@@ -12,7 +12,7 @@
   <link rel="icon" href="/icon-192.png" sizes="192x192">
   <link rel="icon" href="/icon-512.png" sizes="512x512">
   <link rel="apple-touch-icon" href="/icon-192.png">
-  <link rel="stylesheet" href="/app.css?v=20251224-stream">
+  <link rel="stylesheet" href="/app.css?v=20251224-tabs">
 </head>
 <body>
   <div id="boot-loading" class="boot-loading" hidden aria-busy="true">
@@ -90,6 +90,7 @@
       </div>
       <div id="sidebar-resizer" class="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar"></div>
     </aside>
+    <button id="sidebar-scrim" class="sidebar-scrim" type="button" hidden aria-label="Close agents"></button>
     <input id="agent-icon" type="file" accept="image/png,image/webp,image/jpeg" hidden>
     <main class="chat">
       <header class="chat-bar">
@@ -120,8 +121,9 @@
         </button>
       </header>
       <div id="conv-bar" class="conv-bar">
+        <div id="conv-tabs" class="conv-tabs" role="tablist" aria-label="Conversation tabs"></div>
         <button id="conv-toggle" type="button" aria-expanded="false" aria-controls="conv-panel">Conversations</button>
-        <p id="conv-label" class="conv-label">Main conversation</p>
+        <p id="conv-label" class="conv-label" hidden>Main conversation</p>
       </div>
       <div id="conv-panel" class="conv-panel" hidden>
         <div class="conv-filters" role="tablist">
@@ -458,6 +460,6 @@
       </div>
     </aside>
   </div>
-  <script src="/app.js?v=20251224-stream4"></script>
+  <script src="/app.js?v=20251224-tabs"></script>
 </body>
 </html>

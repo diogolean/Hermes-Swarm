@@ -10,6 +10,9 @@ const state = {
   transcriptScrollPending: false,
   conversation: "",
   convSource: "",
+  tabs: [],
+  activeTab: "",
+  tabCache: {},
   expandedUser: new Set(),
   catalog: { models: [], favorites: [], chat_models: [], curated: [], tiers: [] },
   agentModels: { principal: "deepseek-flash", qa: "deepseek-flash", qa_enabled: false, qa_rounds: 1, available: [] },
@@ -783,6 +786,171 @@ function updateConvLabel(canonical = !state.conversation) {
   label.textContent = canonical || !state.conversation
     ? "Main conversation"
     : "History — a new message goes to the main conversation";
+  renderConversationTabs();
+}
+
+const TAB_CACHE_LIMIT = 6;
+const TAB_MESSAGE_LIMIT = 40;
+
+function tabIdFor(agentId, conversation) {
+  return conversation ? `conv:${conversation}` : `agent:${agentId || "general"}`;
+}
+
+function currentTab() {
+  return state.tabs.find((tab) => tab.id === state.activeTab) || null;
+}
+
+function slimTabMessages(messages) {
+  return (messages || []).slice(-TAB_MESSAGE_LIMIT).map((row) => ({
+    id: row.id || "",
+    role: row.role,
+    text: String(row.text || "").slice(0, 8000),
+    run_id: row.run_id || "",
+  }));
+}
+
+function evictTabCache() {
+  const active = state.activeTab;
+  const keys = Object.keys(state.tabCache).filter((key) => key !== active);
+  keys.sort((a, b) => Number(state.tabCache[a]?.at || 0) - Number(state.tabCache[b]?.at || 0));
+  while (keys.length > TAB_CACHE_LIMIT) {
+    const oldest = keys.shift();
+    delete state.tabCache[oldest];
+  }
+}
+
+function rememberTabCache(tabId, messages) {
+  if (!tabId) return;
+  state.tabCache[tabId] = { at: Date.now(), messages: slimTabMessages(messages) };
+  evictTabCache();
+}
+
+function unmountTranscriptDom() {
+  const box = $("transcript");
+  if (!box) return;
+  box.querySelectorAll("img, video, audio, source").forEach((node) => {
+    const src = node.getAttribute("src") || "";
+    if (src.startsWith("blob:")) URL.revokeObjectURL(src);
+  });
+  box.replaceChildren();
+}
+
+function saveActiveTabState() {
+  const tab = currentTab();
+  if (!tab) return;
+  tab.draft = $("message") ? $("message").value : "";
+  tab.scroll = $("transcript") ? $("transcript").scrollTop : 0;
+  tab.files = pendingFiles.slice();
+  rememberTabCache(tab.id, chatHistory());
+}
+
+function restoreTabChrome(tab) {
+  if ($("message")) {
+    $("message").value = tab && tab.draft ? tab.draft : "";
+    growMessage();
+  }
+  pendingFiles.splice(0, pendingFiles.length, ...((tab && tab.files) || []));
+  drawPending();
+}
+
+function ensureConversationTab({ agentId, conversation = "", title = "" } = {}) {
+  const id = tabIdFor(agentId, conversation);
+  let tab = state.tabs.find((item) => item.id === id);
+  if (!tab) {
+    tab = {
+      id,
+      agent: agentId || state.current,
+      conversation: conversation || "",
+      title: title || (conversation ? "History" : "Main conversation"),
+      unread: false,
+      draft: "",
+      scroll: 0,
+      files: [],
+    };
+    state.tabs.push(tab);
+  } else if (title) {
+    tab.title = title;
+  }
+  return tab;
+}
+
+function renderConversationTabs() {
+  const strip = $("conv-tabs");
+  if (!strip) return;
+  if (!state.tabs.length) {
+    ensureConversationTab({ agentId: state.current, conversation: state.conversation });
+  }
+  strip.innerHTML = state.tabs.map((tab) => {
+    const active = tab.id === state.activeTab;
+    const unread = tab.unread && !active ? " is-unread" : "";
+    return `<div class="conv-tab${active ? " is-active" : ""}${unread}" role="presentation">
+      <button type="button" class="conv-tab-main" role="tab" aria-selected="${active ? "true" : "false"}" data-tab="${escapeHtml(tab.id)}">${escapeHtml(tab.title)}</button>
+      <button type="button" class="conv-tab-close" data-close-tab="${escapeHtml(tab.id)}" aria-label="Close ${escapeHtml(tab.title)}">×</button>
+    </div>`;
+  }).join("");
+}
+
+async function activateConversationTab(tabId) {
+  const tab = state.tabs.find((item) => item.id === tabId);
+  if (!tab) return;
+  if (state.activeTab && state.activeTab !== tabId) saveActiveTabState();
+  unmountTranscriptDom();
+  state.activeTab = tab.id;
+  state.current = tab.agent;
+  state.conversation = tab.conversation || "";
+  tab.unread = false;
+  document.body.dataset.agent = tab.agent;
+  restoreTabChrome(tab);
+  const cached = state.tabCache[tab.id];
+  if (cached && cached.messages && cached.messages.length) {
+    state.transcript = cached.messages.slice();
+    drawTranscript();
+  } else {
+    showTranscriptLoading();
+  }
+  renderConversationTabs();
+  try {
+    await loadTranscript();
+    drawTranscript();
+    if ($("transcript") && tab.scroll) $("transcript").scrollTop = tab.scroll;
+    else scrollTranscriptToEnd();
+  } catch (error) {
+    setStatus(error.message || "Could not open that conversation.", true);
+  }
+}
+
+async function closeConversationTab(tabId) {
+  const index = state.tabs.findIndex((item) => item.id === tabId);
+  if (index < 0) return;
+  const closingActive = state.activeTab === tabId;
+  if (closingActive) saveActiveTabState();
+  state.tabs.splice(index, 1);
+  delete state.tabCache[tabId];
+  if (!closingActive) {
+    renderConversationTabs();
+    return;
+  }
+  unmountTranscriptDom();
+  const next = state.tabs[index] || state.tabs[index - 1] || null;
+  if (next) {
+    await activateConversationTab(next.id);
+    return;
+  }
+  state.activeTab = "";
+  state.transcript = [];
+  restoreTabChrome(null);
+  const fresh = ensureConversationTab({ agentId: state.current || "general", title: "Main conversation" });
+  await activateConversationTab(fresh.id);
+}
+
+function openSidebar() {
+  $("sidebar").classList.add("is-open");
+  if ($("sidebar-scrim")) $("sidebar-scrim").hidden = false;
+}
+
+function closeSidebar() {
+  $("sidebar").classList.remove("is-open");
+  if ($("sidebar-scrim")) $("sidebar-scrim").hidden = true;
 }
 
 async function loadTranscript({ preserveLocal } = {}) {
@@ -2198,9 +2366,14 @@ function paintSwitchIdentity(agent, id) {
 
 async function selectAgent(id) {
   const epoch = ++switchEpoch;
+  saveActiveTabState();
+  unmountTranscriptDom();
+  const tab = ensureConversationTab({ agentId: id, conversation: "", title: "Main conversation" });
+  state.activeTab = tab.id;
   state.current = id;
   state.conversation = "";
   state.creating = false;
+  restoreTabChrome(tab);
   document.body.dataset.agent = id;
   showChat();
   const agent = currentAgent();
@@ -2229,7 +2402,8 @@ async function selectAgent(id) {
   if (epoch !== switchEpoch) return;
   await infoPromise;
   document.body.dataset.agent = id;
-  $("sidebar").classList.remove("is-open");
+  closeSidebar();
+  renderConversationTabs();
   loadConversations().catch(() => {});
 }
 
@@ -2278,7 +2452,15 @@ async function openConversation(item) {
   const agentId = item.agent || state.current;
   const canonical = Boolean(item.canonical) && agentId === state.current;
   const switched = Boolean(agentId && agentId !== state.current);
-  state.conversation = canonical ? "" : item.id || "";
+  saveActiveTabState();
+  unmountTranscriptDom();
+  const conversation = canonical ? "" : item.id || "";
+  const title = previewText(item.title || item.id || "") || (canonical ? "Main conversation" : "History");
+  const tab = ensureConversationTab({ agentId, conversation, title });
+  state.activeTab = tab.id;
+  state.conversation = conversation;
+  restoreTabChrome(tab);
+  renderConversationTabs();
   if (switched) {
     state.current = agentId;
     state.creating = false;
@@ -3529,7 +3711,7 @@ async function openSettings() {
   $("editor-drawer").hidden = true;
   $("agent-name").textContent = "Settings";
     $("agent-desc").textContent = "Usage, skills, MCP hub, models, toolsets, memory, cron, and approvals";
-  $("sidebar").classList.remove("is-open");
+  closeSidebar();
   try {
     const [native, models, tasks, usage] = await Promise.all([
       api(`/api/settings?agent=${encodeURIComponent(state.current)}`),
@@ -3810,7 +3992,7 @@ $("open-captains").addEventListener("click", async () => {
   $("captains").hidden = false;
   $("agent-name").textContent = "Captains";
   $("agent-desc").textContent = "Outbound connectors and their tasks";
-  $("sidebar").classList.remove("is-open");
+  closeSidebar();
   stopCaptains();
   try {
     await refreshCaptains();
@@ -3856,7 +4038,7 @@ async function showConnections() {
   } catch (error) {
     $("connection-error").textContent = error.message;
   }
-  $("sidebar").classList.remove("is-open");
+  closeSidebar();
 }
 
 $("open-connections").addEventListener("click", () => {
@@ -4024,8 +4206,18 @@ $("connection-form").addEventListener("submit", async (event) => {
     $("connection-error").textContent = error.message;
   }
 });
-$("open-sidebar").addEventListener("click", () => $("sidebar").classList.add("is-open"));
-$("close-sidebar").addEventListener("click", () => $("sidebar").classList.remove("is-open"));
+$("open-sidebar").addEventListener("click", () => openSidebar());
+$("close-sidebar").addEventListener("click", () => closeSidebar());
+$("sidebar-scrim")?.addEventListener("click", () => closeSidebar());
+$("conv-tabs")?.addEventListener("click", (event) => {
+  const close = event.target.closest("[data-close-tab]");
+  if (close) {
+    closeConversationTab(close.dataset.closeTab).catch((error) => setStatus(error.message, true));
+    return;
+  }
+  const tab = event.target.closest("[data-tab]");
+  if (tab) activateConversationTab(tab.dataset.tab).catch((error) => setStatus(error.message, true));
+});
 
 const sidebarKey = "cadu-sidebar";
 const drawerKey = "cadu-drawer";
@@ -4574,7 +4766,7 @@ async function openSkills() {
   $("skills-page").hidden = false;
   $("agent-name").textContent = "Skills";
   $("agent-desc").textContent = "Skills, plugins, and programs";
-  $("sidebar").classList.remove("is-open");
+  closeSidebar();
   try {
     const data = await api("/api/hermes-skills");
     $("skills-catalog").innerHTML = skillGroupsHtml(data, false);
