@@ -1,0 +1,12 @@
+[Unit]
+Description=HERDZ deterministic host watchdog
+After=network-online.target docker.service hermes-swarm-bot.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=__HERMES_SWARM_ROOT__
+Environment=PYTHONPATH=__HERMES_SWARM_ROOT__/src
+Environment=HERMES_SWARM_ROOT=__HERMES_SWARM_ROOT__
+Environment=HERMES_SWARM_HOME=/srv/hermes
+ExecStart=/usr/bin/python3 __HERMES_SWARM_ROOT__/deploy/oracle/herdz-watchdog.py
+Nice=10
