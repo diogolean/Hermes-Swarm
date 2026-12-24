@@ -76,8 +76,16 @@ def _own(path: Path) -> None:
     os.chown(path, int(uid), int(gid))
 
 
+def _excluded(profile: str) -> bool:
+    from hermes_swarm.hermes_skills import is_captain
+
+    return is_captain(profile)
+
+
 def ensure_profile_provider(home: Path, profile: str, api_key: str) -> None:
     """Point one installed profile at deepseek-flash and store the key in ``.env``."""
+    if _excluded(profile):
+        return
     root = assert_profile_home(home)
     key = api_key.strip()
     if not key or "\n" in key or "\r" in key:
@@ -123,6 +131,8 @@ def resolve_gateway_api_key(home: Path, key_file: Path | None = None) -> str:
 
 def ensure_profile_gateway_key(home: Path, profile: str, gateway_key: str) -> None:
     """Copy the gateway key into one profile ``.env`` so ``/p/<profile>`` accepts it."""
+    if _excluded(profile):
+        return
     root = assert_profile_home(home)
     key = gateway_key.strip()
     if not key or "\n" in key or "\r" in key:
@@ -144,6 +154,109 @@ def ensure_profile_gateway_key(home: Path, profile: str, gateway_key: str) -> No
     _own(env_path)
 
 
+def copy_profile_gateway_key(home: Path, profile: str, gateway_key: str) -> None:
+    """Copy the existing gateway key when a profile ``.env`` does not have one.
+
+    Does not create or replace a key. Captain profiles are not opened.
+    """
+    if _excluded(profile):
+        return
+    key = (gateway_key or "").strip()
+    if not key or "\n" in key or "\r" in key:
+        return
+    root = assert_profile_home(home)
+    folder = root / "profiles" / profile
+    if not folder.is_dir():
+        return
+    env_path = folder / ".env"
+    if read_env_value(env_path, GATEWAY_KEY_NAME):
+        return
+    ensure_profile_gateway_key(root, profile, key)
+    if env_path.is_file():
+        try:
+            os.chown(env_path, 10000, 10000)
+        except OSError:
+            pass
+        env_path.chmod(0o600)
+
+
+PROFILE_ENV_KEYS = ("CIVITAI_API_KEY",)
+
+
+def resolve_profile_env_key(home: Path, name: str) -> str:
+    """Read one synced key from the process environment or the home env files."""
+    if name not in PROFILE_ENV_KEYS:
+        return ""
+    value = os.environ.get(name, "").strip()
+    if value:
+        return value
+    root = home
+    for path in (root / ".env", root / "secrets" / "hermes.env"):
+        found = read_env_value(path, name)
+        if found:
+            return found
+    return ""
+
+
+def copy_profile_env_key(home: Path, profile: str, name: str, value: str) -> None:
+    """Copy one existing key when the profile ``.env`` does not have it.
+
+    Does not create or replace a key. Captain profiles are not opened.
+    """
+    if _excluded(profile) or name not in PROFILE_ENV_KEYS:
+        return
+    secret = (value or "").strip()
+    if not secret or "\n" in secret or "\r" in secret:
+        return
+    root = assert_profile_home(home)
+    folder = root / "profiles" / profile
+    if not folder.is_dir():
+        return
+    config = folder / "config.yaml"
+    if config.is_file() and secret in config.read_text(encoding="utf-8"):
+        return
+    env_path = folder / ".env"
+    if read_env_value(env_path, name):
+        return
+    from hermes_swarm.secret_files import write_secret_text
+
+    lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.is_file() else []
+    prefix = name + "="
+    kept = [line for line in lines if not line.startswith(prefix) and not line.startswith("export " + prefix)]
+    kept.append(prefix + secret)
+    write_secret_text(env_path, "\n".join(kept) + "\n")
+    if env_path.is_file():
+        try:
+            os.chown(env_path, 10000, 10000)
+        except OSError:
+            pass
+        env_path.chmod(0o600)
+
+
+def sync_profile_env_keys(home: Path) -> list[str]:
+    """Copy missing profile env keys. Values are not logged."""
+    root = assert_profile_home(home)
+    profiles = root / "profiles"
+    if not profiles.is_dir():
+        return []
+    names = []
+    for path in sorted(profiles.iterdir()):
+        if not path.is_dir() or not (path / "config.yaml").is_file() or _excluded(path.name):
+            continue
+        wrote = False
+        for name in PROFILE_ENV_KEYS:
+            secret = resolve_profile_env_key(root, name)
+            if not secret:
+                continue
+            before = read_env_value(path / ".env", name)
+            copy_profile_env_key(root, path.name, name, secret)
+            if not before and read_env_value(path / ".env", name):
+                wrote = True
+        if wrote:
+            names.append(path.name)
+    return names
+
+
 def sync_profile_gateway_keys(home: Path, gateway_key: str) -> list[str]:
     root = assert_profile_home(home)
     profiles = root / "profiles"
@@ -151,9 +264,10 @@ def sync_profile_gateway_keys(home: Path, gateway_key: str) -> list[str]:
         return []
     names = []
     for path in sorted(profiles.iterdir()):
-        if path.is_dir() and (path / "config.yaml").is_file():
-            ensure_profile_gateway_key(root, path.name, gateway_key)
-            names.append(path.name)
+        if not path.is_dir() or not (path / "config.yaml").is_file() or _excluded(path.name):
+            continue
+        ensure_profile_gateway_key(root, path.name, gateway_key)
+        names.append(path.name)
     return names
 
 
@@ -162,7 +276,11 @@ def apply_installed_profiles(home: Path, api_key: str) -> list[str]:
     profiles = root / "profiles"
     if not profiles.is_dir():
         raise ProfileProviderError("profiles directory is missing")
-    names = sorted(path.name for path in profiles.iterdir() if path.is_dir() and (path / "config.yaml").is_file())
+    names = sorted(
+        path.name
+        for path in profiles.iterdir()
+        if path.is_dir() and (path / "config.yaml").is_file() and not _excluded(path.name)
+    )
     if not names:
         raise ProfileProviderError("no installed profiles")
     for name in names:

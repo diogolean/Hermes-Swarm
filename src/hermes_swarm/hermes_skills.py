@@ -86,8 +86,15 @@ class HermesSkillError(ValueError):
     """A skill toggle cannot be saved."""
 
 
+# The panel must never create or modify files under these profile directories.
+EXCLUDED_PROFILES = frozenset({"captain-first-mate"})
+
+
 def is_captain(agent_id: str) -> bool:
+    """True for profiles HERDZ must not write. ``EXCLUDED_PROFILES`` is the explicit set."""
     folded = (agent_id or "").strip().lower()
+    if folded in EXCLUDED_PROFILES:
+        return True
     return "captain" in folded or "firstmate" in folded or "first-mate" in folded
 
 
@@ -841,8 +848,11 @@ def turn_preamble(home: Path, agent_id: str) -> str:
     except (OSError, HermesSkillError):
         return ""
     rows = view["installed"] + view["native"]
+    from hermes_swarm.native_settings import toolset_context
+
+    note = toolset_context(home, agent_id)
     if not any(row.get("present") for row in rows):
-        return ""
+        return note
     enabled = [row for row in rows if row.get("enabled")]
     lines = [f'<hermes_skills agent="{agent_id}">', "Enabled for this turn:"]
     for row in enabled:
@@ -855,7 +865,10 @@ def turn_preamble(home: Path, agent_id: str) -> str:
     lines.append("Full skill text loads only when the operator names that skill.")
     lines.append("Do not start a swarm or call delegate_task unless the operator sent /swarm.")
     lines.append("</hermes_skills>")
-    return "\n".join(lines).strip()
+    body = "\n".join(lines).strip()
+    if note and body:
+        return note + "\n\n" + body
+    return note or body
 
 
 def compare_skill(home: Path, agent_id: str, item_id: str) -> dict[str, Any]:

@@ -100,8 +100,9 @@ def test_greta_without_ref_still_uses_lora_batch(tmp_path: Path, monkeypatch):
 def test_qwen_batch_loop_generates_every_prompt(tmp_path: Path, monkeypatch):
     """The real generate_qwen_edit loop must run once per prompt (no early stop) and report progress k/N."""
     import importlib.util
-    import struct
-    import zlib
+    import io
+
+    from PIL import Image
 
     root = Path(__file__).resolve().parents[1]
     spec = importlib.util.spec_from_file_location("qwen_image_edit", root / "scripts" / "qwen_image_edit.py")
@@ -109,20 +110,9 @@ def test_qwen_batch_loop_generates_every_prompt(tmp_path: Path, monkeypatch):
     spec.loader.exec_module(mod)
     from hermes_swarm import runpod_gen as rg
 
-    def _png(width=64, height=64):
-        raw = b"".join(b"\x00" + (b"\xc8\x96\x78" * width) for _ in range(height))
-
-        def chunk(tag, data):
-            return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-
-        return (
-            b"\x89PNG\r\n\x1a\n"
-            + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(raw))
-            + chunk(b"IEND", b"")
-        )
-
-    png = _png()
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 64), (200, 150, 120)).save(buf, format="PNG")
+    png = buf.getvalue()
     ref = tmp_path / "ref.png"
     ref.write_bytes(png)
 
@@ -131,7 +121,6 @@ def test_qwen_batch_loop_generates_every_prompt(tmp_path: Path, monkeypatch):
 
     monkeypatch.setattr(rg, "_pod_id", lambda *a, **k: "pod")
     monkeypatch.setattr(rg, "comfy_base", lambda pod: "http://comfy")
-    monkeypatch.setattr(rg, "prepare_gpu_for_comfyui", lambda *a, **k: True)
     monkeypatch.setattr(rg, "_upload_image", lambda *a, **k: "ref.png")
     monkeypatch.setattr(rg, "touch_activity", lambda *a, **k: None)
 

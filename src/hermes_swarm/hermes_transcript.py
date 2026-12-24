@@ -6,9 +6,12 @@ owns that topic read and write the same session row.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import re
+import threading
+import uuid
 import sqlite3
 import time
 from collections.abc import Iterator
@@ -117,13 +120,66 @@ def find_thread_session(db: Path, thread_id: str) -> str:
     return str(row[0]) if row else ""
 
 
-def resolve_chat_target(home: Path | None, agent: Agent) -> tuple[str, str]:
-    """Profile API name and the Hermes session id for this agent.
+# --- Panel conversations ("+ New chat") -------------------------------------
+# A request thread sets this to (agent_id, session_id) while it handles a chat
+# turn sent inside a user-created panel conversation. Every helper that resolves
+# the agent's transcript session or gateway API session then targets that
+# conversation, so the Main conversation is never touched and the gateway starts
+# the conversation with an empty history.
+_PANEL_CONV: "contextvars.ContextVar[tuple[str, str] | None]" = contextvars.ContextVar("herdz_panel_conversation", default=None)
+PANEL_CHAT_PREFIX = "swarm-chat-"
+_PANEL_CHAT_RE = re.compile(r"^swarm-chat-([a-z0-9][a-z0-9-]{0,63})-([a-f0-9]{6,16})$")
 
-    A Telegram topic that already has a row wins, so the panel does not open
-    a second conversation.
+
+def set_panel_conversation(agent_id: str, session_id: str):
+    return _PANEL_CONV.set((agent_id, session_id) if agent_id and session_id else None)
+
+
+def reset_panel_conversation(token) -> None:
+    try:
+        _PANEL_CONV.reset(token)
+    except (ValueError, LookupError):
+        _PANEL_CONV.set(None)
+
+
+def active_panel_conversation(agent_id: str) -> str:
+    current = _PANEL_CONV.get()
+    if current and current[0] == agent_id:
+        return current[1]
+    return ""
+
+
+def is_panel_chat_session(session_id: str, agent_id: str = "") -> bool:
+    match = _PANEL_CHAT_RE.fullmatch(str(session_id or ""))
+    if not match:
+        return False
+    return not agent_id or match.group(1) == agent_id
+
+
+def panel_api_session(agent_id: str) -> str:
+    """Session id for gateway runs. It is not a Telegram topic session.
+
+    Admission rejects ``source=telegram`` rows with 409. The panel still
+    shows that topic transcript and sends it as conversation history.
+    """
+    override = active_panel_conversation(agent_id)
+    if override:
+        return f"swarm-panel-{override}"[:160]
+    raw = (agent_id or "general").strip() or "general"
+    safe = re.sub(r"[^A-Za-z0-9._-]", "-", raw).strip("-") or "general"
+    return f"swarm-panel-{safe}"[:160]
+
+
+def resolve_chat_target(home: Path | None, agent: Agent) -> tuple[str, str]:
+    """Profile API name and the session whose transcript the panel shows.
+
+    A Telegram topic that already has a row wins for display. Runs use
+    ``panel_api_session`` instead, because that row is not API-owned.
     """
     profile = api_profile(agent.id)
+    override = active_panel_conversation(agent.id)
+    if override:
+        return profile, override
     if home is None:
         return profile, f"swarm-panel-{agent.id}"
     if agent.topic_id:
@@ -346,6 +402,143 @@ def clear_panel_session_context(
     }
 
 
+_MEDIA_REF_RE = re.compile(
+    r"\[\[(herdz-image|herdz-video|civitai-image|herdz-zip):([^\]]+)\]\]"
+    r"|!?\[[^\]\n]*\]\((herdz-image|herdz-video):([^)\s]+)\)"
+)
+
+
+def _ref_parts(m: "re.Match[str]") -> tuple[str, str]:
+    if m.group(1) is not None:
+        return m.group(1), m.group(2).strip()
+    return m.group(3), m.group(4).strip()
+
+
+def _refs_from_text(text: str) -> tuple[set[str], set[str]]:
+    paths: set[str] = set()
+    zips: set[str] = set()
+    for m in _MEDIA_REF_RE.finditer(text or ""):
+        kind, arg = _ref_parts(m)
+        if kind == "herdz-zip":
+            m = re.search(r"batch=([A-Za-z0-9_-]+)", arg)
+            if m:
+                zips.add(m.group(1))
+        else:
+            paths.add(arg.strip())
+    return paths, zips
+
+
+def _message_media_refs(db: Path, session_id: str, message_id: str) -> tuple[set[str], set[str]]:
+    if not db.is_file() or not str(message_id).isdigit():
+        return set(), set()
+    try:
+        with _read_conn(db) as connection:
+            row = connection.execute(
+                "select content from messages where id = ? and session_id = ?", (int(message_id), session_id)
+            ).fetchone()
+    except sqlite3.Error:
+        return set(), set()
+    return _refs_from_text(str(row[0] or "")) if row else (set(), set())
+
+
+def _strip_media_refs_everywhere(db: Path, session_id: str, refs: tuple[set[str], set[str]]) -> None:
+    """After a media card is deleted, drop every other stored copy of the same media so it never reappears."""
+    paths, zips = refs
+    try:
+        with _write_conn(db) as connection:
+            columns = _columns(connection, "messages")
+            active = "and ifnull(active, 1) = 1" if "active" in columns else ""
+            rows = connection.execute(
+                f"select id, content from messages where session_id = ? and role = 'assistant' and (content like '%[[%' or content like '%](herdz-%') {active}",
+                (session_id,),
+            ).fetchall()
+            for mid, content in rows:
+                text = str(content or "")
+
+                def repl(m: "re.Match[str]") -> str:
+                    kind, arg = _ref_parts(m)
+                    if kind == "herdz-zip":
+                        b = re.search(r"batch=([A-Za-z0-9_-]+)", arg)
+                        if b and b.group(1) in zips:
+                            return ""
+                        if not b and paths:
+                            return ""
+                        return m.group(0)
+                    if arg in paths:
+                        return ""
+                    return m.group(0)
+
+                new = _MEDIA_REF_RE.sub(repl, text)
+                if new == text:
+                    continue
+                new = re.sub(r"[ \t]+\n", "\n", new)
+                new = re.sub(r"\n{3,}", "\n\n", new).strip()
+                leftover = re.sub(r"(?:^|\n)(?:Model:|RunPod batch done|RunPod PuLID batch)[^\n]*", "", new).strip()
+                if "active" in columns and not leftover:
+                    connection.execute("update messages set content = ?, active = 0 where id = ?", (new, mid))
+                else:
+                    connection.execute("update messages set content = ? where id = ?", (new, mid))
+            connection.commit()
+    except sqlite3.Error:
+        return
+
+
+def dedupe_media_rows(lines: list[dict]) -> list[dict]:
+    """Show each generated image/video once per turn (live card + final reply can both carry it)."""
+    out: list[dict] = []
+    seen: set[str] = set()
+    turn_images: list[int] = []
+    turn_start = 0
+
+    def close_turn() -> None:
+        imgs = set()
+        for idx in range(turn_start, len(out)):
+            for m in _MEDIA_REF_RE.finditer(str(out[idx].get("text") or "")):
+                kind, arg = _ref_parts(m)
+                if kind in {"herdz-image", "civitai-image"}:
+                    imgs.add(arg)
+        if len(imgs) <= 1:
+            for idx in range(turn_start, len(out)):
+                txt = str(out[idx].get("text") or "")
+                if "batch done" in txt or "batch stopped" in txt or "[[herdz-zip:" in txt or "[[herdz-batch:" in txt:
+                    cleaned = re.sub(r"\[\[herdz-(?:zip|batch):[^\]]*\]\]", "", txt)
+                    cleaned = re.sub(r"(?:^|\n)RunPod (?:PuLID )?batch (?:done|stopped)[^\n]*", "", cleaned).strip()
+                    out[idx] = {**out[idx], "text": cleaned}
+
+    for row in lines:
+        if row.get("role") == "user":
+            close_turn()
+            out.append(row)
+            seen = set()
+            turn_start = len(out)
+            continue
+        text = str(row.get("text") or "")
+        if row.get("role") != "assistant" or ("[[" not in text and "](herdz-" not in text):
+            out.append(row)
+            continue
+
+        def repl(m: "re.Match[str]") -> str:
+            kind, arg = _ref_parts(m)
+            if kind == "herdz-zip":
+                return m.group(0)
+            if arg in seen:
+                return ""
+            seen.add(arg)
+            return m.group(0)
+
+        new = _MEDIA_REF_RE.sub(repl, text)
+        if new != text:
+            new = re.sub(r"[ \t]+\n", "\n", new)
+            new = re.sub(r"\n{3,}", "\n\n", new).strip()
+            body = re.sub(r"(?:^|\n)Model:\s*[^\n]+", "", new).strip()
+            if not body:
+                continue
+            row = {**row, "text": new}
+        out.append(row)
+    close_turn()
+    return [r for r in out if str(r.get("text") or "").strip()]
+
+
 def delete_panel_message(
     home: Path | None,
     agent: Agent,
@@ -364,8 +557,11 @@ def delete_panel_message(
     else:
         api_profile, session_id = resolve_chat_target(home, agent)
     db = db_for_profile(home, api_profile)
+    media_refs = _message_media_refs(db, session_id, message_id)
     if not deactivate_message(db, session_id, message_id):
         raise ValueError("message not found")
+    if media_refs[0] or media_refs[1]:
+        _strip_media_refs_everywhere(db, session_id, media_refs)
     _run_id, export = pop_panel_message_sidecar(home, agent.id, str(message_id))
     removed_file = False
     if export and export.get("path"):
@@ -433,7 +629,7 @@ def read_transcript_page(
                 if isinstance(export, dict) and export.get("url"):
                     row["export"] = export
             lines.append(row)
-    return {"messages": lines, "has_more": len(rows) >= capped}
+    return {"messages": dedupe_media_rows(reorder_generation_notes(lines)), "has_more": len(rows) >= capped}
 
 
 def read_transcript(db: Path, session_id: str, limit: int = 80) -> list[dict[str, str]]:
@@ -446,6 +642,8 @@ def bind_thread(db: Path, session_id: str, agent_id: str, chat_id: str, thread_i
     """Attach a Hermes session row to the forum topic, when that row is ours to claim."""
     if not db.is_file() or not session_id or not thread_id.isdigit() or not chat_id:
         return
+    if str(session_id).startswith(PANEL_CHAT_PREFIX):
+        return  # user-created panel conversations are never bound to a Telegram topic
     existing = find_thread_session(db, thread_id)
     if existing and existing != session_id:
         return
@@ -482,6 +680,129 @@ def bind_thread(db: Path, session_id: str, agent_id: str, chat_id: str, thread_i
     except sqlite3.Error:
         return
 
+
+def append_assistant_note(db: Path, session_id: str, text: str, *, key: str = "") -> str:
+    """Store one assistant message. A repeated key does not insert again."""
+    body = (text or "").strip()
+    if not body or not session_id or "captain-first-mate" in db.parts:
+        return ""
+    db.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with _write_conn(db) as connection:
+            existing = connection.execute(
+                "select name from sqlite_master where type = 'table' and name = 'messages'"
+            ).fetchone()
+            if not existing:
+                connection.execute(
+                    "create table messages ("
+                    "id integer primary key autoincrement, session_id text, role text, "
+                    "content text, timestamp real, active integer, platform_message_id text)"
+                )
+            columns = _columns(connection, "messages")
+            if key and "platform_message_id" in columns:
+                found = connection.execute(
+                    "select id from messages where session_id = ? and role = 'assistant' and platform_message_id = ? limit 1",
+                    (session_id, key),
+                ).fetchone()
+                if found:
+                    return str(found[0])
+            if "content" in columns:
+                found = connection.execute(
+                    "select id from messages where session_id = ? and role = 'assistant' and content = ? limit 1",
+                    (session_id, body),
+                ).fetchone()
+                if found:
+                    return str(found[0])
+            payload = {
+                "session_id": session_id,
+                "role": "assistant",
+                "content": body,
+                "timestamp": time.time(),
+                "active": 1,
+            }
+            if key and "platform_message_id" in columns:
+                payload["platform_message_id"] = key
+            names = [name for name in payload if name in columns]
+            connection.execute(
+                f"insert into messages ({', '.join(names)}) values ({', '.join('?' for _ in names)})",
+                tuple(payload[name] for name in names),
+            )
+            message_id = str(connection.execute("select last_insert_rowid()").fetchone()[0])
+            connection.commit()
+    except sqlite3.Error:
+        return ""
+    return message_id
+
+
+
+_GEN_NOTE_PREFIXES = ("Input prompt (", "RunPod batch done", "RunPod batch stopped", "RunPod PuLID batch")
+
+
+def is_generation_note(role: str, text: str) -> bool:
+    """Assistant rows written live by media generation (prompt notes, images, videos, zips)."""
+    if role != "assistant":
+        return False
+    body = (text or "").strip()
+    if body.startswith(_GEN_NOTE_PREFIXES):
+        return True
+    return "[[herdz-image:" in body or "[[herdz-video:" in body or "[[herdz-zip:" in body
+
+
+def reorder_generation_notes(lines: list[dict]) -> list[dict]:
+    """Older turns stored live generation notes BEFORE the user message that requested them.
+
+    Move each run of generation notes that is immediately followed by a user message to just after that
+    user message, so the user's bubble always comes before the prompt/image/video cards of that turn.
+    """
+    out: list[dict] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        row = lines[i]
+        if is_generation_note(str(row.get("role") or ""), str(row.get("text") or "")):
+            j = i
+            while j < n and is_generation_note(str(lines[j].get("role") or ""), str(lines[j].get("text") or "")):
+                j += 1
+            if j < n and str(lines[j].get("role") or "") == "user":
+                out.append(lines[j])
+                out.extend(lines[i:j])
+                i = j + 1
+                continue
+            out.extend(lines[i:j])
+            i = j
+            continue
+        out.append(row)
+        i += 1
+    return out
+
+
+def append_user_message(db: Path, session_id: str, text: str, *, key: str) -> str:
+    """Store the user's message at the start of a turn so later live notes are stored after it."""
+    body = (text or "").strip()
+    if not body or not session_id or not key or not db.is_file() or "captain-first-mate" in db.parts:
+        return ""
+    try:
+        with _write_conn(db) as connection:
+            columns = _columns(connection, "messages")
+            if "content" not in columns or "role" not in columns or "platform_message_id" not in columns:
+                return ""
+            found = connection.execute(
+                "select id from messages where session_id = ? and role = 'user' and platform_message_id = ? limit 1",
+                (session_id, key),
+            ).fetchone()
+            if found:
+                return str(found[0])
+            payload = {"session_id": session_id, "role": "user", "content": body, "timestamp": time.time(), "active": 1, "platform_message_id": key}
+            names = [name for name in payload if name in columns]
+            connection.execute(
+                f"insert into messages ({', '.join(names)}) values ({', '.join('?' for _ in names)})",
+                tuple(payload[name] for name in names),
+            )
+            message_id = str(connection.execute("select last_insert_rowid()").fetchone()[0])
+            connection.commit()
+            return message_id
+    except sqlite3.Error:
+        return ""
 
 def append_turn(
     db: Path,
@@ -520,6 +841,19 @@ def append_turn(
             if key and home is not None:
                 _remember_key(home, key, session_id, existing_run)
             return existing_run
+    early_user_id = ""
+    if run_id:
+        try:
+            with _read_conn(db) as connection:
+                cols = _columns(connection, "messages")
+                if "platform_message_id" in cols:
+                    found = connection.execute(
+                        "select id from messages where session_id = ? and role = 'user' and platform_message_id = ? order by id desc limit 1",
+                        (session_id, f"panel-user:{run_id}"),
+                    ).fetchone()
+                    early_user_id = str(found[0]) if found else ""
+        except sqlite3.Error:
+            early_user_id = ""
     current = read_transcript(db, session_id)
     same_turn = (
         len(current) >= 2
@@ -568,7 +902,8 @@ def append_turn(
                 if role == "assistant":
                     assistant_id = str(connection.execute("select last_insert_rowid()").fetchone()[0])
 
-            insert("user", user_text, now)
+            if not early_user_id:
+                insert("user", user_text, now)
             insert("assistant", assistant_text, now + 0.001)
             try:
                 connection.execute("savepoint session_row")
@@ -1111,3 +1446,542 @@ def import_external_turns(home: Path, agents: list[Agent]) -> dict[str, int]:
                 else:
                     skipped += 1
     return {"inserted_turns": inserted, "skipped": skipped}
+
+
+
+# --- Panel conversation registry ---------------------------------------------
+_PANEL_REG_LOCK = threading.Lock()
+PANEL_CHAT_DEFAULT_TITLE = "New chat"
+
+
+def _panel_registry_path(home: Path) -> Path:
+    return Path(home) / "swarm-bot" / "panel-conversations.json"
+
+
+def _load_panel_registry(home: Path) -> dict:
+    path = _panel_registry_path(home)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_panel_registry(home: Path, data: dict) -> None:
+    path = _panel_registry_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def panel_conversations(home: Path | None, agent_id: str) -> dict[str, dict]:
+    if home is None:
+        return {}
+    rows = _load_panel_registry(Path(home)).get(agent_id)
+    return dict(rows) if isinstance(rows, dict) else {}
+
+
+def is_registered_panel_chat(home: Path | None, agent_id: str, session_id: str) -> bool:
+    return is_panel_chat_session(session_id, agent_id) and session_id in panel_conversations(home, agent_id)
+
+
+def _clean_title(title: str, fallback: str = PANEL_CHAT_DEFAULT_TITLE) -> str:
+    text = " ".join(str(title or "").split())
+    text = "".join(ch for ch in text if ch.isprintable())
+    return text[:80] or fallback
+
+
+def _ensure_session_row(db: Path, session_id: str, profile_name: str) -> None:
+    db.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with _write_conn(db) as connection:
+            tables = {str(row[0]) for row in connection.execute("select name from sqlite_master where type='table'")}
+            if "sessions" not in tables:
+                return
+            _upsert_session(connection, session_id, source="panel", profile_name=profile_name, stamp=time.time())
+            connection.commit()
+    except sqlite3.Error:
+        return
+
+
+def create_panel_conversation(home: Path, agent: Agent, title: str = "") -> dict:
+    agent_id = agent.id
+    profile = api_profile(agent_id)
+    safe_agent = re.sub(r"[^a-z0-9-]", "-", agent_id.lower()).strip("-") or "general"
+    session_id = f"{PANEL_CHAT_PREFIX}{safe_agent}-{uuid.uuid4().hex[:10]}"
+    now = time.time()
+    clean = _clean_title(title)
+    with _PANEL_REG_LOCK:
+        data = _load_panel_registry(Path(home))
+        rows = data.setdefault(agent_id, {})
+        rows[session_id] = {"title": clean, "auto_title": not bool(str(title or "").strip()), "created_at": now, "updated_at": now}
+        _save_panel_registry(Path(home), data)
+    _ensure_session_row(db_for_profile(Path(home), profile), session_id, profile)
+    return {
+        "ok": True,
+        "id": composite_id(profile, session_id),
+        "session_id": session_id,
+        "profile": profile,
+        "title": clean,
+        "agent": agent_id,
+        "source": "panel",
+        "badge": "panel",
+        "canonical": False,
+        "managed": True,
+        "deletable": True,
+        "message_count": 0,
+        "preview": "",
+        "last_activity": now,
+        "updated_at": now,
+    }
+
+
+def _split_panel_conversation(home: Path, agent: Agent, composite: str) -> tuple[str, str]:
+    profile, session_id = parse_composite(composite)
+    if profile != api_profile(agent.id) or not is_registered_panel_chat(home, agent.id, session_id):
+        raise ValueError("conversation not found")
+    return profile, session_id
+
+
+def _is_main_conversation_ref(home: Path, agent: Agent, composite: str) -> bool:
+    text = str(composite or "").strip()
+    if not text or text.lower() in {"main", "canonical"}:
+        return True
+    try:
+        profile, session_id = parse_composite(text)
+    except ValueError:
+        return False
+    if profile != api_profile(agent.id) or is_panel_chat_session(session_id, agent.id):
+        return False
+    _canonical_profile, canonical_session = _canonical_target(home, agent)
+    return session_id in {canonical_session, f"swarm-{agent.id}", f"swarm-panel-{agent.id}"}
+
+
+def rename_panel_conversation(home: Path, agent: Agent, composite: str, title: str) -> dict:
+    if _is_main_conversation_ref(home, agent, composite):
+        return rename_main_conversation(Path(home), agent, title)
+    _profile, session_id = _split_panel_conversation(home, agent, composite)
+    clean = _clean_title(title, "")
+    if not clean:
+        raise ValueError("title is required")
+    with _PANEL_REG_LOCK:
+        data = _load_panel_registry(Path(home))
+        row = data.get(agent.id, {}).get(session_id)
+        if not isinstance(row, dict):
+            raise ValueError("conversation not found")
+        row["title"] = clean
+        row["auto_title"] = False
+        row["renamed"] = True
+        row["updated_at"] = time.time()
+        _save_panel_registry(Path(home), data)
+    return {"ok": True, "id": composite, "title": clean, "agent": agent.id}
+
+
+def delete_panel_conversation(home: Path, agent: Agent, composite: str) -> dict:
+    text = str(composite or "").strip()
+    if not text:
+        raise ValueError("Main conversation cannot be deleted")
+    try:
+        profile, session_id = parse_composite(text)
+    except ValueError as exc:
+        raise ValueError("invalid conversation") from exc
+    canonical_profile, canonical_session = _canonical_target(home, agent)
+    if session_id in {canonical_session, f"swarm-{agent.id}", f"swarm-panel-{agent.id}"} or not is_panel_chat_session(session_id, agent.id):
+        raise ValueError("Main conversation cannot be deleted")
+    if profile != api_profile(agent.id) or not is_registered_panel_chat(home, agent.id, session_id):
+        raise ValueError("conversation not found")
+    db = db_for_profile(Path(home), profile)
+    removed = 0
+    if db.is_file():
+        try:
+            with _write_conn(db) as connection:
+                cols = _columns(connection, "messages")
+                if "active" in cols:
+                    cur = connection.execute("update messages set active = 0 where session_id = ?", (session_id,))
+                else:
+                    cur = connection.execute("delete from messages where session_id = ?", (session_id,))
+                removed = int(cur.rowcount or 0)
+                try:
+                    connection.execute("savepoint drop_session")
+                    connection.execute("delete from sessions where id = ?", (session_id,))
+                    connection.execute("release drop_session")
+                except sqlite3.Error:
+                    connection.execute("rollback to drop_session")
+                    connection.execute("release drop_session")
+                connection.commit()
+        except sqlite3.Error as exc:
+            raise ValueError("could not delete conversation") from exc
+    with _PANEL_REG_LOCK:
+        data = _load_panel_registry(Path(home))
+        (data.get(agent.id) or {}).pop(session_id, None)
+        _save_panel_registry(Path(home), data)
+    return {"ok": True, "id": text, "agent": agent.id, "removed_messages": removed}
+
+
+def _canonical_target(home: Path | None, agent: Agent) -> tuple[str, str]:
+    token = _PANEL_CONV.set(None)
+    try:
+        return resolve_chat_target(home, agent)
+    finally:
+        _PANEL_CONV.reset(token)
+
+
+def note_panel_conversation_message(home: Path | None, agent_id: str, session_id: str, message: str) -> None:
+    """Auto-title a fresh 'New chat' from its first user message (heuristic now, fast LLM after)."""
+    if home is None or not is_panel_chat_session(session_id, agent_id):
+        return
+    pending: tuple[str, str] | None = None
+    try:
+        with _PANEL_REG_LOCK:
+            data = _load_panel_registry(Path(home))
+            row = (data.get(agent_id) or {}).get(session_id)
+            if not isinstance(row, dict):
+                return
+            row["updated_at"] = time.time()
+            untitled = row.get("auto_title", True) or is_generic_conversation_title(row.get("title", ""))
+            if untitled and not row.get("renamed") and str(message or "").strip():
+                title = heuristic_conversation_title(message)
+                row["title"] = title
+                row["auto_title"] = False
+                row["auto_named"] = True
+                pending = (title, str(message))
+            _save_panel_registry(Path(home), data)
+    except OSError:
+        return
+    if pending:
+        schedule_llm_conversation_title(home, agent_id, session_id, pending[0], pending[1])
+
+
+def merge_panel_conversations(home: Path | None, agent_id: str | None, rows: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Add managed panel chats (including empty ones) and titles to the conversation list."""
+    if home is None:
+        return rows
+    registry = _load_panel_registry(Path(home))
+    out = list(rows)
+    for owner, chats in registry.items():
+        if not isinstance(chats, dict) or (agent_id and owner != agent_id):
+            continue
+        profile = api_profile(owner)
+        db = db_for_profile(Path(home), profile)
+        for session_id, meta in chats.items():
+            if not isinstance(meta, dict) or not is_panel_chat_session(session_id, owner):
+                continue
+            composite = composite_id(profile, session_id)
+            existing = next((row for row in out if row.get("id") == composite), None)
+            count = int(existing.get("message_count") or 0) if existing else 0
+            last = float(existing.get("last_activity") or 0) if existing else 0.0
+            preview = str(existing.get("preview") or "") if existing else ""
+            if existing is None and db.is_file():
+                try:
+                    with _read_conn(db) as connection:
+                        cols = _columns(connection, "messages")
+                        active = "and ifnull(active, 1) = 1" if "active" in cols else ""
+                        stat = connection.execute(
+                            f"select count(*), max(timestamp) from messages where session_id = ? and role in ('user','assistant') {active}",
+                            (session_id,),
+                        ).fetchone()
+                        count = int(stat[0] or 0) if stat else 0
+                        last = float(stat[1] or 0) if stat and stat[1] else 0.0
+                except sqlite3.Error:
+                    pass
+            title = str(meta.get("title") or PANEL_CHAT_DEFAULT_TITLE)
+            item = existing if existing is not None else {}
+            item.update(
+                {
+                    "id": composite,
+                    "profile": profile,
+                    "session_id": session_id,
+                    "source": "panel",
+                    "badge": "panel",
+                    "preview": preview,
+                    "title": title,
+                    "message_count": count,
+                    "last_activity": max(last, float(meta.get("created_at") or 0)) if count == 0 else last,
+                    "updated_at": float(meta.get("updated_at") or 0),
+                    "created_at": float(meta.get("created_at") or 0),
+                    "agent": owner,
+                    "canonical": False,
+                    "managed": True,
+                    "deletable": True,
+                }
+            )
+            if existing is None:
+                out.append(item)
+    for row in out:
+        owner = str(row.get("agent") or "")
+        if row.get("canonical") and owner and owner in registry:
+            meta = registry.get(owner, {}).get(MAIN_TITLE_KEY) if isinstance(registry.get(owner), dict) else None
+            if isinstance(meta, dict) and str(meta.get("title") or "").strip():
+                row["title"] = str(meta["title"])
+                row["renamable"] = True
+    managed = [row for row in out if row.get("managed")]
+    rest = [row for row in out if not row.get("managed")]
+    managed.sort(key=lambda row: float(row.get("last_activity") or 0), reverse=True)
+    # Main conversation first, then user-created chats, then older history.
+    head = [row for row in rest if row.get("canonical")]
+    tail = [row for row in rest if not row.get("canonical")]
+    return head + managed + tail
+
+
+# ---------------------------------------------------------------- chat titles
+# Short topic titles for panel chats: an instant offline heuristic, then an
+# optional fast LLM refinement in the background (never delays the turn).
+MAIN_TITLE_KEY = "@main"
+TITLE_LLM_TIMEOUT_SECONDS = 6.0
+_TITLE_GENERIC = {"", "new chat", "main conversation", "main"}
+_TITLE_LEAD_RE = re.compile(
+    r"^(?:(?:please|por favor|ok|okay|hey|hi|oi|ol[a\u00e1]|agora|now|then|ent[a\u00e3]o|and|e|also|tamb[e\u00e9]m|"
+    r"can you|could you|would you|pode|poderia|consegue|voc[e\u00ea] pode|"
+    r"i want(?: you)?(?: to)?|i need(?: you)?(?: to)?|i'd like(?: you)?(?: to)?|"
+    r"eu quero(?: que)?(?: voc[e\u00ea])?|quero(?: que)?(?: voc[e\u00ea])?|queria|gostaria(?: que)?|"
+    r"let'?s|vamos|me|pra mim|para mim)\b[\s,:!.-]*)+",
+    re.IGNORECASE,
+)
+_TITLE_REFUSAL_RE = re.compile(
+    r"(?:i['\u2019]?m sorry|i am sorry|i can['\u2019]?t|i cannot|can'?t help|cannot help|unable to|not able to|desculpe|n[a\u00e3]o posso|n[a\u00e3]o consigo|sinto muito)",
+    re.IGNORECASE,
+)
+_TITLE_TRAIL_STOP = {
+    "a", "o", "as", "os", "de", "da", "do", "das", "dos", "e", "em", "no", "na", "com", "para", "pra", "por",
+    "que", "um", "uma", "the", "an", "of", "and", "in", "on", "with", "for", "to", "at", "by", "or", "del", "ao", "aos", "à", "às", "pelo", "pela", "dum", "duma",
+}
+
+
+def is_generic_conversation_title(title: str) -> bool:
+    return " ".join(str(title or "").split()).strip().lower() in _TITLE_GENERIC
+
+
+def heuristic_conversation_title(message: str, max_words: int = 6) -> str:
+    """3-6 word title from the first prompt, without any network call."""
+    text = " ".join(str(message or "").split())
+    text = re.sub(r"https?://\S+", " ", text)
+    text = "".join(ch for ch in text if ch.isprintable())
+    # First clause only: stop at sentence end or a strong separator.
+    clause = re.split(r"(?<=[.!?;])\s+|\s[\u2014\u2013-]\s|:\s|\n", text, maxsplit=1)[0]
+    clause = clause.strip(" \t\"'`*#>-")
+    if ":" in text and len(clause.split()) <= 6:
+        rest = text.split(":", 1)[1].strip()
+        rest = re.split(r"(?<=[.!?;])\s+", rest, maxsplit=1)[0].strip()
+        if len(rest.split()) >= 3:
+            clause = rest
+    stripped = _TITLE_LEAD_RE.sub("", clause).strip()
+    if len(stripped.split()) >= 2:
+        clause = stripped
+    words = [w.strip("\"'`()[]{}") for w in clause.split()]
+    words = [w for w in words if w]
+    if len(words) > max_words:
+        cut = words[:max_words]
+        # Prefer ending on a comma boundary when it still leaves >= 3 words.
+        for i in range(len(cut) - 1, 2, -1):
+            if cut[i - 1].endswith(","):
+                cut = cut[:i]
+                break
+        words = cut
+    words = [w.rstrip(",.;:!?") for w in words]
+    while len(words) > 2 and words[-1].lower() in _TITLE_TRAIL_STOP:
+        words.pop()
+    words = [w for w in words if w]
+    if not words:
+        return PANEL_CHAT_DEFAULT_TITLE
+    title = " ".join(words)
+    title = title[:1].upper() + title[1:]
+    return _clean_title(title[:60])
+
+
+def _title_llm_key(home: Path | None) -> str:
+    key = os.environ.get("GROQ_API_KEY", "").strip()
+    if key or home is None:
+        return key
+    for candidate in (Path(home) / "secrets" / "groq-api-key",):
+        try:
+            if candidate.is_file():
+                key = candidate.read_text(encoding="utf-8").strip()
+                if key:
+                    return key
+        except OSError:
+            pass
+    try:
+        for line in (Path(home) / ".env").read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line.startswith("GROQ_API_KEY="):
+                return line.split("=", 1)[1].strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return ""
+
+
+def llm_conversation_title(home: Path | None, message: str, *, timeout: float = TITLE_LLM_TIMEOUT_SECONDS) -> str:
+    """Ask a fast hosted model for a 3-6 word title. Returns '' on any failure."""
+    import urllib.request
+
+    key = _title_llm_key(home)
+    text = " ".join(str(message or "").split())[:1200]
+    if not key or not text:
+        return ""
+    model = os.environ.get("HERDZ_TITLE_MODEL", "").strip() or "openai/gpt-oss-20b"
+    body = {
+        "model": model,
+        "temperature": 0.2,
+        "max_tokens": 200,
+        "reasoning_effort": "low",
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "You name chat conversations. Reply with ONLY a short title of 3 to 6 words that describes "
+                    "the topic of the user's first message. Use the same language as the user. "
+                    "No quotes, no trailing punctuation, no explanations."
+                ),
+            },
+            {"role": "user", "content": text},
+        ],
+    }
+    request = urllib.request.Request(
+        "https://api.groq.com/openai/v1/chat/completions",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}", "User-Agent": "herdz-titles/1"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8", "replace"))
+        out = str(payload["choices"][0]["message"]["content"] or "")
+    except Exception:
+        return ""
+    out = out.strip().splitlines()[0] if out.strip() else ""
+    out = re.sub(r"^(?:title|t[i\u00ed]tulo)\s*:\s*", "", out.strip(), flags=re.IGNORECASE)
+    out = out.strip().strip('"\'`*').strip().rstrip(".!?:;,")
+    words = out.split()
+    if _TITLE_REFUSAL_RE.search(out):
+        return ""
+    if not words or len(words) > 8 or len(out) > 70 or is_generic_conversation_title(out):
+        return ""
+    if len(words) > 6:
+        out = " ".join(words[:6])
+    return _clean_title(out, "")
+
+
+def _title_row_key(session_id: str) -> str:
+    return MAIN_TITLE_KEY if not session_id or session_id == MAIN_TITLE_KEY else session_id
+
+
+def apply_llm_conversation_title(home: Path | None, agent_id: str, key: str, expected: str, title: str) -> bool:
+    """Store the LLM title only if the user has not renamed the chat meanwhile."""
+    if home is None or not title:
+        return False
+    try:
+        with _PANEL_REG_LOCK:
+            data = _load_panel_registry(Path(home))
+            row = (data.get(agent_id) or {}).get(key)
+            if not isinstance(row, dict) or row.get("renamed"):
+                return False
+            if str(row.get("title") or "") != expected or not row.get("auto_named"):
+                return False
+            row["title"] = title
+            row["llm_title"] = True
+            row["updated_at"] = time.time()
+            _save_panel_registry(Path(home), data)
+        return True
+    except OSError:
+        return False
+
+
+def schedule_llm_conversation_title(home: Path | None, agent_id: str, key: str, expected: str, message: str) -> None:
+    if home is None or os.environ.get("HERDZ_TITLE_LLM", "1").strip() in {"0", "false", "off"}:
+        return
+    if not _title_llm_key(home):
+        return
+
+    def run() -> None:
+        title = llm_conversation_title(home, message)
+        if title and title != expected:
+            apply_llm_conversation_title(home, agent_id, key, expected, title)
+
+    threading.Thread(target=run, name="herdz-chat-title", daemon=True).start()
+
+
+def _first_user_message(home: Path, agent: Agent) -> str:
+    try:
+        profile, session_id = _canonical_target(home, agent)
+        db = db_for_profile(Path(home), profile)
+        if not db.is_file():
+            return ""
+        with _read_conn(db) as connection:
+            cols = _columns(connection, "messages")
+            active = "and ifnull(active, 1) = 1" if "active" in cols else ""
+            rows = connection.execute(
+                f"select content from messages where session_id = ? and role = 'user' {active} order by id limit 20",
+                (session_id,),
+            ).fetchall()
+    except sqlite3.Error:
+        return ""
+    for row in rows:
+        text = str(row[0] or "").strip()
+        if text:
+            return text
+    return ""
+
+
+def main_conversation_title(home: Path | None, agent: Agent, *, derive: bool = True) -> str:
+    """Title of the bot's main conversation: stored name, else derived from its first prompt."""
+    if home is None:
+        return ""
+    row = panel_conversations(home, agent.id).get(MAIN_TITLE_KEY)
+    if isinstance(row, dict) and str(row.get("title") or "").strip():
+        return str(row["title"])
+    if not derive:
+        return ""
+    first = _first_user_message(Path(home), agent)
+    if not first:
+        return ""
+    title = heuristic_conversation_title(first)
+    try:
+        with _PANEL_REG_LOCK:
+            data = _load_panel_registry(Path(home))
+            rows = data.setdefault(agent.id, {})
+            if not isinstance(rows.get(MAIN_TITLE_KEY), dict):
+                rows[MAIN_TITLE_KEY] = {"title": title, "auto_named": True, "created_at": time.time(), "updated_at": time.time()}
+                _save_panel_registry(Path(home), data)
+            else:
+                title = str(rows[MAIN_TITLE_KEY].get("title") or title)
+    except OSError:
+        pass
+    return title
+
+
+def note_main_conversation_message(home: Path | None, agent: Agent, message: str) -> None:
+    """Auto-name the main conversation from its first prompt when it has no title yet."""
+    if home is None or not str(message or "").strip():
+        return
+    try:
+        row = panel_conversations(home, agent.id).get(MAIN_TITLE_KEY)
+        if isinstance(row, dict) and (row.get("renamed") or not is_generic_conversation_title(row.get("title", ""))):
+            return
+        source = _first_user_message(Path(home), agent) or str(message)
+        title = heuristic_conversation_title(source)
+        with _PANEL_REG_LOCK:
+            data = _load_panel_registry(Path(home))
+            rows = data.setdefault(agent.id, {})
+            current = rows.get(MAIN_TITLE_KEY)
+            if isinstance(current, dict) and (current.get("renamed") or not is_generic_conversation_title(current.get("title", ""))):
+                return
+            rows[MAIN_TITLE_KEY] = {"title": title, "auto_named": True, "created_at": time.time(), "updated_at": time.time()}
+            _save_panel_registry(Path(home), data)
+        schedule_llm_conversation_title(home, agent.id, MAIN_TITLE_KEY, title, source)
+    except OSError:
+        return
+
+
+def rename_main_conversation(home: Path, agent: Agent, title: str) -> dict:
+    clean = _clean_title(title, "")
+    if not clean:
+        raise ValueError("title is required")
+    with _PANEL_REG_LOCK:
+        data = _load_panel_registry(Path(home))
+        rows = data.setdefault(agent.id, {})
+        row = rows.get(MAIN_TITLE_KEY) if isinstance(rows.get(MAIN_TITLE_KEY), dict) else {}
+        row.update({"title": clean, "renamed": True, "auto_named": False, "updated_at": time.time()})
+        rows[MAIN_TITLE_KEY] = row
+        _save_panel_registry(Path(home), data)
+    return {"ok": True, "id": "", "title": clean, "agent": agent.id, "canonical": True}

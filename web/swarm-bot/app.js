@@ -10,9 +10,6 @@ const state = {
   transcriptScrollPending: false,
   conversation: "",
   convSource: "",
-  tabs: [],
-  activeTab: "",
-  tabCache: {},
   expandedUser: new Set(),
   catalog: { models: [], favorites: [], chat_models: [], curated: [], tiers: [] },
   agentModels: { principal: "deepseek-flash", qa: "deepseek-flash", qa_enabled: false, qa_rounds: 1, available: [] },
@@ -21,9 +18,11 @@ const state = {
 };
 let lastRetry = null;
 let lastFix = null;
-let activeChat = null;
+const activeChats = {};
 let runLogPollTimer = 0;
 let captainTimer = 0;
+let terminalPoll = 0;
+let captainSwarmPoll = 0;
 const KNOWN_MODELS = {
   "deepseek-flash": "DeepSeek V4 Flash",
   "deepseek-v4-pro": "DeepSeek V4 Pro",
@@ -55,26 +54,68 @@ function setComposerBusy(busy) {
   $("chat-stop")?.classList.toggle("is-live", busy);
 }
 
+function currentChat() {
+  return activeChats[state.current] || null;
+}
+
+// Bots whose current turn the operator stopped: late media progress must not revive the loader.
+const stoppedSynthAgents = {};
+
+function markSynthStopped(agentId) {
+  const id = String(agentId || "");
+  if (!id) return;
+  stoppedSynthAgents[id] = Date.now() / 1000;
+  const slot = agentSlot(id);
+  slot.synth = null;
+  slot.batchTotal = 0;
+  if (slot.liveStep && slot.liveStep.phase === "notice") slot.liveStep = null;
+  if (id === state.current) {
+    stopSynthCanvas();
+    drawTranscript({ preserveScroll: true });
+  }
+  if (!activeChats[id] || (activeChats[id] && activeChats[id].stopping)) {
+    if (id === state.current) setComposerBusy(false);
+  }
+}
+
+function clearSynthStopped(agentId) {
+  delete stoppedSynthAgents[String(agentId || "")];
+}
+
+function synthStoppedFor(agentId) {
+  return Object.prototype.hasOwnProperty.call(stoppedSynthAgents, String(agentId || ""));
+}
+
 async function stopActiveChat() {
-  const chat = activeChat;
-  if (!chat) return;
+  const chat = currentChat();
+  if (chat && !chatViewIsVisible(chat)) {
+    setComposerBusy(false);
+    return;
+  }
+  if (!chat) {
+    // Nothing tracked as running, but a stale loader / Stop state may still be on screen: reset it.
+    if (state.current) markSynthStopped(state.current);
+    setComposerBusy(false);
+    return;
+  }
   if (chat.stopping) return;
   chat.stopping = true;
   chat.endWatch?.();
   chat.abort.abort();
+  markSynthStopped(chat.agent);
   setStatus("Stopping…");
   try {
     await api("/api/chat/cancel", {
       method: "POST",
-      body: JSON.stringify({ id: chat.progress, agent: state.current }),
+      body: JSON.stringify({ id: chat.progress, agent: chat.agent }),
     });
   } catch (error) {
     /* server may already be done */
   }
-  setStatus("Stopped — the run ended and status updates will stop.", true);
-  $("send").disabled = false;
-  setComposerBusy(false);
-  activeChat = null;
+  holdStatus("Stopped");
+  delete activeChats[chat.agent];
+  markSynthStopped(chat.agent);
+  syncConvBusy();
 }
 
 applyTheme(localStorage.getItem("swarm-theme") || "dark");
@@ -83,6 +124,7 @@ $("theme-toggle")?.addEventListener("click", () => {
 });
 $("chat-stop")?.addEventListener("click", () => stopActiveChat());
 
+$("conv-new")?.addEventListener("click", () => startNewChat());
 $("conv-toggle")?.addEventListener("click", async () => {
   const panel = $("conv-panel");
   if (!panel) return;
@@ -113,6 +155,8 @@ let micRecorder = null;
 let micChunks = [];
 let micStream = null;
 let micTimer = 0;
+let micTranscribing = false;
+let micSendAfterStop = false;
 const MIC_LIMIT_MS = 120000;
 
 function resetMic() {
@@ -136,41 +180,36 @@ function micError(text) {
   setStatus(text, true);
 }
 
+function appendTranscript(text) {
+  const box = $("message");
+  if (!box) return text;
+  const current = box.value.trim();
+  box.value = current ? `${box.value.replace(/\s*$/, "")}\n${text}` : text;
+  growMessage();
+  box.focus();
+  return box.value;
+}
+
 async function uploadMic(blob) {
   resetMic();
-  if (!blob || !blob.size) {
-    setStatus("The recording was empty.", true);
-    return;
-  }
-  if (blob.size > 24 * 1024 * 1024) {
-    setStatus("Audio is too large.", true);
-    return;
-  }
+  if (!blob || !blob.size) throw new Error("The recording was empty.");
+  if (blob.size > 24 * 1024 * 1024) throw new Error("Audio is too large.");
   const body = new FormData();
   const ext = (blob.type || "").includes("mp4") ? "m4a" : "webm";
   body.append("audio", blob, `speech.${ext}`);
   setStatus("Transcribing…");
+  const response = await fetch("/api/transcribe", { method: "POST", credentials: "same-origin", body });
+  const raw = await response.text();
+  let data = {};
   try {
-    const response = await fetch("/api/transcribe", { method: "POST", credentials: "same-origin", body });
-    const raw = await response.text();
-    let data = {};
-    try {
-      data = raw ? JSON.parse(raw) : {};
-    } catch (error) {
-      data = {};
-    }
-    if (!response.ok) throw new Error((data && data.error) || "Transcription failed.");
-    const text = String(data.text || "").trim();
-    if (!text) throw new Error("Could not transcribe the audio.");
-    const box = $("message");
-    const current = box.value.trim();
-    box.value = current ? `${box.value.replace(/\s*$/, "")}\n${text}` : text;
-    growMessage();
-    box.focus();
-    setStatus("");
+    data = raw ? JSON.parse(raw) : {};
   } catch (error) {
-    setStatus(error.message || "Transcription failed.", true);
+    data = {};
   }
+  if (!response.ok) throw new Error((data && data.error) || "Transcription failed.");
+  const text = String(data.text || "").trim();
+  if (!text) throw new Error("Could not transcribe the audio.");
+  return text;
 }
 
 function stopMic() {
@@ -181,7 +220,9 @@ function stopMic() {
 }
 
 $("mic")?.addEventListener("click", async () => {
+  if (micTranscribing) return;
   if (micRecorder && micRecorder.state === "recording") {
+    micSendAfterStop = false;
     stopMic();
     return;
   }
@@ -212,12 +253,26 @@ $("mic")?.addEventListener("click", async () => {
   });
   micRecorder.addEventListener("stop", () => {
     const blob = new Blob(micChunks, { type: micRecorder?.mimeType || "audio/webm" });
-    uploadMic(blob);
+    const sendNow = micSendAfterStop;
+    micTranscribing = true;
+    uploadMic(blob).then((text) => {
+      const combined = appendTranscript(text);
+      if (!sendNow) {
+        setStatus("");
+        return;
+      }
+      return sendComposerMessage(combined, pendingFiles.slice());
+    }).catch((error) => {
+      setStatus(error.message || "Transcription failed.", true);
+    }).finally(() => {
+      micTranscribing = false;
+      micSendAfterStop = false;
+    });
   });
   micRecorder.start();
   $("mic").classList.add("is-recording");
   $("mic").setAttribute("aria-pressed", "true");
-  setStatus("A gravar… toca outra vez para transcrever.");
+  setStatus("Recording… tap again to stop");
   micTimer = window.setTimeout(() => stopMic(), MIC_LIMIT_MS);
 });
 
@@ -225,15 +280,118 @@ function escapeHtml(text) {
   return text.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 }
 
+function imageCard(name) {
+  const file = String(name || "").split("/").pop() || "image.jpg";
+  const view = `/api/media/file?name=${encodeURIComponent(name)}`;
+  const save = `${view}&download=1`;
+  return `<figure class="gen-image"><button type="button" class="gen-open" data-full="${escapeHtml(view)}" data-alt="${escapeHtml(file)}"><img class="chat-image" src="${escapeHtml(view)}" alt="${escapeHtml(file)}" loading="lazy"></button><a class="gen-download" href="${escapeHtml(save)}" download="${escapeHtml(file)}">Download</a></figure>`;
+}
+
+function imageGroup(names) {
+  const cards = names.map((name) => imageCard(name)).join("");
+  if (names.length < 2) return `<div class="gen-single">${cards}</div>`;
+  const files = encodeURIComponent(names.join(","));
+  return `<div class="gen-grid">${cards}</div><p class="gen-zip"><a class="gen-download gen-download-all" href="/api/media/zip?files=${files}">Download all (.zip)</a></p>`;
+}
+
+function renderImageRuns(text) {
+  const pattern = /\[\[civitai-image:(\d{4}-\d{2}-\d{2}\/[A-Za-z0-9._-]+)\]\]|\[\[herdz-image:([A-Za-z0-9_./-]+)\]\]/g;
+  let html = "";
+  let cursor = 0;
+  let run = [];
+  let runFrom = 0;
+  let previousEnd = 0;
+  const flush = (end) => {
+    if (!run.length) return;
+    html += text.slice(cursor, runFrom);
+    html += imageGroup(run);
+    cursor = end;
+    run = [];
+  };
+  let match = pattern.exec(text);
+  while (match) {
+    const between = text.slice(previousEnd, match.index);
+    if (run.length && between.trim()) flush(previousEnd);
+    if (!run.length) runFrom = match.index;
+    run.push(match[1] ? `civitai/${match[1]}` : match[2]);
+    previousEnd = pattern.lastIndex;
+    match = pattern.exec(text);
+  }
+  flush(previousEnd);
+  return html + text.slice(cursor);
+}
+
+function openLightbox(src, alt) {
+  let box = document.getElementById("lightbox");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "lightbox";
+    box.className = "lightbox";
+    box.hidden = true;
+    box.innerHTML = '<button type="button" class="lightbox-close" aria-label="Close">Close</button><img alt=""><video class="lightbox-video" controls playsinline hidden></video>';
+    box.addEventListener("click", (event) => {
+      if (event.target === box || event.target.closest(".lightbox-close")) {
+        box.hidden = true;
+        const v = box.querySelector("video");
+        if (v) v.pause();
+      }
+    });
+    document.body.appendChild(box);
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && box && !box.hidden) box.hidden = true;
+    });
+  }
+  const image = box.querySelector("img");
+  const video = box.querySelector("video");
+  const isVideo = /\.(mp4|webm|mov)(\?|$)/i.test(String(src || ""));
+  if (video) {
+    if (isVideo) {
+      video.src = src;
+      video.hidden = false;
+      image.hidden = true;
+      image.removeAttribute("src");
+    } else {
+      video.pause();
+      video.removeAttribute("src");
+      video.hidden = true;
+      image.hidden = false;
+    }
+  }
+  if (!isVideo) {
+    image.src = src;
+    image.alt = alt || "Image";
+  }
+  box.hidden = false;
+}
+
+function hideInternal(text) {
+  return String(text || "")
+    .replace(/!?\[[^\]]*\]\(herdz-(?:video|image):[^)]+\)/g, "")
+    .replace(/\/opt\/data\/media\/\S+/g, "")
+    .replace(/\/srv\/hermes\/media\/\S+/g, "")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n");
+}
+
 function renderMarkdown(text) {
-  const escaped = escapeHtml(text);
+  const escaped = escapeHtml(hideInternal(text));
   const blocks = escaped.split(/```/);
-  return blocks.map((block, index) => {
+  const rendered = blocks.map((block, index) => {
     if (index % 2 === 1) return `<pre><code>${block.replace(/^\w+\n/, "")}</code></pre>`;
-    return block
+    return renderImageRuns(block)
       .replace(/`([^`]+)`/g, "<code>$1</code>")
-      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/\[\[herdz-video:([A-Za-z0-9_./-]+)\]\]/g, (_, name) => {
+        const file = name.split("/").pop() || "video.mp4";
+        const view = `/api/media/file?name=${encodeURIComponent(name)}`;
+        return `<figure class="gen-image"><video class="chat-video" src="${escapeHtml(view)}" controls playsinline></video><a class="gen-download" href="${escapeHtml(view)}&download=1" download="${escapeHtml(file)}">Download</a></figure>`;
+      })
+      .replace(/\[\[herdz-zip:([A-Za-z0-9=&_.-]*)\]\]/g, (_, query) => `<p class="gen-zip"><a class="gen-download gen-download-all" href="/api/media/zip?${query}">Download all (.zip)</a></p>`)
+      .replace(/\[\[herdz-batch:([a-f0-9]{8,32})\]\]/g, (_, id) => `<aside class="gen-batch" data-batch="${id}"><p>Batch <span class="gen-batch-status">starting</span></p><a class="gen-download gen-download-all" href="/api/media/zip?batch=${id}">Download all (.zip)</a></aside>`);
   }).join("");
+  return typeof HerdzIntake !== "undefined" && HerdzIntake.decorateArtifacts
+    ? HerdzIntake.decorateArtifacts(rendered)
+    : rendered;
 }
 
 function errorFromResponse(status, text, data) {
@@ -244,6 +402,81 @@ function errorFromResponse(status, text, data) {
   if (status === 401) return "Sign in required.";
   if (status) return `Server error (HTTP ${status}).`;
   return "Connection lost (the panel may have restarted). Try again.";
+}
+
+async function postChat(body, { signal, onDelta, onStatus, onApproval, onSteer } = {}) {
+  const response = await fetch("/api/chat", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  const type = response.headers.get("content-type") || "";
+  if (!type.includes("text/event-stream")) {
+    const text = await response.text();
+    let data = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch (error) {
+      data = {};
+    }
+    if (!response.ok) {
+      const err = new Error(errorFromResponse(response.status, text, data));
+      err.status = response.status;
+      err.data = data;
+      throw err;
+    }
+    return data;
+  }
+  const reader = response.body && response.body.getReader ? response.body.getReader() : null;
+  if (!reader) {
+    const text = await response.text();
+    return text ? JSON.parse(text) : {};
+  }
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let donePayload = null;
+  while (true) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    buffer += decoder.decode(chunk.value, { stream: true });
+    let split = buffer.indexOf("\n\n");
+    while (split >= 0) {
+      const raw = buffer.slice(0, split);
+      buffer = buffer.slice(split + 2);
+      split = buffer.indexOf("\n\n");
+      if (!raw.trim() || raw.trim().startsWith(":")) continue;
+      let event = "message";
+      const dataLines = [];
+      for (const line of raw.split("\n")) {
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+      }
+      const dataText = dataLines.join("\n");
+      if (!dataText) continue;
+      let payload = {};
+      try {
+        payload = JSON.parse(dataText);
+      } catch (error) {
+        continue;
+      }
+      if (event === "delta" && payload.text && onDelta) onDelta(String(payload.text));
+      else if (event === "status" && onStatus) onStatus(payload);
+      else if (event === "approval") onApproval && onApproval(payload);
+      else if (event === "steer" && onSteer) onSteer(payload);
+      else if (event === "error") throw new Error(payload.error || "chat failed");
+      else if (event === "done") donePayload = payload;
+    }
+  }
+  if (!donePayload) {
+    const where = state.liveStep && (state.liveStep.tool || state.liveStep.detail);
+    const err = new Error(where ? `The reply stopped during ${where}.` : "The reply stopped before it finished.");
+    err.lastStep = where || "";
+    throw err;
+  }
+  if (donePayload.error && !donePayload.reply) throw new Error(donePayload.error);
+  return donePayload;
 }
 
 async function api(path, options = {}) {
@@ -274,113 +507,6 @@ async function api(path, options = {}) {
     throw err;
   }
   return data;
-}
-
-function patchStreamingAssistant(text) {
-  const items = chatHistory();
-  for (let i = items.length - 1; i >= 0; i -= 1) {
-    if (items[i].role === "assistant" && items[i].pending) {
-      items[i] = { ...items[i], text, pending: true, streaming: true };
-      syncTranscriptCache();
-      drawTranscript({ preserveScroll: true });
-      scrollTranscriptToEnd();
-      return;
-    }
-  }
-}
-
-async function apiChat(payload, { signal } = {}) {
-  let response;
-  try {
-    response = await fetch("/api/chat", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
-      body: JSON.stringify({ ...payload, stream: true }),
-      signal,
-    });
-  } catch (error) {
-    const hint = error && error.message ? `: ${error.message}` : "";
-    throw new Error(`Request failed: connection lost${hint}`);
-  }
-  const ctype = (response.headers.get("Content-Type") || "").toLowerCase();
-  if (!ctype.includes("text/event-stream")) {
-    const text = await response.text();
-    let data = {};
-    try {
-      data = text ? JSON.parse(text) : {};
-    } catch (error) {
-      data = {};
-    }
-    if (!response.ok) {
-      const err = new Error(errorFromResponse(response.status, text, data));
-      err.status = response.status;
-      err.data = data;
-      throw err;
-    }
-    return data;
-  }
-  const reader = response.body && response.body.getReader ? response.body.getReader() : null;
-  if (!reader) {
-    throw new Error("Streaming is not available in this browser");
-  }
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let assembled = "";
-  let donePayload = null;
-  const consume = (block) => {
-    let event = "message";
-    const dataLines = [];
-    for (const line of block.split("\n")) {
-      if (line.startsWith("event:")) event = line.slice(6).trim();
-      if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
-    }
-    if (!dataLines.length) return;
-    let data = {};
-    try {
-      data = JSON.parse(dataLines.join("\n"));
-    } catch (error) {
-      data = {};
-    }
-    if (event === "delta" && data.text) {
-      assembled += data.text;
-      patchStreamingAssistant(assembled);
-      setStatus("Writing…");
-    } else if (event === "done") {
-      donePayload = data;
-    } else if (event === "error") {
-      const err = new Error(data.error || data.reason || "Message was not sent");
-      err.status = data.status || 400;
-      err.data = data;
-      throw err;
-    }
-  };
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let split = buffer.indexOf("\n\n");
-    while (split >= 0) {
-      consume(buffer.slice(0, split));
-      buffer = buffer.slice(split + 2);
-      split = buffer.indexOf("\n\n");
-    }
-  }
-  if (buffer.trim()) consume(buffer);
-  if (!response.ok && !donePayload) {
-    throw new Error("Message was not sent");
-  }
-  if (!donePayload) {
-    if (assembled) return { reply: assembled };
-    throw new Error("Message was not sent");
-  }
-  if (donePayload.error && !donePayload.reply) {
-    const err = new Error(donePayload.error);
-    err.status = donePayload.status || 400;
-    err.data = donePayload;
-    throw err;
-  }
-  return donePayload;
 }
 
 
@@ -491,12 +617,36 @@ function turnMetaFields(item, metaFromText) {
   return meta;
 }
 
+function inferRunpodFooterModel(text) {
+  const raw = String(text || "");
+  const promptCard = raw.match(/^Input prompt \(([^)]+\)[^)]*|[^)]+)\):/i);
+  if (promptCard && promptCard[1]) {
+    const label = promptCard[1].split("·")[0].trim();
+    if (label) return "Model for this turn: " + label;
+  }
+  const explicit = raw.match(/(?:^|\n)Model:\s*([^\n]+)/i);
+  if (explicit && explicit[1]) {
+    const val = explicit[1].trim();
+    if (/runpod/i.test(val)) return `Generated using RunPod · ${val.replace(/\s*\(RunPod\)/i, "").trim()}`;
+    return val;
+  }
+  if (/\[\[herdz-(?:image|video):runpod\//i.test(raw) || /RunPod(?: PuLID)? batch (?:done|stopped)/i.test(raw)) {
+    return "Generated using RunPod";
+  }
+  if (/\[\[civitai-image:/i.test(raw)) {
+    return "Generated using Civitai";
+  }
+  return "";
+}
+
 function modelFooterLabel(meta, item) {
   const merged = turnMetaFields(item || {}, meta);
   let model = normalizeFooterModel(merged.modelLine);
   if (!model && merged.vision) {
     model = merged.vision.replace(/^lido por Gemini\s*/i, "").trim();
   }
+  const runpodModel = inferRunpodFooterModel(item && item.text);
+  if (!model && runpodModel) return runpodModel;
   const cost = merged.costUsd ? `Est. cost: $${merged.costUsd}` : "";
   if (!model && !cost) return "Model for this turn: (metadata pending)";
   if (model && cost) return `Model for this turn: ${model} · ${cost}`;
@@ -505,14 +655,22 @@ function modelFooterLabel(meta, item) {
 }
 
 function syncTranscriptCache() {
-  if (!activeChat?.agent) return;
-  state.transcriptCache[activeChat.agent] = chatHistory().slice();
+  const chat = currentChat();
+  if (!chat?.agent) return;
+  // Only mirror the visible rows when the running bot's own main conversation is on screen.
+  if (chat.agent !== state.current || state.conversation) return;
+  if (chatConv(chat)) return;
+  state.transcriptCache[chat.agent] = chatHistory().slice();
+  scopeTranscripts[viewScopeKey(chat.agent, "")] = chatHistory().slice();
 }
 
 function applyTranscriptCache(agentId) {
   const cached = state.transcriptCache?.[agentId];
   if (!cached?.length) return;
-  state.transcript = mergeTranscriptRows(state.transcript, cached);
+  const current = Array.isArray(state.transcript) ? state.transcript.slice() : [];
+  const merged = filterDeletedRows(mergeTranscriptRows(state.transcript, cached));
+  // mergeTranscriptRows only keeps id-less rows from its second argument: keep live (id-less) media rows already on screen.
+  state.transcript = mergeScopedLiveRows(agentId, merged, current);
 }
 
 function wantedExportKind(userText) {
@@ -601,6 +759,695 @@ function extractClientExportBody(item, userItem) {
   return null;
 }
 
+
+function isGenerationNoteRow(row) {
+  if (!row || row.role !== "assistant") return false;
+  const text = String(row.text || "").trim();
+  return /^Input prompt \(/i.test(text) || /\[\[herdz-(?:image|video|zip):/i.test(text) || /^RunPod(?: PuLID)? batch (?:done|stopped)/i.test(text);
+}
+
+function isInputPromptNote(row) {
+  return Boolean(row) && row.role === "assistant" && /^Input prompt \(/i.test(String(row.text || "").trim());
+}
+
+// --- Live "synthesizing" media card (Grok / Google Flow style) ---
+function synthGridHtml(extraClass) {
+  return `<span class="grid-loader grid-loader--inline ${extraClass || ""}" aria-label="Working"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>`;
+}
+
+function formatSynthElapsed(seconds) {
+  const s = Math.max(0, Math.floor(seconds));
+  if (s < 60) return s + "s";
+  const m = Math.floor(s / 60);
+  return m + "m " + String(s % 60).padStart(2, "0") + "s";
+}
+
+function synthStageLabel(synth) {
+  const stage = String(synth.stage || "").toLowerCase();
+  const label = String(synth.label || "");
+  const model = String(synth.model || "").replace(/\s*\(RunPod\)\s*/i, "").trim();
+  if (stage === "video" || /wan 2\.2|video/i.test(label)) return "Synthesizing video · Wan 2.2";
+  if (/pulid/i.test(label) || /pulid/i.test(model)) return "Synthesizing image · FLUX PuLID";
+  if (/sdxl|cyberrealistic|sophie/i.test(model)) return "Synthesizing image · SDXL";
+  if (/civitai/i.test(label) || /saving image/i.test(label) || /civitai/i.test(String(synth.agent || ""))) {
+    if (synth.total > 1) return "Synthesizing images · Civitai (" + Math.min((synth.done || 0) + 1, synth.total) + "/" + synth.total + ")";
+    return "Synthesizing image · Civitai";
+  }
+  if (synth.total > 1) return `Synthesizing images · ${model || "Z-Image Turbo"} (${Math.min((synth.done || 0) + 1, synth.total)}/${synth.total})`;
+  return `Synthesizing image · ${model || "Z-Image Turbo"}`;
+}
+
+
+function looksLikeMediaRequest(text) {
+  const low = String(text || "").toLowerCase();
+  return /\b(imagem|imagens|image|images|foto|fotos|photo|photos|picture|v[i\u00ed]deo|v[i\u00ed]deos|video|videos|clip|clipe|render|gere|gerar|generate|crie|criar|desenhe|draw)\b/.test(low);
+}
+
+function requestedImageCountFromText(text) {
+  const m = String(text || "").toLowerCase().match(/\b(\d{1,2})\s*(?:imagens|images|fotos|photos|pictures)\b/);
+  return m ? Math.max(1, Math.min(30, Number(m[1]) || 1)) : 0;
+}
+
+function agentLikelyGeneratesMedia(agentId) {
+  const id = String(agentId || "").toLowerCase();
+  if (/runpod|media|civitai/.test(id)) return true;
+  const agent = (state.agents || []).find((a) => a && a.id === agentId);
+  return Boolean(agent && /runpod|media|civitai/i.test(String(agent.name || "")));
+}
+
+// Live progress labels that mean "this bot is generating media right now".
+const MEDIA_PROGRESS_LABEL_RE = /runpod|generating|synthesi|preparing|civitai|saving image|rendering|upscal/i;
+function liveEventAgeSeconds(event) {
+  const seq = Number(event && event.seq) || 0;
+  if (seq > 1e15) return Date.now() / 1000 - seq / 1e9;
+  const started = Number(event && event.started_at) || 0;
+  if (started > 1e9) return Date.now() / 1000 - started;
+  return 0;
+}
+
+function currentTurnMedia() {
+  const rows = chatHistory() || [];
+  let start = -1;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (rows[i] && rows[i].role === "user") { start = i; break; }
+  }
+  const out = { images: 0, videos: 0 };
+  for (let i = start + 1; i < rows.length; i++) {
+    const text = String((rows[i] && rows[i].text) || "");
+    out.images += (text.match(/\[\[(?:herdz-image|civitai-image):/g) || []).length;
+    out.videos += (text.match(/\[\[herdz-video:/g) || []).length;
+  }
+  return out;
+}
+
+function synthSatisfiedByMedia(synth) {
+  if (!synth) return false;
+  const media = currentTurnMedia();
+  const stage = String(synth.stage || "").toLowerCase();
+  const wantsVideo = stage === "video" || synth.kind === "video";
+  if (wantsVideo) return media.videos > 0;
+  const total = Number(synth.total) || 0;
+  if (total > 1) return media.images >= total || (Number(synth.done) || 0) >= total;
+  return media.images > 0 || media.videos > 0;
+}
+
+function startSynthForRequest(agentId, text, attachments) {
+  if (!agentLikelyGeneratesMedia(agentId)) return;
+  if (!looksLikeMediaRequest(text) && !(attachments && attachments.length && /runpod/i.test(String(agentId)))) return;
+  const low = String(text || "").toLowerCase();
+  const kind = /\b(v[i\u00ed]deo|v[i\u00ed]deos|video|videos|clip|clipe|anima[c\u00e7][a\u00e3]o|animate|animar)\b/.test(low) ? "video" : "image";
+  const now = Date.now() / 1000;
+  const requested = requestedImageCountFromText(text);
+  agentSlot(agentId).batchTotal = requested > 1 ? requested : 0;
+  agentSlot(agentId).synth = {
+    active: true, agent: agentId, scope: synthScopeKey(), label: "Preparing", status: "running", stage: kind, kind,
+    model: "", done: 0, total: requestedImageCountFromText(text), startedAt: now, lastEventAt: now, optimistic: true,
+  };
+}
+
+// --- Canvas "synthesizing" animation: approved 14x18 robotic neon-turquoise matrix ---
+const synthAnim = { raf: 0, canvas: null, last: 0, t0: 0 };
+function stopSynthCanvas() {
+  if (synthAnim.raf) cancelAnimationFrame(synthAnim.raf);
+  synthAnim.raf = 0;
+  synthAnim.canvas = null;
+}
+const MATRIX_STOPS = [
+  [0.00, [3, 11, 14]],
+  [0.45, [16, 80, 88]],
+  [0.75, [45, 143, 152]],
+  [1.00, [159, 246, 251]],
+];
+function matrixPalette(v) {
+  v = Math.max(0, Math.min(1, v));
+  for (let i = 1; i < MATRIX_STOPS.length; i++) {
+    if (v <= MATRIX_STOPS[i][0]) {
+      const a = MATRIX_STOPS[i - 1], b = MATRIX_STOPS[i];
+      const k = (v - a[0]) / (b[0] - a[0]);
+      return a[1].map((c, j) => Math.round(c + (b[1][j] - c) * k));
+    }
+  }
+  return MATRIX_STOPS[MATRIX_STOPS.length - 1][1];
+}
+function matrixRoundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y); ctx.closePath();
+}
+function matrixCanvases() {
+  return [...document.querySelectorAll(".synth-slots .synth-canvas, canvas.img-matrix-canvas")];
+}
+function startSynthCanvas() {
+  const canvases = matrixCanvases();
+  if (!canvases.length) { stopSynthCanvas(); return; }
+  const canvas = canvases[0];
+  if (synthAnim.canvas === canvas && synthAnim.raf && synthAnim.count === canvases.length) return;
+  stopSynthCanvas();
+  synthAnim.canvas = canvas;
+  synthAnim.count = canvases.length;
+  if (!synthAnim.t0 || !state.synth || state.synth.animKey !== synthAnim.key) {
+    synthAnim.t0 = performance.now();
+    synthAnim.key = state.synth ? state.synth.startedAt : 0;
+    if (state.synth) state.synth.animKey = synthAnim.key;
+  }
+  const reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const dpr = Math.min(1.5, window.devicePixelRatio || 1);
+  const surfaces = canvases.map((cv) => {
+    const rect = cv.getBoundingClientRect();
+    cv.width = Math.round((rect.width || 240) * dpr);
+    cv.height = Math.round((rect.height || 320) * dpr);
+    return { cv, ctx: cv.getContext("2d") };
+  });
+  const COLS = 14, ROWS = 18;
+  function frame(now) {
+    const synthLive = Boolean(state.synth && state.synth.active && synthInCurrentScope(state.synth));
+    const placeholders = document.querySelectorAll("canvas.img-matrix-canvas").length > 0;
+    if (!canvas.isConnected || (!synthLive && !placeholders)) { stopSynthCanvas(); return; }
+    if (matrixCanvases().length !== surfaces.length) { synthAnim.raf = 0; synthAnim.canvas = null; startSynthCanvas(); return; }
+    if (!reduce && now - synthAnim.last < 33) { synthAnim.raf = requestAnimationFrame(frame); return; }
+    synthAnim.last = now;
+    const t = (now - synthAnim.t0) / 1000;
+    for (const surface of surfaces) {
+    const ctx = surface.ctx;
+    const W = surface.cv.width, H = surface.cv.height;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = "#060c0f";
+    ctx.fillRect(0, 0, W, H);
+    const padX = 16 * dpr, padTop = 16 * dpr, padBottom = 44 * dpr;
+    const gap = 3 * dpr;
+    const cell = Math.min((W - padX * 2 - gap * (COLS - 1)) / COLS, (H - padTop - padBottom - gap * (ROWS - 1)) / ROWS);
+    const gw = cell * COLS + gap * (COLS - 1), gh = cell * ROWS + gap * (ROWS - 1);
+    const ox = Math.round((W - gw) / 2), oy = Math.round(padTop + (H - padTop - padBottom - gh) / 2);
+    const speed = 0.55;
+    for (let y = 0; y < ROWS; y++) {
+      for (let x = 0; x < COLS; x++) {
+        const d = (x / (COLS - 1)) * 0.6 + (y / (ROWS - 1)) * 0.4;
+        const w1 = 0.5 + 0.5 * Math.sin(2 * Math.PI * (d * 1.6 - t * speed));
+        const w2 = 0.5 + 0.5 * Math.sin(2 * Math.PI * ((x - y) / (COLS + ROWS) * 2.2 + t * speed * 0.6));
+        const v = Math.pow(w1, 2.2) * 0.85 + Math.pow(w2, 3) * 0.15;
+        const c = matrixPalette(v);
+        if (v > 0.72) {
+          ctx.shadowColor = "rgba(159,246,251," + ((v - 0.72) / 0.28 * 0.9).toFixed(3) + ")";
+          ctx.shadowBlur = 8 * dpr * (v - 0.72) / 0.28;
+        } else {
+          ctx.shadowBlur = 0;
+        }
+        ctx.fillStyle = "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")";
+        matrixRoundRect(ctx, ox + x * (cell + gap), oy + y * (cell + gap), cell, cell, 1 * dpr);
+        ctx.fill();
+      }
+    }
+    ctx.shadowBlur = 0;
+    }
+    if (!reduce) synthAnim.raf = requestAnimationFrame(frame);
+  }
+  frame(performance.now());
+}
+
+function currentTurnMediaItems() {
+  const rows = chatHistory() || [];
+  let start = -1;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (rows[i] && rows[i].role === "user") { start = i; break; }
+  }
+  const images = [], videos = [];
+  for (let i = start + 1; i < rows.length; i++) {
+    const text = String((rows[i] && rows[i].text) || "");
+    for (const m of text.matchAll(/\[\[(?:herdz-image|civitai-image):([A-Za-z0-9_./-]+)\]\]/g)) if (!images.includes(m[1])) images.push(m[1]);
+    for (const m of text.matchAll(/\[\[herdz-video:([A-Za-z0-9_./-]+)\]\]/g)) if (!videos.includes(m[1])) videos.push(m[1]);
+  }
+  return { images, videos };
+}
+
+// Single image/video turns: the finished media fades in on top of the same matrix card.
+function synthScopeKey() {
+  return String(state.current || "") + "::" + String(state.conversation || "");
+}
+function synthInCurrentScope(synth) {
+  if (!synth) return false;
+  if (synth.agent && String(synth.agent) !== String(state.current || "")) return false;
+  if (synth.scope && synth.scope !== synthScopeKey()) return false;
+  return true;
+}
+function rowMediaPaths(text) {
+  const out = [];
+  const re = /\[\[(?:herdz-image|herdz-video|civitai-image):([A-Za-z0-9_./-]+)\]\]|!?\[[^\]\n]*\]\(herdz-(?:image|video):([^)\s]+)\)/g;
+  for (const m of String(text || "").matchAll(re)) out.push(m[1] || m[2]);
+  return out;
+}
+// Only [[...]] markers are visible media: hideInternal() strips the markdown ![](herdz-...) form before rendering.
+function visibleMediaPaths(text) {
+  return [...String(text || "").matchAll(/\[\[(?:herdz-image|herdz-video|civitai-image):([A-Za-z0-9_./-]+)\]\]/g)].map((m) => m[1]);
+}
+function rowHasMedia(text) {
+  return visibleMediaPaths(text).length > 0;
+}
+
+// Delivery captions such as "Aqui está a imagem ..." that follow generated media in the same turn are redundant.
+function isDeliveryChatterText(text) {
+  let body = String(text || "");
+  if (rowHasMedia(body)) return false;
+  body = body.replace(/\[\[herdz-[^\]]+\]\]/g, " ");
+  body = body.replace(/(?:^|\n)\s*Model(?: for this turn)?:[^\n]*/gi, " ");
+  body = body.replace(/\s+/g, " ").trim();
+  if (!body || body.length > 280) return false;
+  const intro = /^(?:(?:pronto|done|ok|certo)[!,.:]?\s*)?(?:aqui est(?:[\u00e1a]|[\u00e3a]o)|here is|here's|here are|here you go|segue|voil[\u00e0a]|gerei|criei|generated)(?=\s|$|[,!.:])/i.test(body);
+  const mentionsMedia = /\b(imagem|imagens|image|images|foto|fotos|photo|v[\u00edi]deo|v[\u00edi]deos|video|videos|resultado|result)\b/i.test(body);
+  return intro && mentionsMedia;
+}
+
+// Applies to every turn in the conversation.
+function suppressDeliveryChatter(items) {
+  const rows = items || [];
+  const everShown = new Set();
+  const ownMedia = rows.map((row) => {
+    const paths = row && row.role === "assistant" ? visibleMediaPaths(row.text) : [];
+    const own = paths.filter((pth) => !everShown.has(pth));
+    for (const pth of paths) everShown.add(pth);
+    return own.length > 0;
+  });
+  const turnHasMedia = new Array(rows.length).fill(false);
+  let start = 0;
+  const closeTurn = (end) => {
+    let has = false;
+    for (let i = start; i < end; i++) if (ownMedia[i]) has = true;
+    for (let i = start; i < end; i++) turnHasMedia[i] = has;
+  };
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i] && rows[i].role === "user" && i > start) { closeTurn(i); start = i + 1; }
+  }
+  closeTurn(rows.length);
+  const out = [];
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (!row || row.role !== "assistant") { out.push(row); continue; }
+    const refs = rowMediaPaths(row.text);
+    const refsShownBefore = refs.length > 0 && refs.every((pth) => { for (let k = 0; k < i; k++) if (rows[k] && rows[k].role === "assistant" && rowMediaPaths(rows[k].text).includes(pth)) return true; return false; });
+    if (!turnHasMedia[i] && !refsShownBefore) { out.push(row); continue; }
+    const paths = rowMediaPaths(row.text);
+    if (paths.length && paths.every((pth) => { let n = 0; for (let k = 0; k < i; k++) if (rows[k] && rows[k].role === "assistant" && visibleMediaPaths(rows[k].text).includes(pth)) n++; return n > 0; })) {
+      // Caption row whose only visible media repeats an image already shown earlier in the chat.
+      if (isDeliveryChatterText(String(row.text).replace(/\[\[(?:herdz-image|herdz-video|civitai-image):[A-Za-z0-9_./-]+\]\]/g, " ").replace(/!?\[[^\]\n]*\]\(herdz-(?:image|video):[^)\s]+\)/g, " "))) continue;
+    }
+    if (!paths.length && isDeliveryChatterText(row.text)) continue;
+    if (!paths.length && /^Model(?: for this turn)?:\s*[^\n]{0,80}$/i.test(String(row.text || "").trim())) continue;
+    out.push(row);
+  }
+  return out;
+}
+
+// Pending matrix slots for the current generation (loading phase only).
+// Civitai publishes no final "done" progress event: once the turn's stored final reply is on screen
+// (an assistant row with an id that has text beyond media markers), the generation is over.
+function currentTurnHasStoredFinalReply() {
+  const rows = chatHistory() || [];
+  let start = -1;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (rows[i] && rows[i].role === "user") { start = i; break; }
+  }
+  for (let i = rows.length - 1; i > start; i--) {
+    const row = rows[i];
+    if (!row || row.role !== "assistant" || row.pending || !row.id) continue;
+    const body = String(row.text || "")
+      .replace(/\[\[(?:herdz-image|herdz-video|civitai-image|herdz-zip|herdz-batch):[^\]]*\]\]/g, " ")
+      .replace(/(?:^|\n)\s*Model:[^\n]*/gi, " ")
+      .trim();
+    if (body) return true;
+  }
+  return false;
+}
+
+function synthIsSequentialUnknownTotal(synth) {
+  if (!synth || !synth.fromLiveProgress) return false;
+  if (/runpod/i.test(String(synth.agent || ""))) return false;
+  const label = String(synth.label || "");
+  if (/runpod/i.test(label)) return false;
+  return /civitai|saving image/i.test(label) || /civitai/i.test(String(synth.agent || ""));
+}
+
+function pendingSynthSlots() {
+  const synth = state.synth;
+  if (!synth || !synth.active || !synthInCurrentScope(synth)) return 0;
+  if (synth.fromLiveProgress && currentTurnHasStoredFinalReply()) return 0;
+  const media = currentTurnMediaItems();
+  const stage = String(synth.stage || "").toLowerCase();
+  const wantsVideo = stage === "video" || synth.kind === "video";
+  if (wantsVideo) return media.videos > 0 ? 0 : 1;
+  const total = Math.max(1, Number(synth.total) || 0, Number(synth.done) || 0);
+  if (total > 1) return Math.max(0, Math.min(30, total - media.images.length));
+  // Sequential generators with unknown batch size (Civitai sends one image at a time and no total):
+  // keep one matrix slot for the NEXT image while progress events are still arriving.
+  if (synthIsSequentialUnknownTotal(synth)) return media.videos.length > 0 && (synth.kind === "video" || String(synth.stage || "").toLowerCase() === "video") ? 0 : 1;
+  return media.images.length > 0 || media.videos.length > 0 ? 0 : 1;
+}
+
+// Reconcile the pending matrix slots without recreating canvases that are still pending.
+function reconcileSynthSlots(box, kept, wanted, scopeChanged) {
+  const n = wanted ? pendingSynthSlots() : 0;
+  if (!n) {
+    if (kept) kept.remove();
+    return;
+  }
+  const synth = state.synth;
+  const video = String(synth.stage || "").toLowerCase() === "video" || synth.kind === "video";
+  const elapsed = synth.startedAt ? (Date.now() / 1000 - synth.startedAt) : 0;
+  const stageText = synthStageLabel(synth);
+  let slots = kept && !scopeChanged ? kept : null;
+  if (!slots) {
+    const holder = document.createElement("div");
+    holder.innerHTML = synthSlotsHtml();
+    slots = holder.firstElementChild;
+  }
+  const grid = slots.querySelector(".synth-slot-grid");
+  if (grid) {
+    let wraps = [...grid.querySelectorAll(":scope > .synth-wrap")];
+    while (wraps.length > n) {
+      wraps.pop().remove();
+    }
+    while (wraps.length < n) {
+      const holder = document.createElement("div");
+      holder.innerHTML = '<div class="synth-wrap" data-stage="' + (video ? "video" : "image") + '">'
+        + '<div class="synth-card" role="status" aria-live="polite">'
+        + '<canvas class="synth-canvas" aria-hidden="true"></canvas>'
+        + '<div class="synth-caption"><span class="synth-stage"></span><span class="synth-elapsed"></span></div>'
+        + '</div></div>';
+      grid.appendChild(holder.firstElementChild);
+      wraps = [...grid.querySelectorAll(":scope > .synth-wrap")];
+    }
+    grid.classList.toggle("is-multi", n > 1);
+    wraps = [...grid.querySelectorAll(":scope > .synth-wrap")];
+    wraps.forEach((wrap, i) => {
+      const stage = wrap.querySelector(".synth-stage");
+      if (stage && stage.textContent !== stageText) stage.textContent = stageText;
+      const el = wrap.querySelector(".synth-elapsed");
+      if (el) {
+        if (i === 0) el.id = "synth-elapsed"; else if (el.id === "synth-elapsed") el.removeAttribute("id");
+        if (i === 0 && synth.startedAt) el.textContent = formatSynthElapsed(elapsed);
+      }
+    });
+  }
+  slots.dataset.synthSlots = String(n);
+  box.appendChild(slots);
+}
+
+// Native media cards that arrive while this page is open fade in.
+const mediaSeen = { scope: "", paths: new Set(), fresh: new Set(), primed: false };
+// Matrix loading placeholder behind every chat image until it has really loaded.
+const imgPlaceholderSeen = new WeakSet();
+function imagePlaceholderHost(img) {
+  return img.closest(".gen-open") || img.parentElement;
+}
+function finishImagePlaceholder(img, failed) {
+  const host = imagePlaceholderHost(img);
+  const ph = host && host.querySelector(":scope > .img-matrix-ph");
+  img.classList.remove("is-img-loading");
+  if (failed) img.classList.add("is-img-failed");
+  if (ph) {
+    ph.classList.add("is-done");
+    window.setTimeout(() => ph.remove(), 450);
+  }
+  if (!failed && !img.classList.contains("media-fade-in")) img.classList.add("media-fade-in");
+  if (!document.querySelector("canvas.img-matrix-canvas") && !(state.synth && state.synth.active)) stopSynthCanvas();
+}
+function prepareImagePlaceholders() {
+  const box = $("transcript");
+  if (!box) return;
+  let added = false;
+  for (const img of box.querySelectorAll("img.chat-image")) {
+    if (imgPlaceholderSeen.has(img)) continue;
+    imgPlaceholderSeen.add(img);
+    if (img.complete && img.naturalWidth > 0) continue;
+    if (img.complete && img.naturalWidth === 0 && img.getAttribute("src")) {
+      img.classList.add("is-img-failed");
+      continue;
+    }
+    const host = imagePlaceholderHost(img);
+    if (!host) continue;
+    host.classList.add("img-matrix-host");
+    img.classList.add("is-img-loading");
+    if (!host.querySelector(":scope > .img-matrix-ph")) {
+      const ph = document.createElement("span");
+      ph.className = "img-matrix-ph";
+      ph.setAttribute("aria-hidden", "true");
+      ph.innerHTML = '<canvas class="synth-canvas img-matrix-canvas"></canvas>';
+      host.appendChild(ph);
+      added = true;
+    }
+    img.addEventListener("load", () => finishImagePlaceholder(img, false), { once: true });
+    img.addEventListener("error", () => finishImagePlaceholder(img, true), { once: true });
+  }
+  if (added) startSynthCanvas();
+}
+
+function markNewMediaFade() {
+  const box = $("transcript");
+  if (!box) return;
+  const scope = synthScopeKey();
+  if (mediaSeen.scope !== scope) { mediaSeen.scope = scope; mediaSeen.paths = new Set(); mediaSeen.fresh = new Set(); mediaSeen.primed = false; }
+  for (const el of box.querySelectorAll("img.chat-image, video.chat-video")) {
+    const src = el.getAttribute("src") || el.getAttribute("data-src") || "";
+    const q = src.match(/name=([^&]+)/);
+    const key = q ? decodeURIComponent(q[1]) : src;
+    if (!key) continue;
+    if (!mediaSeen.paths.has(key)) {
+      mediaSeen.paths.add(key);
+      if (mediaSeen.primed) mediaSeen.fresh.add(key);
+    }
+    if (mediaSeen.fresh.has(key)) el.classList.add("media-fade-in");
+  }
+  mediaSeen.primed = true;
+}
+
+function synthSlotsHtml() {
+  const n = pendingSynthSlots();
+  if (!n) return "";
+  const synth = state.synth;
+  const elapsed = synth.startedAt ? (Date.now() / 1000 - synth.startedAt) : 0;
+  const video = String(synth.stage || "").toLowerCase() === "video" || synth.kind === "video";
+  let cards = "";
+  for (let i = 0; i < n; i++) {
+    cards += '<div class="synth-wrap" data-stage="' + (video ? "video" : "image") + '">'
+      + '<div class="synth-card" role="status" aria-live="polite">'
+      + '<canvas class="synth-canvas" aria-hidden="true"></canvas>'
+      + '<div class="synth-caption"><span class="synth-stage">' + escapeHtml(synthStageLabel(synth)) + '</span><span class="synth-elapsed' + (i === 0 ? '" id="synth-elapsed"' : '"') + '>' + formatSynthElapsed(elapsed) + '</span></div>'
+      + '</div></div>';
+  }
+  return '<article class="bubble assistant synth-slots" data-synth-slots="' + n + '"><div class="bubble-body-wrap"><div class="bubble-body"><div class="synth-slot-grid' + (n > 1 ? " is-multi" : "") + '">' + cards + '</div></div></div></article>';
+}
+
+function updateSynthFromEvent(event) {
+  if (!event) return;
+  const status = String(event.status || "").toLowerCase();
+  const label = String(event.label || "");
+  if (!label) return;
+  const isFinal = ["done", "stopped", "error", "failed", "cancelled", "canceled"].includes(status) || /\b(done|stopped|failed)\b/i.test(label);
+  const agent = event.agent || state.current;
+  const slot = agentSlot(agent);
+  const visible = agent === state.current;
+  const ownSynth = slot.synth;
+  if (synthStoppedFor(agent) && !isFinal) {
+    // Operator pressed Stop: ignore late "generating / saving image" progress from the cancelled run.
+    if (slot.synth) {
+      slot.synth = null;
+      if (visible) drawTranscript({ preserveScroll: true });
+    }
+    return;
+  }
+  if (isFinal) {
+    slot.batchTotal = 0;
+    if (ownSynth) {
+      slot.synth = null;
+      if (visible) drawTranscript({ preserveScroll: true });
+    }
+    return;
+  }
+  if (!MEDIA_PROGRESS_LABEL_RE.test(label)) return;
+  // Replayed backlog from an earlier visit: an old progress event must not revive the loader.
+  if (liveEventAgeSeconds(event) > 150) return;
+  const evTotal = Number(event.total) || 0;
+  const evDone = Number(event.done) || 0;
+  if (evTotal > 0) slot.batchTotal = evTotal;
+  if (evTotal > 0 && evDone >= evTotal) {
+    slot.batchTotal = 0;
+    if (ownSynth && visible) drawTranscript({ preserveScroll: true });
+    return;
+  }
+  const started = Number(event.started_at) || 0;
+  const prev = ownSynth && ownSynth.active ? ownSynth : null;
+  // Heartbeats with stage "image" may omit total: keep the batch size remembered for this bot.
+  const keptTotal = evTotal || Number(prev && prev.total) || Number(slot.batchTotal) || 0;
+  let startedAt = started || (prev && prev.startedAt) || Date.now() / 1000;
+  if (prev && prev.startedAt) startedAt = started ? Math.min(prev.startedAt, started) : prev.startedAt;
+  const nextSynth = {
+    active: true,
+    agent,
+    scope: (prev && prev.agent === agent && prev.scope) || (String(agent) + "::"),
+    label,
+    status,
+    stage: String(event.stage || (prev && prev.stage) || ""),
+    kind: String((prev && prev.kind) || ""),
+    model: String(event.model || (prev && prev.model) || ""),
+    done: Number(event.done) || 0,
+    total: keptTotal,
+    startedAt,
+    lastEventAt: Date.now() / 1000,
+    animKey: prev ? prev.animKey : undefined,
+    fromLiveProgress: true,
+  };
+  if (keptTotal > 1) slot.batchTotal = keptTotal;
+  slot.synth = nextSynth;
+  if (visible) drawTranscript({ preserveScroll: true });
+}
+
+function tickSynthCard() {
+  const now = Date.now() / 1000;
+  for (const [id, slot] of Object.entries(agentLiveState)) {
+    if (slot && slot.synth && slot.synth.active && slot.synth.lastEventAt && now - slot.synth.lastEventAt > 180) {
+      slot.synth = null;
+      if (id === state.current) drawTranscript({ preserveScroll: true });
+    }
+  }
+  const synth = state.synth;
+  if (!synth || !synth.active) return;
+  const el = document.getElementById("synth-elapsed");
+  if (el && synth.startedAt) el.textContent = formatSynthElapsed(Date.now() / 1000 - synth.startedAt);
+}
+window.setInterval(tickSynthCard, 500);
+
+
+// --- Deleted messages/media: never resurrect them from polls, caches or live events ---
+const deletedMemory = { ids: new Set(), media: new Set(), loadedFor: "" };
+function deletedStoreKey() {
+  return "herdz-deleted:" + String(state.current || "");
+}
+function loadDeletedSet() {
+  const key = deletedStoreKey();
+  if (deletedMemory.loadedFor === key) return;
+  deletedMemory.loadedFor = key;
+  deletedMemory.ids = new Set();
+  deletedMemory.media = new Set();
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(key) || "{}");
+    for (const id of raw.ids || []) deletedMemory.ids.add(String(id));
+    for (const m of raw.media || []) deletedMemory.media.add(String(m));
+  } catch (error) { /* ignore */ }
+}
+function saveDeletedSet() {
+  try {
+    sessionStorage.setItem(deletedStoreKey(), JSON.stringify({ ids: [...deletedMemory.ids], media: [...deletedMemory.media] }));
+  } catch (error) { /* ignore */ }
+}
+const DELETED_MEDIA_RE = /\[\[(?:herdz-image|herdz-video|civitai-image):([A-Za-z0-9_./-]+)\]\]|!?\[[^\]\n]*\]\((herdz-image|herdz-video):([^)\s]+)\)/g;
+function mediaKeysInText(text) {
+  const keys = [];
+  for (const m of String(text || "").matchAll(DELETED_MEDIA_RE)) keys.push(String(m[1] || m[3] || ""));
+  return keys.filter(Boolean);
+}
+function rememberDeleted(item) {
+  loadDeletedSet();
+  if (item && item.id) deletedMemory.ids.add(String(item.id));
+  for (const key of mediaKeysInText(item && item.text)) deletedMemory.media.add(key);
+  saveDeletedSet();
+}
+function stripDeletedMedia(text) {
+  if (!deletedMemory.media.size) return text;
+  let out = String(text || "").replace(DELETED_MEDIA_RE, (all, a, _k, b) => (deletedMemory.media.has(String(a || b || "")) ? "" : all));
+  if (out !== text) {
+    out = out.replace(/\[\[herdz-(?:zip|batch):[^\]]*\]\]/g, (all) => all);
+    out = out.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+  return out;
+}
+function filterDeletedRows(rows) {
+  loadDeletedSet();
+  if (!deletedMemory.ids.size && !deletedMemory.media.size) return rows || [];
+  const out = [];
+  for (const row of rows || []) {
+    if (!row) continue;
+    if (row.id && deletedMemory.ids.has(String(row.id))) continue;
+    if (row.role === "assistant" && deletedMemory.media.size) {
+      const text = String(row.text || "");
+      const next = stripDeletedMedia(text);
+      if (next !== text) {
+        const body = next.replace(/(?:^|\n)(?:Model:[^\n]*|RunPod (?:PuLID )?batch (?:done|stopped)[^\n]*)/gi, "").replace(/\[\[herdz-(?:zip|batch):[^\]]*\]\]/g, "").trim();
+        if (!body) continue;
+        out.push({ ...row, text: next });
+        continue;
+      }
+    }
+    out.push(row);
+  }
+  return out;
+}
+function liveEventDeleted(event) {
+  loadDeletedSet();
+  const id = String((event && event.message_id) || "");
+  if (id && deletedMemory.ids.has(id)) return true;
+  const keys = mediaKeysInText(event && event.text);
+  return keys.length > 0 && keys.every((k) => deletedMemory.media.has(k));
+}
+
+// --- Unpersisted live media (Civitai publishes images with persisted:false and no message_id) ---
+// Remember them per bot for this page session so switching chats / refreshes never lose them
+// before the final reply (which carries the same markers) is stored.
+const liveMediaMemory = Object.create(null);
+function rememberLiveMedia(agent, event) {
+  if (!event || event.persisted || event.message_id) return;
+  const text = String(event.text || "").trim();
+  if (!text || !rowHasMedia(text)) return;
+  const id = String(agent || event.agent || "");
+  if (!id) return;
+  const list = liveMediaMemory[id] || (liveMediaMemory[id] = []);
+  if (list.some((item) => item.text === text)) return;
+  list.push({ text, seq: Number(event.seq) || 0 });
+  if (list.length > 400) list.splice(0, list.length - 400);
+}
+function mediaPathsShownIn(rows) {
+  const have = new Set();
+  for (const row of rows || []) {
+    if (!row || row.role === "user") continue;
+    for (const p of rowMediaPaths(row.text)) { have.add(p); have.add(p.replace(/^civitai\//, "")); }
+  }
+  return have;
+}
+function pathAlreadyShown(have, p) {
+  return have.has(p) || have.has(p.replace(/^civitai\//, "")) || have.has("civitai/" + p);
+}
+function rememberedLiveMediaRows(agent, rows) {
+  const list = liveMediaMemory[String(agent || "")] || [];
+  if (!list.length) return [];
+  const have = mediaPathsShownIn(rows);
+  const extra = [];
+  for (const item of list) {
+    const paths = visibleMediaPaths(item.text);
+    if (!paths.length) continue;
+    if (paths.every((p) => pathAlreadyShown(have, p))) continue;
+    if (!filterDeletedRowsFor(agent, [{ id: "", role: "assistant", text: item.text }]).length) continue;
+    extra.push({ role: "assistant", text: item.text, id: "", liveOnly: true });
+    for (const p of paths) have.add(p);
+  }
+  return extra;
+}
+function restoreRememberedLiveMedia(agent, rows) {
+  const extra = rememberedLiveMediaRows(agent, rows);
+  if (!extra.length) return rows || [];
+  return (rows || []).concat(extra);
+}
+// Keep local rows that only exist in the browser (no id) and carry media, when a reload would drop them.
+function mergeScopedLiveRows(agent, serverRows, localRows) {
+  const keep = (localRows || []).filter((row) => row && !row.id && row.role === "assistant" && rowHasMedia(row.text));
+  if (!keep.length) return serverRows;
+  const have = mediaPathsShownIn(serverRows);
+  const extra = keep.filter((row) => {
+    const paths = visibleMediaPaths(row.text);
+    return paths.length && !paths.every((p) => pathAlreadyShown(have, p));
+  });
+  if (!extra.length) return serverRows;
+  return filterDeletedRowsFor(agent, (serverRows || []).concat(extra.map((row) => ({ ...row, pending: false }))));
+}
+
 function mergeTranscriptRows(fetched, local) {
   const byId = new Map();
   for (const row of fetched || []) {
@@ -623,26 +1470,45 @@ function mergeTranscriptRows(fetched, local) {
     if (!row || row.id) continue;
     if (row.role === "user") {
       const head = String(row.text || "").split("\n")[0].trim();
-      const lastUser = [...ordered].reverse().find((item) => item.role === "user");
-      const saved = String(lastUser && lastUser.text || "").trim();
-      const exists = Boolean(lastUser) && (saved === row.text || saved === head || String(row.text || "").startsWith(saved));
-      if (!exists) ordered.push(row);
+      const exists = HerdzIntake.userAlreadyShown(ordered, row) || ordered.some((item) => {
+        if (item.role !== "user") return false;
+        const saved = String(item.text || "").trim();
+        return saved === head || String(row.text || "").startsWith(saved);
+      });
+      if (!exists) {
+        let at = ordered.length;
+        while (at > 0 && isGenerationNoteRow(ordered[at - 1])) at -= 1;
+        ordered.splice(at, 0, row);
+      } else if (Array.isArray(row.input_images) && row.input_images.length) {
+        // Keep the user's input image thumbnails when the saved transcript row replaces the local one.
+        const head = String(row.text || "").split("\n")[0].trim();
+        for (let k = ordered.length - 1; k >= 0; k--) {
+          const item = ordered[k];
+          if (!item || item.role !== "user") continue;
+          const saved = String(item.text || "").trim();
+          if (saved === head || String(row.text || "").startsWith(saved)) {
+            if (!Array.isArray(item.input_images) || !item.input_images.length) ordered[k] = { ...item, input_images: row.input_images };
+            break;
+          }
+        }
+      }
       continue;
     }
     if (row.role === "assistant") {
       const stamp = assistantStampKey(row.text);
+      const savedReply = ordered.some((item) => item.role === "assistant" && (item.text || "").trim() && !item.pending);
+      if (row.pending && !(row.text || "").trim() && savedReply) continue;
       const exists = ordered.some((item) => {
         if (item.role !== "assistant") return false;
-        if (row.run_id && item.run_id === row.run_id) return true;
+        if (row.run_id && item.run_id === row.run_id && (item.text || "").trim()) return true;
         if (row.pending && item.pending && row.run_id === item.run_id) return true;
-        if (row.run_id && item.run_id && row.run_id !== item.run_id) return false;
         if (stamp && assistantStampKey(item.text) === stamp) return true;
         return false;
       });
       if (!exists) ordered.push(row);
     }
   }
-  return ordered;
+  return filterDeletedRows(ordered);
 }
 
 function reconcileUserDisplay(messages, shown) {
@@ -684,6 +1550,7 @@ function ensureTranscriptTurn(
   };
   if (!replyText) return next;
   if (runId) {
+    dropPending();
     for (let i = next.length - 1; i >= 0; i--) {
       if (next[i].role !== "assistant") continue;
       if (next[i].run_id === runId) {
@@ -692,7 +1559,6 @@ function ensureTranscriptTurn(
           text: replyText,
           ...metaPatch,
           pending: false,
-          streaming: false,
           run_id: runId,
           export: exportMeta || next[i].export || null,
         };
@@ -700,42 +1566,22 @@ function ensureTranscriptTurn(
       }
     }
   }
-  for (let i = next.length - 1; i >= 0; i--) {
-    if (next[i].role === "assistant" && next[i].pending) {
-      next[i] = {
-        ...next[i],
-        text: replyText,
-        ...metaPatch,
-        pending: false,
-        streaming: false,
-        run_id: runId || next[i].run_id || "",
-        export: exportMeta || next[i].export || null,
-      };
-      return next;
-    }
-  }
   if (transcriptHasReply(next, replyText)) {
-    const sameRun = runId
-      ? next.some((item) => item.role === "assistant" && item.run_id === runId)
-      : false;
-    if (sameRun || !runId) {
-      for (let i = next.length - 1; i >= 0; i--) {
-        if (next[i].role !== "assistant") continue;
-        if (runId && next[i].run_id && next[i].run_id !== runId) continue;
-        if (assistantStampKey(next[i].text) === assistantStampKey(replyText)) {
-          next[i] = {
-            ...next[i],
-            ...metaPatch,
-            pending: false,
-            streaming: false,
-            run_id: next[i].run_id || runId,
-            export: next[i].export || exportMeta || null,
-          };
-          break;
-        }
+    dropPending();
+    for (let i = next.length - 1; i >= 0; i--) {
+      if (next[i].role !== "assistant") continue;
+      if (assistantStampKey(next[i].text) === assistantStampKey(replyText)) {
+        next[i] = {
+          ...next[i],
+          ...metaPatch,
+          pending: false,
+          run_id: next[i].run_id || runId,
+          export: next[i].export || exportMeta || null,
+        };
+        break;
       }
-      return next;
     }
+    return next;
   }
   dropPending();
   const hasUser = next.some((item) => item.role === "user" && item.text === shown);
@@ -749,8 +1595,13 @@ function ensureTranscriptTurn(
 function pollTranscriptForStudyExport(messageId, turnPatch, attempt) {
   if (attempt > 72) return;
   const delay = attempt < 4 ? 4000 : 10000;
+  const pollAgent = state.current;
+  const pollConv = state.conversation || "";
+  const pollEpoch = viewEpoch;
   window.setTimeout(async () => {
+    if (!viewStillCurrent(pollAgent, pollConv, pollEpoch)) return;
     await loadTranscript({ preserveLocal: true });
+    if (!viewStillCurrent(pollAgent, pollConv, pollEpoch)) return;
     const row = chatHistory().find(
       (item) =>
         item.role === "assistant" &&
@@ -780,188 +1631,363 @@ function transcriptUrl({ limit = 120, before = "" } = {}) {
   return `/api/transcript?agent=${encodeURIComponent(state.current)}&limit=${limit}${session}${older}`;
 }
 
+// Titles of each bot's main conversation (auto-named from its first prompt, or renamed by the user).
+const mainConversationTitles = Object.create(null);
+let convLabelEditing = false;
+
+function isGenericConvTitle(title) {
+  const text = String(title || "").trim().toLowerCase();
+  return !text || text === "new chat" || text === "main conversation" || text === "main";
+}
+
+function activeConvRenameTarget() {
+  if (!state.current) return null;
+  if (!state.conversation) return { agent: state.current, id: "", main: true };
+  if (isManagedConversation()) return { agent: state.current, id: state.conversation, main: false };
+  return null;
+}
+
+function activeConvTitle() {
+  if (!state.conversation) {
+    const stored = mainConversationTitles[state.current];
+    return isGenericConvTitle(stored) ? "New chat" : stored;
+  }
+  const managed = managedConversations[state.conversation];
+  if (managed) return isGenericConvTitle(managed.title) ? "New chat" : managed.title;
+  return "";
+}
+
 function updateConvLabel(canonical = !state.conversation) {
   const label = $("conv-label");
-  if (!label) return;
-  label.textContent = canonical || !state.conversation
-    ? "Main conversation"
-    : "History — a new message goes to the main conversation";
-  renderConversationTabs();
-}
-
-const TAB_CACHE_LIMIT = 6;
-const TAB_MESSAGE_LIMIT = 40;
-
-function tabIdFor(agentId, conversation) {
-  return conversation ? `conv:${conversation}` : `agent:${agentId || "general"}`;
-}
-
-function currentTab() {
-  return state.tabs.find((tab) => tab.id === state.activeTab) || null;
-}
-
-function slimTabMessages(messages) {
-  return (messages || []).slice(-TAB_MESSAGE_LIMIT).map((row) => ({
-    id: row.id || "",
-    role: row.role,
-    text: String(row.text || "").slice(0, 8000),
-    run_id: row.run_id || "",
-  }));
-}
-
-function evictTabCache() {
-  const active = state.activeTab;
-  const keys = Object.keys(state.tabCache).filter((key) => key !== active);
-  keys.sort((a, b) => Number(state.tabCache[a]?.at || 0) - Number(state.tabCache[b]?.at || 0));
-  while (keys.length > TAB_CACHE_LIMIT) {
-    const oldest = keys.shift();
-    delete state.tabCache[oldest];
-  }
-}
-
-function rememberTabCache(tabId, messages) {
-  if (!tabId) return;
-  state.tabCache[tabId] = { at: Date.now(), messages: slimTabMessages(messages) };
-  evictTabCache();
-}
-
-function unmountTranscriptDom() {
-  const box = $("transcript");
-  if (!box) return;
-  box.querySelectorAll("img, video, audio, source").forEach((node) => {
-    const src = node.getAttribute("src") || "";
-    if (src.startsWith("blob:")) URL.revokeObjectURL(src);
-  });
-  box.replaceChildren();
-}
-
-function saveActiveTabState() {
-  const tab = currentTab();
-  if (!tab) return;
-  tab.draft = $("message") ? $("message").value : "";
-  tab.scroll = $("transcript") ? $("transcript").scrollTop : 0;
-  tab.files = pendingFiles.slice();
-  rememberTabCache(tab.id, chatHistory());
-}
-
-function restoreTabChrome(tab) {
-  if ($("message")) {
-    $("message").value = tab && tab.draft ? tab.draft : "";
-    growMessage();
-  }
-  pendingFiles.splice(0, pendingFiles.length, ...((tab && tab.files) || []));
-  drawPending();
-}
-
-function ensureConversationTab({ agentId, conversation = "", title = "" } = {}) {
-  const id = tabIdFor(agentId, conversation);
-  let tab = state.tabs.find((item) => item.id === id);
-  if (!tab) {
-    tab = {
-      id,
-      agent: agentId || state.current,
-      conversation: conversation || "",
-      title: title || (conversation ? "History" : "Main conversation"),
-      unread: false,
-      draft: "",
-      scroll: 0,
-      files: [],
-    };
-    state.tabs.push(tab);
-  } else if (title) {
-    tab.title = title;
-  }
-  return tab;
-}
-
-function renderConversationTabs() {
-  const strip = $("conv-tabs");
-  if (!strip) return;
-  if (!state.tabs.length) {
-    ensureConversationTab({ agentId: state.current, conversation: state.conversation });
-  }
-  strip.innerHTML = state.tabs.map((tab) => {
-    const active = tab.id === state.activeTab;
-    const unread = tab.unread && !active ? " is-unread" : "";
-    return `<div class="conv-tab${active ? " is-active" : ""}${unread}" role="presentation">
-      <button type="button" class="conv-tab-main" role="tab" aria-selected="${active ? "true" : "false"}" data-tab="${escapeHtml(tab.id)}">${escapeHtml(tab.title)}</button>
-      <button type="button" class="conv-tab-close" data-close-tab="${escapeHtml(tab.id)}" aria-label="Close ${escapeHtml(tab.title)}">×</button>
-    </div>`;
-  }).join("");
-}
-
-async function activateConversationTab(tabId) {
-  const tab = state.tabs.find((item) => item.id === tabId);
-  if (!tab) return;
-  if (state.activeTab && state.activeTab !== tabId) saveActiveTabState();
-  unmountTranscriptDom();
-  state.activeTab = tab.id;
-  state.current = tab.agent;
-  state.conversation = tab.conversation || "";
-  tab.unread = false;
-  document.body.dataset.agent = tab.agent;
-  restoreTabChrome(tab);
-  const cached = state.tabCache[tab.id];
-  if (cached && cached.messages && cached.messages.length) {
-    state.transcript = cached.messages.slice();
-    drawTranscript();
+  if (!label || convLabelEditing) return;
+  renderConvTabs();
+  const target = activeConvRenameTarget();
+  let text;
+  if (!state.conversation) {
+    text = activeConvTitle();
+  } else if (managedConversations[state.conversation]) {
+    text = activeConvTitle();
   } else {
-    showTranscriptLoading();
+    text = "History";
   }
-  renderConversationTabs();
+  label.textContent = "";
+  const span = document.createElement("span");
+  span.className = "conv-label-text";
+  span.textContent = text;
+  label.appendChild(span);
+  const editable = Boolean(target);
+  label.classList.toggle("is-editable", editable);
+  if (editable) {
+    const pencil = document.createElement("span");
+    pencil.className = "conv-label-pencil";
+    pencil.setAttribute("aria-hidden", "true");
+    pencil.innerHTML = '<svg viewBox="0 0 24 24"><path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>';
+    label.appendChild(pencil);
+    label.setAttribute("role", "button");
+    label.setAttribute("tabindex", "0");
+    label.title = "Rename conversation";
+    label.setAttribute("aria-label", "Rename conversation: " + text);
+  } else {
+    label.removeAttribute("role");
+    label.removeAttribute("tabindex");
+    label.removeAttribute("title");
+    label.removeAttribute("aria-label");
+  }
+}
+
+function beginConvLabelRename() {
+  const label = $("conv-label");
+  const target = activeConvRenameTarget();
+  if (!label || !target || convLabelEditing) return;
+  convLabelEditing = true;
+  const original = activeConvTitle();
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "conv-label-input";
+  input.maxLength = 80;
+  input.value = original === "New chat" ? "" : original;
+  input.placeholder = "Conversation name";
+  input.setAttribute("aria-label", "Conversation title");
+  label.textContent = "";
+  label.classList.add("is-editing");
+  label.appendChild(input);
+  let finished = false;
+  const finish = async (save) => {
+    if (finished) return;
+    finished = true;
+    const title = input.value.trim();
+    convLabelEditing = false;
+    label.classList.remove("is-editing");
+    if (save && title && title !== original) {
+      try {
+        const data = await api("/api/conversations/rename", {
+          method: "POST",
+          body: JSON.stringify({ agent: target.agent, id: target.id, title }),
+        });
+        const saved = (data && data.title) || title;
+        if (target.main) mainConversationTitles[target.agent] = saved;
+        else if (managedConversations[target.id]) managedConversations[target.id].title = saved;
+      } catch (error) {
+        setStatus(error.message || "Could not rename the conversation.", true);
+      }
+    }
+    updateConvLabel();
+    loadConversations().catch(() => {});
+  };
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      finish(true);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      finish(false);
+    }
+    event.stopPropagation();
+  });
+  input.addEventListener("blur", () => finish(true));
+  input.addEventListener("click", (event) => event.stopPropagation());
+  input.focus();
+  input.select();
+}
+
+function scheduleConvTitleRefresh(delays = [1200, 4000, 9000]) {
+  const agent = state.current;
+  const conv = state.conversation || "";
+  for (const delay of delays) {
+    window.setTimeout(() => {
+      if (state.current !== agent || (state.conversation || "") !== conv) return;
+      refreshManagedConversations();
+    }, delay);
+  }
+}
+
+$("conv-label")?.addEventListener("click", () => beginConvLabelRename());
+$("conv-label")?.addEventListener("keydown", (event) => {
+  if ((event.key === "Enter" || event.key === " ") && !convLabelEditing) {
+    event.preventDefault();
+    beginConvLabelRename();
+  }
+});
+
+// --- Conversation manager ("+ New chat") ---
+const managedConversations = Object.create(null);
+
+function isManagedConversation(id = state.conversation) {
+  return Boolean(id) && Boolean(managedConversations[id]);
+}
+
+function rememberManaged(rows) {
+  for (const item of rows || []) {
+    if (item && item.managed && item.id) managedConversations[item.id] = item;
+    if (item && item.canonical && item.agent && !isGenericConvTitle(item.title)) mainConversationTitles[item.agent] = item.title;
+  }
+}
+
+function relativeConvTime(stamp) {
+  const value = Number(stamp) || 0;
+  if (!value) return "";
+  const diff = Math.max(0, Date.now() / 1000 - value);
+  if (diff < 60) return "just now";
+  if (diff < 3600) return `${Math.floor(diff / 60)} min ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)} h ago`;
+  return `${Math.floor(diff / 86400)} d ago`;
+}
+
+async function refreshManagedConversations() {
+  if (!state.current) return;
+  try {
+    const data = await api("/api/conversations?agent=" + encodeURIComponent(state.current));
+    rememberManaged(data.conversations || []);
+    updateConvLabel();
+  } catch (error) { /* ignore */ }
+}
+
+async function switchToConversation(id, title) {
+  stashVisibleTranscript();
+  state.conversation = id || "";
+  if (id && title) managedConversations[id] = { ...(managedConversations[id] || {}), id, title, managed: true };
+  beginViewSwitch();
+  const epoch = viewEpoch;
   try {
     await loadTranscript();
-    drawTranscript();
-    if ($("transcript") && tab.scroll) $("transcript").scrollTop = tab.scroll;
-    else scrollTranscriptToEnd();
   } catch (error) {
-    setStatus(error.message || "Could not open that conversation.", true);
+    state.transcript = [];
+  }
+  if (epoch !== viewEpoch) return;
+  drawTranscript();
+  updateConvLabel(!state.conversation);
+  scrollTranscriptToEnd();
+  renderConvTabs();
+  refreshConversationsThrottled(state.current);
+}
+
+async function startNewChat() {
+  if (!state.current || state.creating) return;
+  closeConvPanel();
+  const button = $("conv-new");
+  if (button) button.disabled = true;
+  try {
+    const data = await api("/api/conversations/new", { method: "POST", body: JSON.stringify({ agent: state.current }) });
+    if (!data || !data.id) throw new Error("Could not create a new chat.");
+    managedConversations[data.id] = { ...data, managed: true };
+    addConvTab(state.current, data.id, data.title || "New chat");
+    await switchToConversation(data.id, data.title || "New chat");
+    closeConvPanel();
+    $("message")?.focus();
+  } catch (error) {
+    setStatus(error.message || "Could not create a new chat.", true);
+  } finally {
+    if (button) button.disabled = false;
   }
 }
 
-async function closeConversationTab(tabId) {
-  const index = state.tabs.findIndex((item) => item.id === tabId);
-  if (index < 0) return;
-  const closingActive = state.activeTab === tabId;
-  if (closingActive) saveActiveTabState();
-  state.tabs.splice(index, 1);
-  delete state.tabCache[tabId];
-  if (!closingActive) {
-    renderConversationTabs();
+function convActionButton(label, title, handler) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "conv-action";
+  button.textContent = label;
+  button.title = title;
+  button.setAttribute("aria-label", title);
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    handler();
+  });
+  return button;
+}
+
+function beginConvRename(entry, item) {
+  const form = document.createElement("form");
+  form.className = "conv-rename";
+  const input = document.createElement("input");
+  input.type = "text";
+  input.maxLength = 80;
+  input.value = item.title || "";
+  input.setAttribute("aria-label", "Conversation title");
+  const save = document.createElement("button");
+  save.type = "submit";
+  save.className = "conv-action";
+  save.textContent = "Save";
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "conv-action";
+  cancel.textContent = "Cancel";
+  cancel.addEventListener("click", () => loadConversations().catch(() => {}));
+  form.append(input, save, cancel);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const title = input.value.trim();
+    if (!title) return;
+    try {
+      await api("/api/conversations/rename", {
+        method: "POST",
+        body: JSON.stringify({ agent: item.agent || state.current, id: item.id, title }),
+      });
+      if (managedConversations[item.id]) managedConversations[item.id].title = title;
+      updateConvLabel();
+    } catch (error) {
+      setStatus(error.message || "Could not rename the conversation.", true);
+    }
+    loadConversations().catch(() => {});
+  });
+  entry.innerHTML = "";
+  entry.appendChild(form);
+  input.focus();
+  input.select();
+}
+
+async function deleteManagedConversation(item) {
+  const title = item.title || "New chat";
+  if (!window.confirm("Delete " + JSON.stringify(title) + "? Its messages will be removed. This cannot be undone.")) return;
+  try {
+    await api("/api/conversations/delete", {
+      method: "POST",
+      body: JSON.stringify({ agent: item.agent || state.current, id: item.id }),
+    });
+  } catch (error) {
+    setStatus(error.message || "Could not delete the conversation.", true);
     return;
   }
-  unmountTranscriptDom();
-  const next = state.tabs[index] || state.tabs[index - 1] || null;
-  if (next) {
-    await activateConversationTab(next.id);
-    return;
+  delete managedConversations[item.id];
+  delete scopeTranscripts[viewScopeKey(item.agent || state.current, item.id)];
+  {
+    const owner = item.agent || state.current;
+    const tabs = convTabsFor(owner);
+    const at = tabs.findIndex((tab) => tab.id === item.id);
+    if (at >= 0) { tabs.splice(at, 1); saveConvTabs(); }
+    dropScopeDom(viewScopeKey(owner, item.id));
+    renderConvTabs(true);
   }
-  state.activeTab = "";
-  state.transcript = [];
-  restoreTabChrome(null);
-  const fresh = ensureConversationTab({ agentId: state.current || "general", title: "Main conversation" });
-  await activateConversationTab(fresh.id);
-}
-
-function openSidebar() {
-  $("sidebar").classList.add("is-open");
-  if ($("sidebar-scrim")) $("sidebar-scrim").hidden = false;
-}
-
-function closeSidebar() {
-  $("sidebar").classList.remove("is-open");
-  if ($("sidebar-scrim")) $("sidebar-scrim").hidden = true;
+  if (state.conversation === item.id) {
+    await switchToConversation("", "");
+  } else {
+    loadConversations().catch(() => {});
+  }
 }
 
 async function loadTranscript({ preserveLocal } = {}) {
-  const local = preserveLocal && !state.conversation ? chatHistory().slice() : [];
-  const data = await api(transcriptUrl({ limit: 120 }));
-  state.transcript = preserveLocal && !state.conversation ? mergeTranscriptRows(data.messages || [], local) : data.messages || [];
-  if (!state.conversation) applyTranscriptCache(state.current);
+  const reqAgent = state.current;
+  const reqConv = state.conversation || "";
+  const reqEpoch = viewEpoch;
+  const key = viewScopeKey(reqAgent, reqConv);
+  const seq = (scopeFetchSeq[key] = (scopeFetchSeq[key] || 0) + 1);
+  const url = transcriptUrl({ limit: 120 });
+  const localAtRequest = preserveLocal && !reqConv ? chatHistory().slice() : [];
+  const data = await api(url);
+  if (scopeFetchSeq[key] !== seq) return false; // a newer fetch for the same view superseded this one
+  if (!viewStillCurrent(reqAgent, reqConv, reqEpoch)) {
+    // Late response for a bot/conversation that is no longer on screen: keep it in THAT scope's cache only.
+    const rows = filterDeletedRowsFor(reqAgent, data.messages || []);
+    // Keep unpersisted live media rows that bot received in the background meanwhile.
+    const kept = !reqConv && Array.isArray(scopeTranscripts[key]) ? scopeTranscripts[key] : [];
+    const mergedLate = kept.length ? mergeScopedLiveRows(reqAgent, rows, kept) : rows;
+    scopeTranscripts[key] = mergedLate;
+    if (!reqConv && !activeChats[reqAgent]) state.transcriptCache[reqAgent] = mergedLate.slice();
+    return false;
+  }
+  let local = localAtRequest;
+  if (preserveLocal && !reqConv) {
+    // Live events (e.g. Civitai images, which are never persisted) may have been appended while awaiting.
+    const nowRows = chatHistory().slice();
+    local = mergeTranscriptRows(localAtRequest, nowRows);
+    const scoped = scopeTranscripts[key];
+    if (Array.isArray(scoped) && scoped.length) local = mergeTranscriptRows(local, scoped);
+  }
+  state.transcript = preserveLocal && !reqConv ? mergeTranscriptRows(data.messages || [], local) : filterDeletedRows(data.messages || []);
+  if (!reqConv && !preserveLocal) state.transcript = mergeScopedLiveRows(reqAgent, state.transcript, chatHistory().slice());
+  if (!reqConv) state.transcript = restoreRememberedLiveMedia(reqAgent, state.transcript);
+  if (!reqConv) applyTranscriptCache(reqAgent);
+  scopeTranscripts[key] = state.transcript.slice();
   state.transcriptPaging.hasMore = Boolean(data.has_more);
   state.transcriptPaging.loadingOlder = false;
   state.hermesSession = data.session || "";
-  updateConvLabel(Boolean(data.canonical) || !state.conversation);
+  if (typeof data.conversation_title === "string") {
+    if (!reqConv || data.canonical) {
+      if (data.conversation_title) mainConversationTitles[reqAgent] = data.conversation_title;
+    } else if (managedConversations[reqConv] && data.conversation_title) {
+      managedConversations[reqConv].title = data.conversation_title;
+    }
+  }
+  updateConvLabel(Boolean(data.canonical) || !reqConv);
+  return true;
+}
+
+// filterDeletedRows for a bot that is not on screen (deletedMemory belongs to the current bot).
+function filterDeletedRowsFor(agentId, rows) {
+  if (String(agentId || "") === String(state.current || "")) return filterDeletedRows(rows);
+  let ids = new Set(), media = new Set();
+  try {
+    const raw = JSON.parse(sessionStorage.getItem("herdz-deleted:" + String(agentId || "")) || "{}");
+    ids = new Set((raw.ids || []).map(String));
+    media = new Set((raw.media || []).map(String));
+  } catch (error) { /* ignore */ }
+  if (!ids.size && !media.size) return rows || [];
+  return (rows || []).filter((row) => {
+    if (!row) return false;
+    if (row.id && ids.has(String(row.id))) return false;
+    const keys = mediaKeysInText(row.text);
+    if (keys.length && keys.every((k) => media.has(k))) return false;
+    return true;
+  });
 }
 
 async function loadOlderTranscript() {
@@ -972,18 +1998,22 @@ async function loadOlderTranscript() {
   state.transcriptPaging.loadingOlder = true;
   const prevHeight = box.scrollHeight;
   const prevTop = box.scrollTop;
+  const reqAgent = state.current;
+  const reqConv = state.conversation || "";
+  const reqEpoch = viewEpoch;
   try {
     const data = await api(transcriptUrl({ limit: 40, before: oldest.id }));
+    if (!viewStillCurrent(reqAgent, reqConv, reqEpoch)) return;
     const older = data.messages || [];
     if (!older.length) {
       state.transcriptPaging.hasMore = false;
       return;
     }
-    state.transcript = older.concat(state.transcript);
+    state.transcript = filterDeletedRows(older).concat(state.transcript);
     state.transcriptPaging.hasMore = Boolean(data.has_more);
     drawTranscript({ preserveScroll: true, prevHeight, prevTop: prevTop });
   } finally {
-    state.transcriptPaging.loadingOlder = false;
+    if (viewStillCurrent(reqAgent, reqConv, reqEpoch)) state.transcriptPaging.loadingOlder = false;
   }
 }
 
@@ -1035,21 +2065,48 @@ function recentIds() {
   }
 }
 
+function talkedStamp(agent) {
+  const stamp = Date.parse((agent && agent.last_talked_at) || "");
+  return Number.isFinite(stamp) ? stamp : 0;
+}
+
+function sortedAgents() {
+  return [...state.agents].sort((a, b) => {
+    const talked = talkedStamp(b) - talkedStamp(a);
+    if (talked) return talked;
+    const named = String(a.name || a.id).localeCompare(String(b.name || b.id));
+    if (named) return named;
+    return String(a.id).localeCompare(String(b.id));
+  });
+}
+
 function orderedAgents() {
   const query = ($("agent-filter") && $("agent-filter").value || "").trim().toLowerCase();
-  const rank = new Map(recentIds().map((id, index) => [id, index]));
-  return [...state.agents]
-    .sort((a, b) => (rank.has(a.id) ? rank.get(a.id) : 1000) - (rank.has(b.id) ? rank.get(b.id) : 1000))
-    .filter((agent) => !query || `${agent.name} ${agent.preview || ""}`.toLowerCase().includes(query));
+  return sortedAgents().filter((agent) => !query || `${agent.name} ${agent.preview || ""}`.toLowerCase().includes(query));
 }
 
 function bumpAgent(id) {
   if (!id) return;
-  const before = recentIds();
-  const moved = before[0] !== id;
-  const next = [id, ...before.filter((item) => item !== id)].slice(0, 40);
+  const before = railTopId();
+  const next = [id, ...recentIds().filter((item) => item !== id)].slice(0, 40);
   localStorage.setItem("cadu-recent", JSON.stringify(next));
-  drawAgents(moved ? id : "");
+  const agent = state.agents.find((item) => item.id === id);
+  if (agent) agent.last_talked_at = new Date().toISOString();
+  drawAgents(before !== id ? id : "");
+}
+
+function mergeTalkedAgents(rows) {
+  const local = new Map((state.agents || []).map((agent) => [agent.id, agent.last_talked_at || ""]));
+  return (rows || []).map((agent) => {
+    const stamp = local.get(agent.id) || "";
+    if (laterThan(stamp, agent.last_talked_at || "")) agent.last_talked_at = stamp;
+    return agent;
+  });
+}
+
+async function syncAgentTalked() {
+  const data = await api("/api/agents");
+  if (Array.isArray(data.agents) && data.agents.length) state.agents = mergeTalkedAgents(data.agents);
 }
 
 function openedMap() {
@@ -1069,46 +2126,94 @@ function laterThan(left, right) {
   return Number.isFinite(a) && (!Number.isFinite(b) || a > b);
 }
 
+function isRunpodLive(agentId) {
+  const row = (state.runpodLive || {})[agentId];
+  if (!row || !row.at) return false;
+  return Date.now() - row.at < 60000;
+}
+
 function agentDot(agent) {
   const live = (state.agentLive || {})[agent.id] || {};
-  if (live.approval || live.error) return "red";
+  const attn = (state.runpodAttention || {})[agent.id];
+  if (live.approval || live.error || attn) return "blue";
   const seen = seenMap();
   const preview = previewText(agent.preview || "");
+  const openedAt = (openedMap()[agent.id] || "");
   const unread = agent.id !== state.current && Object.prototype.hasOwnProperty.call(seen, agent.id) && seen[agent.id] !== preview;
-  if (unread) return "yellow";
-  if (agent.id !== state.current && laterThan(live.completed_at, (openedMap()[agent.id] || ""))) return "green";
+  const unseenDone = agent.id !== state.current && laterThan(live.completed_at, openedAt);
+  if (unread || unseenDone) return "yellow";
   return "";
 }
 
 function railTopId() {
-  const known = new Set(state.agents.map((agent) => agent.id));
-  const talked = recentIds().find((id) => known.has(id));
-  if (talked) return talked;
-  return state.agents[0] ? state.agents[0].id : "";
+  const top = sortedAgents()[0];
+  return top ? top.id : "";
 }
 
 function agentRunning(agent) {
   const live = (state.agentLive || {})[agent.id] || {};
-  return Boolean(live.running || (activeChat && activeChat.agent === agent.id));
+  return Boolean(live.running || activeChats[agent.id] || isRunpodLive(agent.id));
+}
+
+function gridLoaderHtml() {
+  return '<span class="grid-loader" aria-label="Working"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>';
+}
+
+function captainAvatar() {
+  return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.4c-3.3 0-5.8 2.4-5.8 5.5 0 1.8.8 3.2 2 4.1v1.7c0 .6.5 1.1 1.1 1.1h5.4c.6 0 1.1-.5 1.1-1.1V13c1.2-.9 2-2.3 2-4.1 0-3.1-2.5-5.5-5.8-5.5Z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M9.4 8.6h.01M14.6 8.6h.01" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>`;
+}
+
+function captainStamp() {
+  const map = openedMap();
+  const raw = map && map.captain ? Date.parse(map.captain) : 0;
+  return Number.isFinite(raw) ? raw : 0;
 }
 
 function drawAgents(liftId) {
-  $("agents").innerHTML = orderedAgents().map((agent) => {
+  const query = ($("agent-filter") && $("agent-filter").value || "").trim().toLowerCase();
+  const capOpen = captainsViewOpen();
+  const gtermOpen = globalCmdOpen();
+  const showCaptain = !query || "captain cockpit".includes(query);
+  const captainItem = showCaptain ? [{ id: "captain", name: "Captain", preview: "Cockpit", last_talked_at: (openedMap() || {}).captain || "", _isCaptain: true }] : [];
+  const list = orderedAgents().filter((agent) => agent.id !== "captain-first-mate" && agent.id !== "captain").concat(captainItem);
+  list.sort((a, b) => {
+    const ta = a._isCaptain ? captainStamp() : talkedStamp(a);
+    const tb = b._isCaptain ? captainStamp() : talkedStamp(b);
+    if (tb !== ta) return tb - ta;
+    const recent = recentIds();
+    const ra = recent.indexOf(a.id);
+    const rb = recent.indexOf(b.id);
+    if (ra !== rb) {
+      if (ra === -1) return 1;
+      if (rb === -1) return -1;
+      return ra - rb;
+    }
+    return String(a.name || "").localeCompare(String(b.name || ""));
+  });
+  $("agents").innerHTML = list.map((agent) => {
+    if (agent._isCaptain) {
+      return '<li class="agent-row' + (liftId === "captain" ? " is-lift" : "") + '" data-id="captain">' +
+        '<button class="agent agent-card ' + (capOpen ? "is-open" : "") + '" data-id="captain" type="button">' +
+        '<span class="avatar">' + captainAvatar() + '</span>' +
+        '<span class="agent-copy"><strong class="agent-title-row"><span class="agent-title-text">Captain</span></strong><span class="preview">Cockpit</span></span>' +
+        '</button></li>';
+    }
     const preview = previewText(agent.preview || "");
-    const dot = agentDot(agent);
-    const dotLabel = dot === "red" ? "Error or approval" : dot === "yellow" ? "Unseen reply" : dot === "green" ? "Completed" : "";
-    const bars = agentRunning(agent)
-      ? '<span class="think-bars" aria-label="Running"><i></i><i></i><i></i></span>'
-      : "";
-    const openedBelow = agent.id === state.current && agent.id !== railTopId();
-    return `
-    <li class="agent-row${agent.id === liftId ? " is-lift" : ""}" data-id="${agent.id}">
-      <button class="agent agent-card ${openedBelow ? "is-open" : ""} ${agent.archived ? "is-archived" : ""}" data-id="${agent.id}" type="button">
-        <span class="avatar">${agent.avatar}${dot ? `<span class="status-dot is-${dot}" aria-label="${dotLabel}"></span>` : ""}</span>
-        <span class="agent-copy"><strong>${escapeHtml(agent.name)}${bars}</strong>${preview ? `<span class="preview">${escapeHtml(preview)}</span>` : ""}</span>
-      </button>
-      <button class="agent-more" type="button" aria-label="Panel for ${escapeHtml(agent.name)}">⋯</button>
-    </li>`;
+    const running = agentRunning(agent);
+    const dot = running || agent.id === state.current ? "" : agentDot(agent);
+    const dotLabel = dot === "blue" ? "Needs attention" : dot === "yellow" ? "Finished — not yet reviewed" : dot === "green" ? "Completed and reviewed" : "";
+    const bars = running ? '<span class="think-bars think-bars--agent" aria-label="Working"><i></i><i></i><i></i></span>' : "";
+    const gutterBars = "";
+    const isSelected = !capOpen && !gtermOpen && agent.id === state.current;
+    const dotHtml = dot ? '<span class="status-dot is-' + dot + '" aria-label="' + dotLabel + '"></span>' : "";
+    const prevHtml = preview ? '<span class="preview">' + escapeHtml(preview) + '</span>' : "";
+    return '<li class="agent-row' + (agent.id === liftId ? " is-lift" : "") + '" data-id="' + agent.id + '">' +
+      '<button class="agent agent-card ' + (isSelected ? "is-open" : "") + ' ' + (agent.archived ? "is-archived" : "") + '" data-id="' + agent.id + '" type="button">' +
+      '<span class="avatar">' + agent.avatar + dotHtml + '</span>' +
+      '<span class="agent-copy"><strong class="agent-title-row"><span class="agent-title-text">' + escapeHtml(agent.name) + '</span></strong>' + (prevHtml || bars ? '<span class="agent-preview-row">' + prevHtml + bars + '</span>' : '') + '</span>' +
+      '</button>' +
+      '<button class="agent-more" type="button" aria-label="Panel for ' + escapeHtml(agent.name) + '">⋯</button>' +
+      '</li>';
   }).join("");
   for (const button of document.querySelectorAll(".agent")) {
     button.addEventListener("click", (event) => {
@@ -1118,11 +2223,16 @@ function drawAgents(liftId) {
         event.preventDefault();
         return;
       }
+      if (button.dataset.id === "captain") {
+        openCaptainCockpit();
+        return;
+      }
       selectAgent(button.dataset.id);
     });
   }
   for (const row of document.querySelectorAll(".agent-row")) {
     const more = row.querySelector(".agent-more");
+    if (!more) return;
     more.addEventListener("click", (event) => {
       event.stopPropagation();
       openInfo("settings", row.dataset.id);
@@ -1159,22 +2269,25 @@ function inferClientExport(item, userItem) {
   return extractClientExportBody(item, userItem);
 }
 
-async function tryRecoverCompletedReply(shown, prior) {
+async function tryRecoverCompletedReply(shown, prior, chat) {
+  const owner = chat && chat.agent ? chat : { agent: state.current };
   try {
-    const snapshot = chatHistory().slice();
-    await loadTranscript({ preserveLocal: false });
-    const items = chatHistory();
+    const convPart = chat && chat.agent && chatConv(chat) ? "&session=" + encodeURIComponent(chatConv(chat)) : "";
+    const data = await api(`/api/transcript?agent=${encodeURIComponent(owner.agent)}&limit=120${convPart}`);
+    const items = filterDeletedRowsFor(owner.agent, (data && data.messages) || []);
     for (let i = items.length - 1; i >= 0; i--) {
       if (items[i].role !== "user" || items[i].text !== shown) continue;
       const next = items[i + 1];
       if (next?.role === "assistant" && (next.text || "").trim()) {
-        state.transcript = items;
-        drawTranscript();
-        scrollTranscriptToEnd();
+        if (chat && chat.agent) writeChatRows(chat, items);
+        else {
+          state.transcript = items;
+          drawTranscript();
+        }
+        if (!chat || chatViewIsVisible(chat)) scrollTranscriptToEnd();
         return true;
       }
     }
-    state.transcript = snapshot;
   } catch (error) {
     return false;
   }
@@ -1303,11 +2416,21 @@ function deleteMessageConfirmText(item) {
 
 async function deleteTranscriptMessage(messageId, item) {
   if (!messageId || !window.confirm(deleteMessageConfirmText(item))) return;
-  await api("/api/transcript/delete", {
-    method: "POST",
-    body: JSON.stringify({ agent: state.current, message_id: String(messageId) }),
-  });
-  state.transcript = chatHistory().filter((row) => String(row.id) !== String(messageId));
+  const target = item || chatHistory().find((row) => String(row.id) === String(messageId));
+  rememberDeleted(target || { id: messageId });
+  state.transcript = filterDeletedRows(chatHistory().filter((row) => String(row.id) !== String(messageId)));
+  syncTranscriptCache();
+  drawTranscript();
+  try {
+    await api("/api/transcript/delete", {
+      method: "POST",
+      body: JSON.stringify({ agent: state.current, message_id: String(messageId), ...(isManagedConversation() ? { session: state.conversation } : {}) }),
+    });
+  } catch (error) {
+    setStatus("Could not delete the message on the server.", true);
+  }
+  state.transcript = filterDeletedRows(chatHistory());
+  syncTranscriptCache();
   if (infoState.tab === "session") {
     try {
       await loadSessionContext();
@@ -1352,21 +2475,79 @@ function userMessageKey(item, index) {
   return item.id ? String(item.id) : `local:${index}:${item.role}`;
 }
 
+function userInputImagesHtml(item) {
+  const images = Array.isArray(item && item.input_images) ? item.input_images : [];
+  const cells = images
+    .filter((img) => img && typeof img.url === "string" && (/^\/api\//.test(img.url) || img.url.startsWith("blob:")))
+    .slice(0, 4)
+    .map((img) => {
+      const label = escapeHtml(String(img.label || "Input image"));
+      return `<a class="bubble-user-input" href="${escapeHtml(img.url)}" target="_blank" rel="noopener" title="${label}"><img src="${escapeHtml(img.url)}" alt="${label}" loading="lazy" /><span>${label}</span></a>`;
+    });
+  return cells.length ? `<span class="bubble-user-inputs">${cells.join("")}</span>` : "";
+}
+
+function userTurnInputImages(attachments, savedRef) {
+  const out = [];
+  for (const file of attachments || []) {
+    if (!file || !isImageAttachment(file)) continue;
+    try {
+      out.push({ url: URL.createObjectURL(file), label: file.name || "Input image" });
+    } catch (_err) {
+      /* preview unavailable */
+    }
+  }
+  if (!out.length && savedRef && savedRef.id) {
+    out.push({ url: `/api/refs/${encodeURIComponent(savedRef.id)}/image`, label: `Ref: ${savedRef.label || ""}`.trim() });
+  }
+  return out.slice(0, 4);
+}
+
+function carryUserInputImages(rows, inputs, shown) {
+  if (!Array.isArray(rows) || !inputs || !inputs.length) return rows;
+  const head = String(shown || "").trim().split("\n")[0].trim();
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (!row || row.role !== "user") continue;
+    const text = String(row.text || "").trim();
+    if (!head || text === head || text.startsWith(head) || String(shown || "").trim().startsWith(text)) {
+      if (!Array.isArray(row.input_images) || !row.input_images.length) rows[i] = { ...row, input_images: inputs };
+    }
+    break;
+  }
+  return rows;
+}
+
 function userBubbleHtml(item, index) {
   let text = stripDsml(item.text || "");
   if (text.startsWith("DeepSeek returned a tool call")) text = "Tool call";
   const key = userMessageKey(item, index);
-  if (text.length <= USER_PREVIEW_CHARS || state.expandedUser.has(key)) {
-    return escapeHtml(text);
-  }
-  return `${escapeHtml(text.slice(0, USER_PREVIEW_CHARS))}… <button type="button" class="see-more" data-expand-user="${escapeHtml(key)}">See more</button>`;
+  const body = text.length <= USER_PREVIEW_CHARS || state.expandedUser.has(key)
+    ? escapeHtml(text)
+    : `${escapeHtml(text.slice(0, USER_PREVIEW_CHARS))}… <button type="button" class="see-more" data-expand-user="${escapeHtml(key)}">See more</button>`;
+  const tag = item.tag || (item.intake === "steer" ? "Added to current task" : item.intake === "next" ? "Next turn" : "");
+  const inputs = userInputImagesHtml(item);
+  const copy = `${inputs}<span class="bubble-user-copy">${body}</span>`;
+  return tag ? `${copy}<span class="intake-tag">${escapeHtml(tag)}</span>` : copy;
 }
 
 const DSML_BLOCK = /<\s*(?:｜|\|)\s*(?:｜|\|)?\s*DSML\s*(?:｜|\|)\s*(?:｜|\|)?\s*(?:tool_)?calls\s*>[\s\S]*?<\s*\/\s*(?:｜|\|)\s*(?:｜|\|)?\s*DSML\s*(?:｜|\|)\s*(?:｜|\|)?\s*(?:tool_)?calls\s*>/gi;
 const CONNECT_MARK = /\[\[herdz-connect:([a-z][a-z0-9-]{0,40})\]\]/gi;
 
+function cleanMediaMarkers(text) {
+  return String(text || "")
+    .replace(/\[\[herdz-image:[^\]]*\]\]/g, " Image generated ")
+    .replace(/\[\[civitai-image:[^\]]*\]\]/g, " Image generated ")
+    .replace(/\[\[herdz-video:[^\]]*\]\]/g, " Video generated ")
+    .replace(/\[\[herdz-zip:[^\]]*\]\]/g, " Batch ready ")
+    .replace(/\[\[herdz-batch:[^\]]*\]\]/g, " Batch ready ")
+    .replace(/(Image generated\s*){2,}/g, "Image generated ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function previewText(text) {
-  const cleaned = stripDsml(String(text || "")).replace(/\s+/g, " ").trim();
+  const cleaned = cleanMediaMarkers(stripDsml(String(text || ""))).replace(/\s+/g, " ").trim();
   if (!cleaned || cleaned.startsWith("DeepSeek returned a tool call")) return cleaned ? "Tool call" : "";
   return cleaned;
 }
@@ -1420,11 +2601,13 @@ let swarmPoll = 0;
 function swarmDotClass(status) {
   if (status === "error") return "is-red";
   if (status === "done") return "is-green";
+  if (status === "skipped") return "is-skipped";
   if (status === "queued") return "is-queued";
   return "is-yellow";
 }
 
 function swarmMeta(row) {
+  if (row.status === "skipped") return "skipped";
   const bits = [row.model || "deepseek-flash", row.status || "thinking"];
   if (row.cost) bits.push(String(row.cost).startsWith("$") ? row.cost : `$${row.cost}`);
   else if (row.tokens && (row.tokens.prompt || row.tokens.completion)) bits.push(`${row.tokens.prompt || 0}+${row.tokens.completion || 0} tok`);
@@ -1437,7 +2620,8 @@ function swarmRow(row, expanded) {
   const body = expanded
     ? `<div class="swarm-log"><pre>${escapeHtml(row.log || "")}</pre>${row.output ? `<p>${escapeHtml(row.output)}</p>` : ""}</div>`
     : `<div class="swarm-log" hidden><pre>${escapeHtml(row.log || "")}</pre>${row.output ? `<p>${escapeHtml(row.output)}</p>` : ""}</div>`;
-  return `<button type="button" class="swarm-worker" data-worker="${escapeHtml(row.id || "")}" aria-expanded="${expanded ? "true" : "false"}"><span class="swarm-dot ${swarmDotClass(row.status)}"></span><span class="swarm-worker-copy"><strong>${escapeHtml(row.title || row.id || "Worker")}</strong>${bars}<small>${escapeHtml(swarmMeta(row))}</small></span></button>${body}`;
+  const skipped = row.status === "skipped" ? " is-skipped" : "";
+  return `<button type="button" class="swarm-worker${skipped}" data-worker="${escapeHtml(row.id || "")}" aria-expanded="${expanded ? "true" : "false"}"><span class="swarm-dot ${swarmDotClass(row.status)}"></span><span class="swarm-worker-copy"><strong>${escapeHtml(row.title || row.id || "Worker")}</strong>${bars}<small>${escapeHtml(swarmMeta(row))}</small></span></button>${body}`;
 }
 
 function paintSwarm(node, swarm) {
@@ -1538,14 +2722,68 @@ async function hydrateCouncils() {
   for (const node of nodes) paintCouncil(node, councilCache[node.dataset.council]);
 }
 
+function connectCardState(id) {
+  if (id === "gmail") {
+    const gmail = (state.connections && state.connections.gmail) || {};
+    if (gmail.state === "connected") {
+      if (gmail.tools === "not_loading") return "Connected, but agent tools not loading";
+      return gmail.email ? `Connected as ${gmail.email}` : "Connected";
+    }
+  }
+  const nous = ((state.nous && state.nous.apps) || []).find((item) => item.id === id);
+  if (nous && nous.status === "connected") return "Connected";
+  const saved = ((state.connections && state.connections.connections) || []).find((item) => item.id === id);
+  if (saved && saved.enabled) return "Connected";
+  return "";
+}
+
 function connectCardHtml(id) {
   const title = connectServiceLabel(id);
+  const connected = connectCardState(id);
+  if (connected) {
+    return `<aside class="connect-card is-connected" data-connect-card="${escapeHtml(id)}">
+    <header><strong>${escapeHtml(title)}</strong></header>
+    <p>${escapeHtml(connected)}</p>
+  </aside>`;
+  }
   return `<aside class="connect-card" data-connect-card="${escapeHtml(id)}">
     <header><strong>Connect ${escapeHtml(title)}</strong></header>
     <p>The account is saved once for HERDZ and turned on for this agent.</p>
     <button type="button" class="is-primary" data-inline-connect="${escapeHtml(id)}">Connect ${escapeHtml(title)}</button>
     <p class="hint connect-card-status" role="status"></p>
   </aside>`;
+}
+
+function replyChoicesHtml(item, index) {
+  const items = chatHistory();
+  if (item.pending || index !== items.length - 1) return "";
+  const text = String(item.text || "");
+  const portuguese = /\b(não|voce|você|sim ou|escolha)\b/i.test(text);
+  const options = [];
+  for (const line of text.split("\n")) {
+    const match = line.match(/^\s*([A-D])[).:\-]\s+(\S.*)$/);
+    if (match) options.push(match[1]);
+  }
+  let choices = [];
+  if (options.length >= 2) choices = options;
+  else if (/\b(yes or no|yes\/no)\b/i.test(text)) choices = ["Yes", "No"];
+  else if (/\b(sim ou n[aã]o)\b/i.test(text)) choices = ["Sim", "Não"];
+  else if (/\b(reply ok|respond with ok|please confirm|acknowledg)/i.test(text)) choices = ["OK"];
+  if (!choices.length) return "";
+  if (portuguese && choices[0] === "Yes") choices = ["Sim", "Não"];
+  return `<div class="reply-choices">${choices.map((choice) => `<button type="button" class="reply-choice" data-reply-choice="${escapeHtml(choice)}">${escapeHtml(choice)}</button>`).join("")}</div>`;
+}
+
+function isGenerationFailureText(text) {
+  return /Generation failed\. No substitute media was delivered\./.test(String(text || ''));
+}
+
+function userRequestBefore(index) {
+  const rows = chatHistory();
+  for (let i = Math.min(index, rows.length - 1); i >= 0; i -= 1) {
+    if (rows[i] && rows[i].role === 'user') return String(rows[i].text || '');
+  }
+  return '';
 }
 
 function bubbleHtml(item, index, userItem = null) {
@@ -1561,7 +2799,7 @@ function bubbleHtml(item, index, userItem = null) {
             )
             .join("")}</div>`
         : "";
-    return `<p class="chat-error">${escapeHtml(text)}</p>${suggest}<div class="chat-error-actions"><button type="button" class="chat-retry" data-retry="1">Retry</button><button type="button" class="chat-fix" data-fix-now="1">Fix Now</button></div>`;
+    return `<p class="chat-error">${escapeHtml(formatErrorText(text))}</p>${suggest}<div class="chat-error-actions"><button type="button" class="chat-retry" data-retry="1">Retry</button><button type="button" class="chat-fix" data-fix-now="1">Fix Now</button></div>`;
   }
   if (item.role === "assistant") {
     const cleaned = stripDsml(text);
@@ -1579,23 +2817,28 @@ function bubbleHtml(item, index, userItem = null) {
       }
     }
     const split = splitAssistantMessage(marked.body);
-    const copyKey = assistantCopyKey(item, index);
-    if (item.pending && !split.body.trim()) {
-      const hint = item.statusHint ? `<p class="pending-hint">${escapeHtml(item.statusHint)}</p>` : "";
-      const body = `<div class="bubble-body"><p class="transcript-loading" aria-live="polite"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span></p>${hint}</div>`;
-      return `<div class="bubble-body-wrap">${bubbleTopActions(item, index)}${body}</div>` + turnMetaHtml(item, split.meta, userItem, copyKey);
+    const hasEmbed = marked.ids.length || swarmSplit.ids.length || councilSplit.ids.length;
+    if (!item.pending && !hasEmbed && !split.body.trim()) {
+      split.body = cleaned.trim() || "DeepSeek returned a tool call as text, so it was not executed. Restart the Hermes gateway so tool-call recovery can run the tool, then send the request again.";
     }
-    if (item.pending && item.streaming && split.body.trim()) {
-      const rendered = `<div class="bubble-body-wrap">${bubbleTopActions(item, index)}<div class="bubble-body is-streaming">${renderMarkdown(split.body)}</div></div>`;
-      const cards = marked.ids.map((id) => connectCardHtml(id)).join("");
-      return rendered + cards;
+    const copyKey = assistantCopyKey(item, index);
+    if (item.pending) {
+      const approval = state.liveApproval ? approvalCardHtml(state.liveApproval) : "";
+      const bodyText = split.body.trim();
+      const body = bodyText
+        ? `<div class="bubble-body">${renderMarkdown(split.body)}${approval}</div>`
+        : `<div class="bubble-body"><p class="transcript-loading" aria-live="polite"><span class="think-bars think-bars--bubble" aria-hidden="true"><i></i><i></i><i></i></span></p>${approval}</div>`;
+      return `<div class="bubble-body-wrap">${bubbleTopActions(item, index)}${body}</div>`;
     }
     const rendered = `<div class="bubble-body-wrap">${bubbleTopActions(item, index)}<div class="bubble-body">${renderMarkdown(split.body)}</div></div>`;
     const cards = marked.ids.map((id) => connectCardHtml(id)).join("");
     const swarmHtml = swarmSplit.ids.map((id) => `<section class="swarm-block" data-swarm="${escapeHtml(id)}"><p class="hint">Loading swarm…</p></section>`).join("");
     const councilHtml = councilSplit.ids.map((id) => `<section class="council-block" data-council="${escapeHtml(id)}"><p class="hint">Loading council…</p></section>`).join("");
     const qa = split.qaTail ? `<aside class="qa-card"><strong>Judge</strong><pre>${escapeHtml(split.qaTail)}</pre></aside>` : "";
-    return rendered + cards + swarmHtml + councilHtml + qa + turnMetaHtml(item, split.meta, userItem, copyKey);
+    const genFail = isGenerationFailureText(text)
+      ? `<div class="chat-error-actions gen-failure-actions"><button type="button" class="chat-retry" data-gen-retry="${index}">Retry</button><button type="button" class="chat-fix" data-gen-fix="${index}">Fix Now</button></div>`
+      : "";
+    return rendered + genFail + replyChoicesHtml(item, index) + cards + swarmHtml + councilHtml + qa + turnMetaHtml(item, split.meta, userItem, copyKey);
   }
   if (item.role === "user") {
     const inner = userBubbleHtml(item, index);
@@ -1603,6 +2846,12 @@ function bubbleHtml(item, index, userItem = null) {
     return `<div class="bubble-body-wrap bubble-body-wrap--user">${bubbleTopActions(item, index)}<div class="bubble-user-text">${inner}</div></div>`;
   }
   return escapeHtml(text);
+}
+
+function isSingleMediaOnlyAssistant(item) {
+  if (!item || item.role !== "assistant" || item.pending) return false;
+  const cleaned = String(item.text || "").replace(/(?:^|\n)Model:\s*[^\n]+/gi, "").trim();
+  return /^\[\[(?:herdz-image|civitai-image):[A-Za-z0-9_./-]+\]\]$/.test(cleaned);
 }
 
 function groupTranscriptTurns(items) {
@@ -1615,6 +2864,27 @@ function groupTranscriptTurns(items) {
       turns.push({ user: item, assistant, userIndex: index, assistantIndex: assistant ? index + 1 : -1 });
       index += assistant ? 2 : 1;
       continue;
+    }
+    if (isSingleMediaOnlyAssistant(item)) {
+      const batch = [item];
+      let end = index + 1;
+      while (end < items.length && isSingleMediaOnlyAssistant(items[end])) {
+        batch.push(items[end]);
+        end += 1;
+      }
+      if (batch.length >= 2) {
+        const markers = batch.map((row) => String(row.text || "").replace(/(?:^|\n)Model:\s*[^\n]+/gi, "").trim());
+        const modelMatch = batch.map((row) => String(row.text || "").match(/(?:^|\n)(Model:\s*[^\n]+)/i)).find(Boolean);
+        const combinedText = markers.join("\n") + (modelMatch ? "\n" + modelMatch[1] : "");
+        turns.push({
+          user: null,
+          assistant: { ...batch[batch.length - 1], text: combinedText },
+          userIndex: -1,
+          assistantIndex: index,
+        });
+        index = end;
+        continue;
+      }
     }
     turns.push({ user: null, assistant: item, userIndex: -1, assistantIndex: index });
     index += 1;
@@ -1631,22 +2901,82 @@ function turnToHtml(turn) {
 }
 
 function bubbleArticle(item, index, userItem = null) {
-  return `<article class="bubble ${item.role}" ${item.id ? `data-id="${escapeHtml(item.id)}"` : ""}>${bubbleHtml(item, index, userItem)}</article>`;
+  const pending = item.pending ? " is-pending" : "";
+  return `<article class="bubble ${item.role}${pending}" ${item.id ? `data-id="${escapeHtml(item.id)}"` : ""}>${bubbleHtml(item, index, userItem)}</article>`;
 }
 
+
+// Show each generated image/video only once per turn (live cards + final reply can both carry the same marker).
+function dedupeTurnMedia(items) {
+  const seen = new Set();
+  const markerRe = /\[\[(?:herdz-image|herdz-video|civitai-image):([A-Za-z0-9_./-]+)\]\]/g;
+  return (items || []).map((item) => {
+    if (!item) return item;
+    if (item.role === "user") {
+      seen.clear();
+      return item;
+    }
+    if (item.role !== "assistant") return item;
+    const text = String(item.text || "");
+    if (!text.includes("[[")) return item;
+    let changed = false;
+    const next = text.replace(markerRe, (all, path) => {
+      if (seen.has(path)) {
+        changed = true;
+        return "";
+      }
+      seen.add(path);
+      return all;
+    });
+    if (!changed) return item;
+    const cleaned = next.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+    if (!cleaned.replace(/(?:^|\n)Model:\s*[^\n]+/gi, "").trim() && !item.pending) return null;
+    return { ...item, text: cleaned };
+  }).filter(Boolean);
+}
+
+let transcriptDrawScope = "";
 function drawTranscript({ preserveScroll, prevHeight, prevTop } = {}) {
-  const items = chatHistory();
+  // A redraw never carries scroll/animation state from another bot's chat.
+  const drawScope = synthScopeKey();
+  const scopeChanged = transcriptDrawScope !== drawScope;
+  transcriptDrawScope = drawScope;
+  if (scopeChanged) preserveScroll = false;
+  const items = suppressDeliveryChatter(dedupeTurnMedia(chatHistory().filter((item) => !isInputPromptNote(item))));
   const head = state.transcriptPaging.loadingOlder
     ? `<p class="transcript-older">Loading earlier messages…</p>`
     : state.transcriptPaging.hasMore
       ? `<p class="transcript-older">Scroll up for earlier messages</p>`
       : "";
-  const body = items.length
+  let body = items.length
     ? groupTranscriptTurns(items).map((turn) => turnToHtml(turn)).join("")
     : `<p class="empty-chat">No messages yet.</p>`;
-  $("transcript").innerHTML = head + body;
+  const synthHtml = synthSlotsHtml();
+  // Keep existing matrix <canvas> nodes alive across refreshes/heartbeats (no flicker):
+  // only the message part is re-rendered, and slots are added/removed only when the count changes.
+  const tbox0 = $("transcript");
+  const keptSlots = scopeChanged ? null : tbox0.querySelector(":scope > article.synth-slots");
+  if (keptSlots) keptSlots.remove();
+  const messagesHtml = head + body;
+  if (scopeChanged || tbox0.dataset.msgHtml !== messagesHtml || tbox0.querySelector(":scope > article.synth-slots")) {
+    tbox0.innerHTML = messagesHtml;
+    tbox0.dataset.msgHtml = messagesHtml;
+  }
+  reconcileSynthSlots(tbox0, keptSlots, Boolean(synthHtml), scopeChanged);
+  markNewMediaFade();
+  prepareImagePlaceholders();
+  if (synthHtml) {
+    const tbox = $("transcript");
+    for (const pendingBubble of tbox.querySelectorAll(".bubble.assistant.is-pending")) {
+      if (pendingBubble.querySelector(".transcript-loading") && !pendingBubble.querySelector("img, video")) pendingBubble.classList.add("is-synth-hidden");
+    }
+  }
+  if (synthHtml) startSynthCanvas(); else stopSynthCanvas();
+  refreshStatusIndicator();
   hydrateSwarms();
   hydrateCouncils();
+  hydrateBatches();
+  ensureMediaLive();
   syncChatTurnWidths();
   if (preserveScroll && prevHeight != null) {
     const box = $("transcript");
@@ -1656,21 +2986,291 @@ function drawTranscript({ preserveScroll, prevHeight, prevTop } = {}) {
   }
 }
 
+const mediaSince = {};
+let mediaLiveOn = false;
+let mediaStreamCtl = null;
+
+function ensureMediaLive() {
+  if (mediaLiveOn) return;
+  mediaLiveOn = true;
+  const step = async () => {
+    const wait = document.hidden ? 3000 : 250;
+    try {
+      if (state.current) {
+        if (document.hidden) await pullMediaLive();
+        else await streamMediaLive();
+      }
+    } catch (error) {
+      try {
+        await pullMediaLive();
+      } catch (ignored) {
+        return;
+      }
+    } finally {
+      window.setTimeout(step, wait);
+    }
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) pullMediaLive().catch(() => {});
+  });
+  step();
+}
+
+async function pullMediaLive() {
+  const agent = state.current;
+  if (!agent) return;
+  const since = mediaSince[agent];
+  const data = await api(`/api/media/live?agent=${encodeURIComponent(agent)}&poll=1${since ? `&since=${since}` : ""}`);
+  if (data && data.since) mediaSince[agent] = data.since;
+  for (const event of (data && data.events) || []) applyLiveEvent(event && !event.agent ? { ...event, agent } : event, agent);
+}
+
+async function streamMediaLive() {
+  const agent = state.current;
+  if (!agent) return;
+  const since = mediaSince[agent];
+  const ctl = new AbortController();
+  mediaStreamCtl = ctl;
+  let response;
+  try {
+    response = await fetch(`/api/media/live?agent=${encodeURIComponent(agent)}${since ? `&since=${since}` : ""}`, {
+      credentials: "same-origin",
+      headers: { Accept: "text/event-stream" },
+      signal: ctl.signal,
+    });
+  } catch (error) {
+    if (mediaStreamCtl === ctl) mediaStreamCtl = null;
+    if (error && error.name === "AbortError") return;
+    throw error;
+  }
+  if (!response.ok || !response.body) {
+    await pullMediaLive();
+    return;
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (true) {
+    let chunk;
+    try {
+      chunk = await reader.read();
+    } catch (error) {
+      if (error && error.name === "AbortError") break;
+      throw error;
+    }
+    if (ctl.signal.aborted) break;
+    if (chunk.done) break;
+    buffer += decoder.decode(chunk.value, { stream: true });
+    let split = buffer.indexOf("\n\n");
+    while (split >= 0) {
+      applyLiveBlock(buffer.slice(0, split), agent);
+      buffer = buffer.slice(split + 2);
+      split = buffer.indexOf("\n\n");
+    }
+  }
+}
+
+function applyLiveBlock(raw, streamAgent) {
+  const owner = streamAgent || state.current;
+  if (!raw.trim() || raw.trim().startsWith(":")) return;
+  let name = "message";
+  const dataLines = [];
+  for (const line of raw.split("\n")) {
+    if (line.startsWith("event:")) name = line.slice(6).trim();
+    else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+  }
+  if (!dataLines.length) return;
+  let payload = {};
+  try {
+    payload = JSON.parse(dataLines.join("\n"));
+  } catch (error) {
+    return;
+  }
+  if (name === "ping") {
+    if (payload.since && owner) mediaSince[owner] = payload.since;
+    return;
+  }
+  payload.kind = payload.kind || name;
+  if (payload.seq && owner) mediaSince[owner] = payload.seq;
+  if (!payload.agent) payload.agent = owner;
+  applyLiveEvent(payload, owner);
+}
+
+function clearFinishedLiveNotice(label, agentId) {
+  const owner = agentId || state.current;
+  const slot = agentSlot(owner);
+  if (owner !== state.current) {
+    if (slot.liveStep && slot.liveStep.phase === "notice") slot.liveStep = null;
+    if (slot.statusHold && String(label || "").trim() && String(slot.statusHold).startsWith(String(label).trim())) slot.statusHold = "";
+    drawAgents();
+    return;
+  }
+  const step = state.liveStep;
+  const box = $("send-status");
+  const shown = ($("send-status-text") && $("send-status-text").textContent) || "";
+  const labelText = String(label || "").trim();
+  const stepIsNotice = Boolean(step) && step.phase === "notice";
+  const shownIsNotice = Boolean(labelText) && shown.startsWith(labelText);
+  if (stepIsNotice) state.liveStep = null;
+  if (!statusHold && (stepIsNotice || shownIsNotice || (!step && shownIsNotice))) setStatus("");
+  if (!currentChat() && (!state.liveStep || state.liveStep.phase === "notice")) {
+    if (!state.liveStep) stopLiveStatus();
+    setComposerBusy(false);
+  }
+  if (box && !box.hidden && shownIsNotice && !statusHold) setStatus("");
+  drawAgents();
+}
+
+function applyLiveEvent(event, streamAgent) {
+  if (!event) return;
+  const evAgent = event.agent || streamAgent || state.current;
+  if (!event.agent) event = { ...event, agent: evAgent };
+  rememberLiveMedia(evAgent, event);
+  updateSynthFromEvent(event);
+  if (synthStoppedFor(evAgent) && String(event.kind || "") === "image") {
+    const stoppedSlot = agentSlot(evAgent);
+    if (stoppedSlot.synth) {
+      stoppedSlot.synth = null;
+      if (evAgent === state.current) drawTranscript({ preserveScroll: true });
+    }
+  }
+  const evVisible = evAgent === state.current;
+  state.runpodLive = state.runpodLive || {};
+  state.runpodAttention = state.runpodAttention || {};
+  const evStatus = String(event.status || "").toLowerCase();
+  const evLabel = String(event.label || "");
+  if (evAgent && evLabel) {
+    if (evStatus === "done" || /\bdone\b/i.test(evLabel)) {
+      delete state.runpodLive[evAgent];
+      drawAgents();
+    } else if (evStatus === "stopped" || /\bstopped\b/i.test(evLabel)) {
+      delete state.runpodLive[evAgent];
+      state.runpodAttention[evAgent] = true;
+      drawAgents();
+    } else if (/generating|runpod/i.test(evLabel)) {
+      state.runpodLive[evAgent] = { at: Date.now(), label: evLabel };
+      drawAgents();
+    }
+  }
+  // Events for a bot that is not on screen still update that bot's own slot (above/below) but never the visible DOM.
+  if (event.batch && evVisible) {
+    const status = document.querySelector(`.gen-batch[data-batch="${event.batch}"] .gen-batch-status`);
+    if (status) status.textContent = `${event.done || 0}/${event.total || 0} · ${event.buzz || "0"} Buzz`;
+  }
+  if (event.label && (!event.agent || event.agent === state.current)) {
+    const progressTotal = Number(event.total) || 0;
+    const progressDone = Number(event.done) || 0;
+    const isFinal =
+      ["done", "stopped", "error", "failed", "cancelled", "canceled"].includes(evStatus) ||
+      (progressTotal > 0 && progressDone >= progressTotal) ||
+      /\b(done|stopped|failed)\b/i.test(evLabel);
+    if (isFinal) {
+      // Finished batch (live or replayed from history): never keep the loading indicator.
+      clearFinishedLiveNotice(event.label, evAgent);
+    } else if (!evVisible) {
+      const slot = agentSlot(evAgent);
+      slot.liveStep = acceptLiveStep(slot.liveStep, {
+        phase: "notice",
+        label: event.label,
+        event_at: Date.now() / 1000,
+        started_at: Number(event.started_at) || (slot.liveStep && slot.liveStep.phase === "notice" && Number(slot.liveStep.started_at)) || Date.now() / 1000,
+        finalNotice: false,
+        batch: event.batch,
+        done: event.done,
+        total: Number(event.total) || (slot.liveStep && Number(slot.liveStep.total)) || slot.batchTotal || 0,
+        buzz: event.buzz,
+      });
+    } else {
+      state.liveStep = acceptLiveStep(state.liveStep, {
+        phase: "notice",
+        label: event.label,
+        event_at: Date.now() / 1000,
+        started_at: Number(event.started_at) || (state.liveStep && state.liveStep.phase === "notice" && Number(state.liveStep.started_at)) || Date.now() / 1000,
+        finalNotice: false,
+      batch: event.batch,
+      done: event.done,
+      total: Number(event.total) || (state.liveStep && Number(state.liveStep.total)) || agentSlot(evAgent).batchTotal || 0,
+      buzz: event.buzz,
+    });
+    armLiveStatus();
+    paintLiveStatus();
+    }
+  }
+  if (!evVisible) {
+    // Media/text for a bot that is not on screen: never append into the visible bot's chat.
+    const bgText = String(event.text || "").trim();
+    if (bgText) {
+      const key = viewScopeKey(evAgent, "");
+      const rows = Array.isArray(scopeTranscripts[key]) ? scopeTranscripts[key] : (Array.isArray(state.transcriptCache[evAgent]) ? state.transcriptCache[evAgent] : null);
+      const mid = String(event.message_id || "");
+      if (rows && !(mid && rows.some((item) => String(item.id || "") === mid))) {
+        const marker = bgText.split("\n").find((line) => line.startsWith("[["));
+        const dup = (marker && rows.some((item) => (item.text || "").includes(marker)))
+          || (event.persisted && rows.some((item) => item.role === "assistant" && String(item.text || "").trim() === bgText));
+        if (!dup && filterDeletedRowsFor(evAgent, [{ id: mid, text: bgText }]).length) {
+          const next = rows.concat([{ role: "assistant", text: bgText, id: mid }]);
+          scopeTranscripts[key] = next;
+          if (!activeChats[evAgent]) state.transcriptCache[evAgent] = next.slice();
+        }
+      }
+    }
+    return;
+  }
+  const text = String(event.text || "").trim();
+  if (!text) return;
+  if (liveEventDeleted(event)) return;
+  const messageId = String(event.message_id || "");
+  if (messageId && chatHistory().some((item) => String(item.id || "") === messageId)) return;
+  if (event.persisted && chatHistory().some((item) => item.role === "assistant" && String(item.text || "").trim() === text)) return;
+  const marker = text.split("\n").find((line) => line.startsWith("[["));
+  if (marker && chatHistory().some((item) => (item.text || "").includes(marker))) return;
+  const pending = chatHistory().find((item) => item.role === "assistant" && item.pending);
+  if (pending && !event.persisted) {
+    pending.text = `${pending.text || ""}\n${text}`.trim();
+    drawTranscript({ preserveScroll: true });
+    return;
+  }
+  state.transcript = chatHistory().concat([{ role: "assistant", text, id: event.message_id || "" }]);
+  drawTranscript();
+  scrollTranscriptToEnd();
+}
+
+function hydrateBatches() {
+  for (const card of document.querySelectorAll(".gen-batch[data-batch]")) {
+    const id = card.getAttribute("data-batch");
+    if (!id || card.dataset.watching === "1") continue;
+    card.dataset.watching = "1";
+    const tick = async () => {
+      try {
+        const response = await fetch(`/api/media/batch?id=${id}`, { credentials: "same-origin" });
+        if (!response.ok) return;
+        const data = await response.json();
+        const status = card.querySelector(".gen-batch-status");
+        if (status) status.textContent = `${data.done || 0}/${data.total || 0} · ${data.buzz || "0"} Buzz · ${data.status || ""}`;
+        if (data.status === "running") setTimeout(tick, 4000);
+      } catch (error) {
+        return;
+      }
+    };
+    tick();
+  }
+}
+
 function syncChatTurnWidths() {
   const apply = () => {
     const box = $("transcript");
     if (!box) return;
     for (const turn of box.querySelectorAll(".chat-turn")) {
-      const assistant = turn.querySelector(".bubble.assistant");
       const user = turn.querySelector(".bubble.user");
-      if (!assistant || !user) continue;
-      user.style.width = "";
+      const assistant = turn.querySelector(".bubble.assistant");
+      if (user) user.style.width = "";
+      if (!assistant) continue;
       assistant.style.width = "";
+      const pending = assistant.classList.contains("is-pending") || assistant.querySelector(".transcript-loading");
+      if (pending) continue;
       const width = Math.ceil(assistant.getBoundingClientRect().width);
-      if (width > 0) {
-        assistant.style.width = `${width}px`;
-        user.style.width = `${width}px`;
-      }
+      const cap = Math.floor(box.clientWidth * 0.8);
+      if (width >= 240 && cap > 0) assistant.style.width = `${Math.min(width, cap)}px`;
     }
   };
   apply();
@@ -1678,6 +3278,8 @@ function syncChatTurnWidths() {
 }
 
 function showTranscriptLoading() {
+  $("transcript").dataset.msgHtml = "";
+  transcriptDrawScope = "";
   $("transcript").innerHTML = `<p class="transcript-loading"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span></p>`;
 }
 
@@ -1709,7 +3311,7 @@ function startRunLogPolling(runId) {
   stopRunLogPolling();
   if (!runId || !state.current) return;
   const tick = async () => {
-    if (!activeChat) {
+    if (!currentChat()) {
       stopRunLogPolling();
       return;
     }
@@ -1724,13 +3326,28 @@ function startRunLogPolling(runId) {
   runLogPollTimer = window.setInterval(tick, 900);
 }
 
-function patchPendingAssistant(hint) {
-  const items = chatHistory();
+function mergeStreamText(current, incoming) {
+  const now = String(incoming || "");
+  const prev = String(current || "");
+  if (!now) return prev;
+  if (!prev || now.startsWith(prev)) return now;
+  if (prev.startsWith(now)) return prev;
+  return prev + now;
+}
+
+function patchPendingText(text, chat) {
+  const items = chat && chat.agent ? readChatRows(chat) : chatHistory();
   for (let i = items.length - 1; i >= 0; i -= 1) {
     if (items[i].role === "assistant" && items[i].pending) {
-      items[i] = { ...items[i], statusHint: hint };
-      syncTranscriptCache();
-      drawTranscript({ preserveScroll: true });
+      const merged = mergeStreamText(items[i].text, text);
+      if (merged === (items[i].text || "")) return;
+      items[i] = { ...items[i], text: merged, statusHint: "" };
+      if (chat && chat.agent) {
+        writeChatRows(chat, items, { preserveScroll: true });
+      } else {
+        syncTranscriptCache();
+        drawTranscript({ preserveScroll: true });
+      }
       return;
     }
   }
@@ -1779,6 +3396,10 @@ function chatBody() {
 function stopCaptains() {
   if (captainTimer) window.clearInterval(captainTimer);
   captainTimer = 0;
+  if (!terminalViewOpen() && captainSwarmPoll) {
+    window.clearInterval(captainSwarmPoll);
+    captainSwarmPoll = 0;
+  }
 }
 
 function showChatChrome(visible) {
@@ -1799,8 +3420,12 @@ function showChat() {
   $("settings").hidden = true;
   $("skills-page").hidden = true;
   $("captains").hidden = true;
+  if ($("global-cmd")) $("global-cmd").hidden = true;
+  setGlobalTermActive(false);
+  if ($("top-global-term")) $("top-global-term").classList.remove("is-active");
   stopCaptains();
   showChatChrome(true);
+  applyInfo();
 }
 
 function agentScopes(saved) {
@@ -1829,8 +3454,8 @@ function gmailCard(preset, saved, data) {
   let detail = preset.note;
   let buttons = `<button type="button" class="is-primary" data-gmail-connect>Connect Gmail</button>`;
   if (gmail.state === "connected") {
-    status = "Connected";
-    detail = email ? `Connected as ${email}` : "Connected";
+    status = gmail.tools === "not_loading" ? "Connected, but agent tools not loading" : "Connected";
+    detail = gmail.tools === "not_loading" ? "Connected, but agent tools not loading" : email ? `Connected as ${email}` : "Connected";
     buttons = `<button type="button" data-gmail-disconnect>Disconnect</button>`;
   } else if (gmail.state === "reconnect") {
     status = "Reconnect";
@@ -1855,18 +3480,26 @@ function paintRestart(data) {
   const needed = Boolean(data && data.restart_needed);
   const banner = $("restart-needed");
   if (banner) banner.hidden = !needed;
-  if (infoState.tab === "apps" && !$("info-panel").hidden) renderInfo();
+  if ((infoState.tab === "apps" || infoState.tab === "mcp") && !$("info-panel").hidden) renderInfo();
 }
 
 function renderSidebarConnections() {
-  if (infoState.tab === "apps" && !$("info-panel").hidden) renderInfo();
+  if ((infoState.tab === "apps" || infoState.tab === "mcp") && !$("info-panel").hidden) renderInfo();
 }
+
+const MCP_SERVERS = ["drive", "notion", "linear", "cloudflare", "vercel", "figma", "supabase", "stripe"];
 
 async function loadConnectionGrants() {
   const data = await api("/api/connections");
   state.connections = data;
   paintRestart(data);
   renderSidebarConnections();
+  try {
+    state.nous = await api(`/api/nous/apps?agent=${encodeURIComponent(state.current || "")}`);
+  } catch (error) {
+    state.nous = { apps: [], error: error.message, limitation: "" };
+  }
+  if (infoState.tab === "apps" || infoState.tab === "mcp") renderInfo();
 }
 
 async function toggleAgentGrant(id, turnOn) {
@@ -1890,11 +3523,61 @@ async function toggleAgentGrant(id, turnOn) {
   await loadConnectionGrants();
 }
 
-async function startAgentConnect(id) {
+async function startNousConnect(app, fromChat = false) {
+  const started = await api("/api/nous/connect", {
+    method: "POST",
+    body: JSON.stringify({ app, agent: state.current, return_to: { agent: state.current, session: state.hermesSession || "" } }),
+  });
+  state.nousLink = { app, url: started.url || "", fromChat, expires: Date.now() + (started.expires_in || 600) * 1000 };
+  if (infoState.tab === "apps") renderInfo();
+  if (started.url) window.open(started.url, "_blank", "noopener");
+  const tick = async () => {
+    if (!state.nousLink || state.nousLink.app !== app) return;
+    if (Date.now() > state.nousLink.expires) {
+      state.nousLink = { app, url: "", expired: true };
+      if (infoState.tab === "apps") renderInfo();
+      return;
+    }
+    try {
+      const status = await api(`/api/nous/status?app=${encodeURIComponent(app)}`);
+      if (status.status === "connected") {
+        const fromChat = Boolean(state.nousLink && state.nousLink.fromChat);
+        state.nousLink = null;
+        if (fromChat) {
+          await api("/api/chat/connected-note", {
+            method: "POST",
+            body: JSON.stringify({ service: app, agent: state.current, session: state.hermesSession || "" }),
+          });
+          await loadTranscript();
+          drawTranscript();
+        }
+        await loadConnectionGrants();
+        return;
+      }
+      if (status.status === "expired") {
+        state.nousLink = { app, url: "", expired: true };
+        if (infoState.tab === "apps") renderInfo();
+        return;
+      }
+    } catch (error) {
+      state.nousLink.error = error.message;
+    }
+    window.setTimeout(tick, 3000);
+  };
+  window.setTimeout(tick, 3000);
+}
+
+async function startAgentConnect(id, opts = {}) {
+  const back = { agent: state.current, session: state.hermesSession || "" };
+  const addAccount = Boolean(opts && opts.addAccount);
+  if (id !== "gmail" && !MCP_SERVERS.includes(id)) {
+    await startNousConnect(id, true);
+    return;
+  }
   if (id === "gmail") {
     const started = await api("/api/connections/gmail/connect", {
       method: "POST",
-      body: JSON.stringify({ agent: state.current, only: true }),
+      body: JSON.stringify({ agent: state.current, only: false, add_account: addAccount, return_to: back }),
     });
     if (started.authorize_url) {
       window.location.href = started.authorize_url;
@@ -1902,15 +3585,16 @@ async function startAgentConnect(id) {
     }
     throw new Error("Could not connect Gmail.");
   }
-  const known = ((state.connections && state.connections.connections) || []).some((item) => item.id === id);
-  if (!known) {
+  const existingConn = ((state.connections && state.connections.connections) || []).find((item) => item.id === id);
+  if (!existingConn) {
     await api("/api/connections", { method: "POST", body: JSON.stringify({ preset: id }) });
   }
-  await api(`/api/connections/${id}/agents`, { method: "POST", body: JSON.stringify({ agents: [state.current] }) });
+  const mergedAgents = Array.from(new Set([...((existingConn && existingConn.agents) || []), state.current].filter(Boolean)));
+  await api(`/api/connections/${id}/agents`, { method: "POST", body: JSON.stringify({ agents: mergedAgents }) });
   try {
     const data = await api(`/api/connections/${id}/connect`, {
       method: "POST",
-      body: JSON.stringify({ agent: state.current, only: true }),
+      body: JSON.stringify({ agent: state.current, only: false, add_account: addAccount, return_to: back }),
     });
     if (data.authorize_url || data.connect_url) {
       window.location.href = data.authorize_url || data.connect_url;
@@ -1932,10 +3616,61 @@ function applyAgentStatus(rows) {
     const stamp = row.completed_at || (row.error ? row.ended : "");
     if (stamp && seenActivity[id] && seenActivity[id] !== stamp && id !== state.current) bump = id;
     if (stamp) seenActivity[id] = stamp;
+    if (id === state.current && chatSurfaceOpen()) markOpened(id);
   }
   state.agentLive = rows || {};
   if (bump) bumpAgent(bump);
   else drawAgents();
+}
+
+let transcriptSyncTimer = 0;
+
+function chatSurfaceOpen() {
+  const body = document.querySelector(".chat-body");
+  return Boolean(body && !body.hidden && state.current && state.current !== "captain");
+}
+
+function startTranscriptSync() {
+  if (transcriptSyncTimer) return;
+  const tick = async () => {
+    if (document.hidden || !chatSurfaceOpen()) return;
+    const pollAgent = state.current;
+    const pollConv = state.conversation || "";
+    const pollEpoch = viewEpoch;
+    const before = (state.transcript || []).map((item) => `${item.id || ""}:${item.role || ""}:${item.text || ""}`).join("|");
+    let applied = false;
+    try {
+      applied = await loadTranscript({ preserveLocal: true });
+    } catch (error) {
+      return;
+    }
+    if (applied === false || !viewStillCurrent(pollAgent, pollConv, pollEpoch)) return;
+    const after = (state.transcript || []).map((item) => `${item.id || ""}:${item.role || ""}:${item.text || ""}`).join("|");
+    try {
+      const mData = await api("/api/model?session=" + encodeURIComponent(sessionKey()));
+      if (!viewStillCurrent(pollAgent, pollConv, pollEpoch)) return;
+      if (mData && mData.model && mData.model !== state.model) {
+        showModel(mData.model);
+      }
+    } catch (error) {
+      /* keep current model if briefly unavailable */
+    }
+    const lastItem = (state.transcript || [])[(state.transcript || []).length - 1];
+    if (after !== before && lastItem && lastItem.role === "assistant") {
+      releaseStatus();
+      const sbox = $("send-status");
+      if (sbox && (sbox.classList.contains("is-error") || !currentChat())) {
+        setStatus("");
+      }
+    }
+    if (after === before) return;
+    drawTranscript();
+    scrollTranscriptToEnd();
+  };
+  transcriptSyncTimer = window.setInterval(tick, 2500);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) tick();
+  });
 }
 
 function startAgentStatus() {
@@ -1944,6 +3679,11 @@ function startAgentStatus() {
     if (document.hidden) return;
     try {
       const data = await api("/api/agents/status");
+      try {
+        await syncAgentTalked();
+      } catch (error) {
+        /* Keep the last order if the agent list is briefly unavailable. */
+      }
       applyAgentStatus(data.agents || {});
     } catch (error) {
       /* Keep the last dots if the summary is briefly unavailable. */
@@ -1961,9 +3701,10 @@ async function drawConnections() {
   state.connections = data;
   paintRestart(data);
   renderSidebarConnections();
-  const rows = data.presets.map((preset) => {
+  const rows = data.presets.filter((preset) => preset.id === "gmail" || MCP_SERVERS.includes(preset.id)).map((preset) => {
     const saved = (data.connections || []).find((item) => item.id === preset.id);
     if (preset.id === "gmail") return gmailCard(preset, saved, data);
+    if (preset.id === "drive") return driveCard(preset, saved, data);
     const status = preset.blocked ? "blocked" : (saved ? (saved.status === "saved" ? "saved, not started" : saved.status) : "available");
     const missing = saved && saved.missing && saved.missing.length ? `Needs ${saved.missing.join(", ")}` : "";
     const scopes = agentScopes(saved);
@@ -1996,6 +3737,20 @@ async function drawConnections() {
         await api("/api/connections", { method: "POST", body: JSON.stringify({ preset: button.dataset.preset }) });
         $("connection-error").textContent = "";
         await drawConnections();
+      } catch (error) {
+        $("connection-error").textContent = error.message;
+      }
+    });
+  }
+  for (const button of $("connection-list").querySelectorAll("[data-drive-connect]")) {
+    button.addEventListener("click", async () => {
+      try {
+        const started = await api("/api/connections/drive/connect", { method: "POST", body: "{}" });
+        if (started.authorize_url) {
+          window.location.href = started.authorize_url;
+          return;
+        }
+        $("connection-error").textContent = "Could not connect Google Drive.";
       } catch (error) {
         $("connection-error").textContent = error.message;
       }
@@ -2094,12 +3849,35 @@ function catalogRows() {
   return (state.catalog.models || []).concat(state.catalog.favorites || [], state.catalog.curated || []);
 }
 
+function runpodModeForModel(model) {
+  if (!model || !runpodMode || !runpodMode.models) return "";
+  if (runpodMode.models.obliterated && runpodMode.models.obliterated.id === model) return "obliterated";
+  if (runpodMode.models.advanced && runpodMode.models.advanced.id === model) return "advanced";
+  if (String(model).toLowerCase().includes("abliterate")) return "obliterated";
+  return "";
+}
+
+function runpodModelLabel(model) {
+  const mode = runpodModeForModel(model);
+  if (mode === "obliterated") {
+    return (runpodMode.models.obliterated && runpodMode.models.obliterated.display_label) || "Qwen Obliterated";
+  }
+  if (mode === "advanced") {
+    return (runpodMode.models.advanced && runpodMode.models.advanced.display_label) || "RunPod Advanced";
+  }
+  return "";
+}
+
 function labelOf(model) {
+  const rp = runpodModelLabel(model);
+  if (rp) return rp;
   const row = catalogRows().find((item) => item.id === model);
   return (row && row.label) || KNOWN_MODELS[model] || model;
 }
 
 function shortLabelOf(model) {
+  const rp = runpodModelLabel(model);
+  if (rp) return rp;
   const row = catalogRows().find((item) => item.id === model);
   let text = (row && row.label) || KNOWN_MODELS[model] || model;
   text = text.replace(/\s*·\s*vision$/i, "");
@@ -2135,12 +3913,18 @@ function providerOf(model) {
 
 function showModel(model) {
   state.model = model;
+  if (typeof runpodMode === "object" && runpodMode) {
+    runpodMode.active = runpodModeForModel(model);
+    if (typeof paintRunpodModes === "function") paintRunpodModes();
+  }
   const label = labelOf(model);
   const row = catalogRows().find((item) => item.id === model);
   const price = priceSnippet(row && row.price_label);
   const pill = $("model-pill");
   if (pill) {
-    pill.textContent = price ? `${shortLabelOf(model)} · ${price}` : shortLabelOf(model);
+    const scale = Number(getComputedStyle(document.documentElement).getPropertyValue("--chrome-scale") || "1");
+    const narrow = scale < 0.999 || window.matchMedia("(max-width: 640px)").matches;
+    pill.textContent = narrow || !price ? shortLabelOf(model) : `${shortLabelOf(model)} · ${price}`;
     pill.title = `${label} (${model}). /flash = DeepSeek V4 Flash, /v4 = DeepSeek V4 Pro, /hydrogen = Gemini 4 Hydrogen, /modelo <id>.`;
   }
 }
@@ -2193,6 +3977,7 @@ const PROVIDER_LABEL = {
   openrouter: "OpenRouter",
   together: "Together",
   fal: "fal",
+  runpod: "RunPod",
 };
 
 function modelTitle(item) {
@@ -2212,32 +3997,32 @@ function providerTag(provider) {
 function placeModelMenu() {
   const menu = $("model-menu");
   const pill = $("model-pill");
-  if (!menu || !pill) return;
-  const view = window.visualViewport;
-  const widthPx = view ? view.width : window.innerWidth;
-  const heightPx = view ? view.height : window.innerHeight;
-  const originTop = view ? view.offsetTop : 0;
-  const originLeft = view ? view.offsetLeft : 0;
-  const narrow = widthPx <= 720;
-  const gutter = narrow ? 8 : 10;
+  if (!menu || !pill || menu.hidden) return;
+  const frame = viewportFrame();
   const rect = pill.getBoundingClientRect();
-  const width = Math.min(narrow ? widthPx - gutter * 2 : 680, widthPx - gutter * 2);
-  let left = narrow ? gutter : rect.right - width;
-  left = Math.max(gutter, Math.min(left, widthPx - width - gutter));
-  const below = heightPx - (rect.bottom - originTop) - gutter;
-  let top = rect.bottom + 6;
-  let maxHeight = below;
-  if (maxHeight < 200) {
-    top = originTop + gutter;
-    maxHeight = heightPx - gutter * 2;
-  } else {
-    maxHeight = Math.min(maxHeight, heightPx - gutter * 2);
+  const spaceAbove = rect.top - frame.top;
+  const spaceBelow = frame.bottom - rect.bottom;
+  if (spaceAbove > spaceBelow && spaceBelow < 220) {
+    placeAboveButton(menu, pill);
+    return;
   }
+  liftPopover(menu);
+  const gutter = frame.width <= 720 ? 8 : 10;
+  const width = Math.min(frame.width <= 720 ? frame.width - gutter * 2 : 680, frame.width - gutter * 2);
+  let left = frame.width <= 720 ? frame.left + gutter : rect.right - width;
+  left = Math.max(frame.left + gutter, Math.min(left, frame.right - width - gutter));
+  const maxHeight = Math.max(120, Math.min(spaceBelow - gutter, frame.height - gutter * 2));
+  let top = rect.bottom + 6;
+  if (top + maxHeight > frame.bottom - gutter) top = Math.max(frame.top + gutter, frame.bottom - gutter - maxHeight);
   menu.style.position = "fixed";
+  menu.style.right = "auto";
+  menu.style.bottom = "auto";
+  menu.style.overflow = "auto";
+  menu.style.zIndex = "80";
   menu.style.top = `${Math.round(top)}px`;
-  menu.style.left = `${Math.round(originLeft + left)}px`;
+  menu.style.left = `${Math.round(left)}px`;
   menu.style.width = `${Math.round(width)}px`;
-  menu.style.maxHeight = `${Math.round(Math.max(160, maxHeight))}px`;
+  menu.style.maxHeight = `${Math.round(maxHeight)}px`;
 }
 
 function closeModelMenu() {
@@ -2297,6 +4082,246 @@ function drawTierPairs() {
   }
 }
 
+let runpodMode = {
+  running: false,
+  status: "",
+  gpu: "",
+  podId: "",
+  uptime: "",
+  cost: "0.24",
+  configured: false,
+  active: "",
+  previous: "",
+  models: { obliterated: { configured: false, id: "" }, advanced: { configured: false, id: "" } },
+  reason: "",
+  keepRunning: false,
+};
+
+function formatRunpodUptime(raw) {
+  const sec = Number(raw);
+  if (!Number.isFinite(sec) || sec <= 0) return "";
+  const totalMin = Math.floor(sec / 60);
+  const days = Math.floor(totalMin / 1440);
+  const hours = Math.floor((totalMin % 1440) / 60);
+  const mins = totalMin % 60;
+  if (days > 0) return days + "d " + hours + "h " + mins + "m";
+  if (hours > 0) return hours + "h " + mins + "m";
+  return Math.max(1, mins) + "m";
+}
+
+function paintRunpodKeep() {
+  const button = $("runpod-keep");
+  if (!button) return;
+  const running = Boolean(runpodMode.running);
+  const locked = Boolean(runpodMode.keepRunning);
+  const label = running ? "CLOUD GPU ON" : "CLOUD GPU OFF";
+  const labelEl = button.querySelector(".cloud-gpu-label");
+  if (labelEl) labelEl.textContent = label;
+  else button.textContent = label;
+  button.classList.toggle("is-active", running);
+  button.setAttribute("aria-pressed", locked ? "true" : "false");
+  button.setAttribute("aria-label", running ? "Cloud GPU on" : "Cloud GPU off");
+  const lines = [];
+  lines.push("Status: " + (runpodMode.status ? String(runpodMode.status).toUpperCase() : (running ? "RUNNING" : "OFF")));
+  if (runpodMode.gpu) lines.push("GPU: " + runpodMode.gpu);
+  if (runpodMode.cost) lines.push("Cost: $" + runpodMode.cost + "/hr");
+  if (runpodMode.podId) lines.push("Pod ID: " + runpodMode.podId);
+  const up = formatRunpodUptime(runpodMode.uptime);
+  if (up) lines.push("Uptime: " + up);
+  lines.push("Accumulated spend: not available");
+  lines.push(locked ? "Idle shutdown: Disabled (keep-running lock ON)" : "Idle shutdown: Enabled (3 hours idle)");
+  lines.push("Click to toggle the automatic idle shutdown lock (does not stop the GPU).");
+  button.removeAttribute("title");
+  paintRunpodTip(button, lines);
+}
+
+function paintRunpodTip(button, lines) {
+  let tip = document.getElementById("runpod-tip");
+  if (!tip) {
+    tip = document.createElement("div");
+    tip.id = "runpod-tip";
+    tip.className = "runpod-tip";
+    tip.setAttribute("role", "tooltip");
+    tip.hidden = true;
+    document.body.appendChild(tip);
+    const show = () => {
+      tip.hidden = false;
+      const r = button.getBoundingClientRect();
+      const w = tip.offsetWidth;
+      let left = r.right - w;
+      left = Math.max(8, Math.min(left, window.innerWidth - w - 8));
+      tip.style.left = `${Math.round(left)}px`;
+      tip.style.top = `${Math.round(r.bottom + 8)}px`;
+    };
+    const hide = () => { tip.hidden = true; };
+    button.addEventListener("mouseenter", show);
+    button.addEventListener("focus", show);
+    button.addEventListener("mouseleave", hide);
+    button.addEventListener("blur", hide);
+    button.addEventListener("click", hide);
+  }
+  tip.innerHTML = lines.map((line, i) => `<div class="${i === 0 ? "runpod-tip-head" : ""}">${escapeHtml(line)}</div>`).join("");
+}
+
+async function toggleRunpodKeep() {
+  await refreshRunpodModes();
+  if (!runpodMode.running) {
+    // GPU is off: this button is "RunPod On" -> show the confirmation prompt (never starts without Yes).
+    runpodPendingMode = "";
+    askRunpodStart("runpod-keep");
+    return;
+  }
+  const next = !runpodMode.keepRunning;
+  setRunpodNotice(next ? "Turning on keep-running lock…" : "Turning off keep-running lock…", "busy");
+  try {
+    const data = await api("/api/runpod/keep-running", { method: "POST", body: JSON.stringify({ keep_running: next }) });
+    runpodMode.keepRunning = Boolean(data.keep_running);
+    setRunpodNotice(runpodMode.keepRunning ? "Keep-running lock ON: idle shutdown disabled." : "Keep-running lock OFF: idle shutdown after 3 hours.", "ok");
+  } catch (error) {
+    setRunpodNotice(error.message || "Could not change the keep-running lock.", "error");
+  }
+  paintRunpodKeep();
+}
+
+function runpodModeReady(mode) {
+  const row = (runpodMode.models && runpodMode.models[mode]) || {};
+  return Boolean(runpodMode.running && row.configured && row.id);
+}
+
+function paintRunpodModes() {
+  for (const [id, mode] of [["mode-obliterated", "obliterated"], ["mode-advanced", "advanced"]]) {
+    const button = $(id);
+    if (!button) continue;
+    const ready = runpodModeReady(mode);
+    const active = ready && runpodMode.active === mode;
+    button.disabled = false;
+    button.classList.toggle("is-inactive", !ready);
+    button.classList.toggle("is-active", active);
+    button.title = ready ? (active ? "Return to the previous model" : "Use this RunPod mode") : "Turn on RunPod? US$0.24/hour";
+  }
+}
+
+async function refreshRunpodModes() {
+  try {
+    const data = await api("/api/runpod/status");
+    const models = data.models || {};
+    runpodMode.running = Boolean(data.running);
+    runpodMode.status = String(data.status || "");
+    runpodMode.gpu = String(data.gpu || "");
+    runpodMode.podId = String(data.pod_id || "");
+    runpodMode.uptime = data.uptime ?? "";
+    runpodMode.models = {
+      obliterated: models.obliterated || { configured: false, id: "" },
+      advanced: models.advanced || { configured: false, id: "" },
+    };
+    runpodMode.configured = Boolean(runpodMode.models.obliterated.configured || runpodMode.models.advanced.configured);
+    runpodMode.reason = data.reason || "";
+    runpodMode.cost = data.cost_per_hr || "0.24";
+    runpodMode.keepRunning = Boolean(data.keep_running);
+    runpodMode.statusError = "";
+  } catch (error) {
+    runpodMode.running = false;
+    runpodMode.configured = false;
+    runpodMode.models = { obliterated: { configured: false, id: "" }, advanced: { configured: false, id: "" } };
+    runpodMode.statusError = (error && error.message) || "Could not read RunPod status.";
+  }
+  if (state.model && runpodModeForModel(state.model)) showModel(state.model);
+  paintRunpodModes();
+  paintRunpodKeep();
+}
+
+let runpodPendingMode = "";
+let runpodNoticeTimer = 0;
+let runpodStartPoll = 0;
+
+function setRunpodNotice(text, kind = "", { sticky = false } = {}) {
+  const note = $("runpod-status");
+  if (!note) return;
+  window.clearTimeout(runpodNoticeTimer);
+  if (!text) {
+    note.hidden = true;
+    note.textContent = "";
+    return;
+  }
+  note.textContent = text;
+  note.className = "runpod-status" + (kind ? " is-" + kind : "");
+  note.hidden = false;
+  placeRunpodFloating(note, $("runpod-keep") || $("mode-obliterated"), $("runpod-confirm") && !$("runpod-confirm").hidden ? $("runpod-confirm") : null);
+  if (!sticky) runpodNoticeTimer = window.setTimeout(() => { note.hidden = true; }, kind === "error" ? 15000 : 8000);
+}
+
+function placeRunpodFloating(el, anchor, below) {
+  if (!el || el.hidden) return;
+  const margin = 8;
+  let top = 56;
+  let right = margin;
+  if (below && !below.hidden) {
+    const b = below.getBoundingClientRect();
+    top = b.bottom + 6;
+    right = Math.max(margin, window.innerWidth - b.right);
+  } else if (anchor) {
+    const a = anchor.getBoundingClientRect();
+    if (a.width || a.height) {
+      top = a.bottom + 8;
+      right = Math.max(margin, window.innerWidth - a.right);
+    }
+  }
+  el.style.top = Math.round(top) + "px";
+  el.style.right = Math.round(right) + "px";
+  el.style.left = "auto";
+  const r = el.getBoundingClientRect();
+  if (r.left < margin) {
+    el.style.right = "auto";
+    el.style.left = margin + "px";
+  }
+}
+
+function runpodStatusLabel() {
+  return runpodMode.status ? String(runpodMode.status).toUpperCase() : (runpodMode.running ? "RUNNING" : "OFF");
+}
+
+function askRunpodStart(anchorId = "mode-obliterated") {
+  const box = $("runpod-confirm");
+  if (!box) return;
+  if (box.parentElement !== document.body) document.body.appendChild(box);
+  const text = box.querySelector("[data-runpod-text]");
+  if (text) text.textContent = "Turn on RunPod? US$" + (runpodMode.cost || "0.24") + "/hour";
+  box.hidden = false;
+  placeRunpodFloating(box, $(anchorId) || $("runpod-keep"));
+  const err = runpodMode.statusError ? " (status check failed: " + runpodMode.statusError + ")" : "";
+  setRunpodNotice("RunPod is " + runpodStatusLabel() + err + ". Confirm with Yes to start it.", "info", { sticky: true });
+}
+
+async function chooseRunpodMode(mode) {
+  setRunpodNotice("Checking RunPod status…", "busy", { sticky: true });
+  await refreshRunpodModes();
+  if (runpodMode.active === mode && runpodModeReady(mode)) {
+    runpodMode.active = "";
+    if (runpodMode.previous) setModel(runpodMode.previous, providerOf(runpodMode.previous));
+    paintRunpodModes();
+    setRunpodNotice("");
+    return;
+  }
+  if (!runpodMode.running) {
+    runpodPendingMode = mode;
+    askRunpodStart(mode === "advanced" ? "mode-advanced" : "mode-obliterated");
+    return;
+  }
+  if (!runpodModeReady(mode)) {
+    setRunpodNotice("RunPod is " + runpodStatusLabel() + ". " + (runpodMode.reason || "This RunPod model is not connected."), "error");
+    return;
+  }
+  if (!runpodModeForModel(state.model)) runpodMode.previous = state.model;
+  runpodMode.active = mode;
+  const picked = runpodMode.models[mode] || {};
+  if (picked.id) {
+    showModel(picked.id);
+    await setModel(picked.id, "runpod");
+  }
+  paintRunpodModes();
+  setRunpodNotice("RunPod is RUNNING. " + (mode === "advanced" ? "Advanced" : "Obliterated") + " selected.", "ok");
+}
+
 function drawModelResults(query, { menu = false } = {}) {
   const list = $("model-results");
   if (!list) return;
@@ -2306,6 +4331,22 @@ function drawModelResults(query, { menu = false } = {}) {
     ? pool.filter((item) => !needle || `${item.label} ${item.id} ${item.provider || ""}`.toLowerCase().includes(needle))
     : pool;
   list.innerHTML = "";
+  if (menu && !needle) {
+    for (const mode of [{ id: "runpod-obliterated", label: "Obliterated" }, { id: "runpod-advanced", label: "Advanced" }]) {
+      const inactive = !runpodModeReady(mode.id === "runpod-advanced" ? "advanced" : "obliterated");
+      const entry = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "model-choice";
+      button.textContent = inactive ? `${mode.label} (inactive)` : mode.label;
+      button.addEventListener("click", () => {
+        closeModelMenu();
+        chooseRunpodMode(mode.id === "runpod-advanced" ? "advanced" : "obliterated");
+      });
+      entry.appendChild(button);
+      list.appendChild(entry);
+    }
+  }
   for (const item of rows) {
     const entry = document.createElement("li");
     const button = document.createElement("button");
@@ -2341,6 +4382,84 @@ async function loadCatalog() {
 
 let switchEpoch = 0;
 
+// ===== Multi-bot isolation (concurrent runs) =====
+// Monotonic view token: bumped on every bot / conversation switch. Every async response
+// captures {agent, conv, epoch} before awaiting and must match before touching the visible chat.
+let viewEpoch = 0;
+// Per-bot live UI state (status line, synth matrix, approval, held status), keyed by agent id.
+const agentLiveState = Object.create(null);
+function agentSlot(agentId) {
+  const id = String(agentId || "");
+  if (!agentLiveState[id]) {
+    agentLiveState[id] = { liveStep: null, synth: null, liveApproval: null, statusHold: "", batchTotal: 0, startedAt: 0, retry: null, fix: null };
+  }
+  return agentLiveState[id];
+}
+const scopeTranscripts = Object.create(null);
+const scopeFetchSeq = Object.create(null);
+function viewScopeKey(agent = state.current, conversation = state.conversation) {
+  return String(agent || "") + "::" + String(conversation || "");
+}
+function viewStillCurrent(agent, conversation, epoch) {
+  return String(agent || "") === String(state.current || "")
+    && String(conversation || "") === String(state.conversation || "")
+    && epoch === viewEpoch;
+}
+function stashVisibleTranscript() {
+  if (!state.current) return;
+  const rows = Array.isArray(state.transcript) ? state.transcript.slice() : [];
+  scopeTranscripts[viewScopeKey()] = rows;
+  if (!state.conversation && (rows.length || activeChats[state.current])) state.transcriptCache[state.current] = rows;
+}
+function cachedScopeTranscript(agent, conversation) {
+  const rows = scopeTranscripts[viewScopeKey(agent, conversation)];
+  if (Array.isArray(rows) && rows.length) return rows.slice();
+  if (!conversation && Array.isArray(state.transcriptCache[agent]) && state.transcriptCache[agent].length) return state.transcriptCache[agent].slice();
+  return null;
+}
+// Called right after state.current / state.conversation change: never leave the previous bot's DOM on screen.
+let lastViewScopeKey = "";
+function beginViewSwitch() {
+  viewEpoch += 1;
+  abortMediaStream();
+  if (lastViewScopeKey && lastViewScopeKey !== viewScopeKey()) stashScopeDom(lastViewScopeKey);
+  lastViewScopeKey = viewScopeKey();
+  syncComposerScope();
+  const cached = cachedScopeTranscript(state.current, state.conversation);
+  state.transcriptPaging = { hasMore: false, loadingOlder: false };
+  if (cached) {
+    state.transcript = cached;
+    if (!restoreScopeDom(viewScopeKey())) drawTranscript();
+  } else {
+    state.transcript = [];
+    showTranscriptLoading();
+  }
+  renderAgentStatusBar();
+  syncConvBusy();
+  renderConvTabs();
+}
+function renderAgentStatusBar() {
+  const slot = agentSlot(state.current);
+  const runningHere = activeChats[state.current];
+  if (slot.statusHold && !(runningHere && !chatViewIsVisible(runningHere))) {
+    setStatus(slot.statusHold, true, "end");
+    return;
+  }
+  const running = activeChats[state.current];
+  if (slot.liveStep && !(running && !chatViewIsVisible(running))) {
+    armLiveStatus();
+    paintLiveStatus();
+    return;
+  }
+  setStatus("");
+}
+function abortMediaStream() {
+  if (mediaStreamCtl) {
+    try { mediaStreamCtl.abort(); } catch (error) { /* ignore */ }
+    mediaStreamCtl = null;
+  }
+}
+
 function setSwitching(on) {
   const veil = $("chat-switch");
   const chat = document.querySelector(".chat");
@@ -2366,16 +4485,19 @@ function paintSwitchIdentity(agent, id) {
 
 async function selectAgent(id) {
   const epoch = ++switchEpoch;
-  saveActiveTabState();
-  unmountTranscriptDom();
-  const tab = ensureConversationTab({ agentId: id, conversation: "", title: "Main conversation" });
-  state.activeTab = tab.id;
+  stashVisibleTranscript();
   state.current = id;
   state.conversation = "";
+  refreshManagedConversations();
   state.creating = false;
-  restoreTabChrome(tab);
+  if (state.runpodAttention) delete state.runpodAttention[id];
+  beginViewSwitch();
   document.body.dataset.agent = id;
   showChat();
+  drawPending();
+  if ($("bot-term-dock") && !$("bot-term-dock").hidden) {
+    refreshTerminal().catch(() => {});
+  }
   const agent = currentAgent();
   paintSwitchIdentity(agent, id);
   const seen = seenMap();
@@ -2395,16 +4517,84 @@ async function selectAgent(id) {
     if (epoch === switchEpoch) setSwitching(false);
   }
   if (epoch !== switchEpoch) return;
+  const modelReqAgent = state.current;
   const data = await api(`/api/model?session=${encodeURIComponent(sessionKey())}`);
-  if (epoch !== switchEpoch) return;
+  if (epoch !== switchEpoch || modelReqAgent !== state.current) return;
   showModel(data.model);
+  refreshUsageToday().catch(() => {});
   await loadAgentModels();
   if (epoch !== switchEpoch) return;
   await infoPromise;
   document.body.dataset.agent = id;
-  closeSidebar();
-  renderConversationTabs();
+  $("sidebar").classList.remove("is-open");
   loadConversations().catch(() => {});
+  loadAccess().catch(() => {});
+}
+
+function closeAccessMenu() {
+  const menu = $("access-menu");
+  const arm = $("access-arm");
+  if (menu) menu.hidden = true;
+  if (arm) arm.setAttribute("aria-expanded", "false");
+}
+
+function paintAccess(data) {
+  const arm = $("access-arm");
+  const menu = $("access-menu");
+  const confirm = $("access-confirm");
+  if (!arm) return;
+  const full = data && data.mode === "full";
+  const long = arm.querySelector(".access-long");
+  const short = arm.querySelector(".access-short");
+  const phrase = full ? "Full access — never asks" : "Supervised — asks before running commands";
+  if (long && short) {
+    long.textContent = full ? "Full access" : "Supervised";
+    short.textContent = full ? "Full" : "Ask";
+  } else {
+    arm.textContent = full ? "Full access" : "Supervised";
+  }
+  arm.title = phrase;
+  arm.setAttribute("aria-label", phrase);
+  if (menu) {
+    menu.querySelectorAll("[data-access-mode]").forEach((button) => {
+      button.classList.toggle("is-active", button.dataset.accessMode === (full ? "full" : "supervised"));
+      button.setAttribute("aria-checked", button.dataset.accessMode === (full ? "full" : "supervised") ? "true" : "false");
+    });
+  }
+  if (confirm) confirm.checked = !data || data.confirm_sends !== false;
+}
+
+async function loadAccess() {
+  const arm = $("access-arm");
+  const menu = $("access-menu");
+  if (!arm) return;
+  if (state.current === "captain-first-mate") {
+    arm.hidden = true;
+    if (menu) menu.hidden = true;
+    return;
+  }
+  arm.hidden = false;
+  try {
+    const data = await api(`/api/access?agent=${encodeURIComponent(state.current)}`);
+    if (!data.available) {
+      arm.hidden = true;
+      closeAccessMenu();
+      return;
+    }
+    state.access = data;
+    paintAccess(data);
+  } catch (error) {
+    arm.title = error.message;
+  }
+}
+
+async function saveAccess(mode, confirmSends) {
+  const saved = await api("/api/access", {
+    method: "POST",
+    body: JSON.stringify({ agent: state.current, mode, confirm_sends: confirmSends }),
+  });
+  state.access = saved;
+  await loadAccess();
 }
 
 const CONV_BADGES = { telegram: "Telegram", panel: "Panel", cli: "CLI", api: "API", other: "Other" };
@@ -2419,8 +4609,14 @@ function convQuery() {
 async function loadConversations() {
   const list = $("conv-list");
   if (!list) return;
+  const convReqAgent = state.current;
   const data = await api(convQuery());
-  const rows = data.conversations || [];
+  if (convReqAgent !== state.current) return;
+  const allRows = data.conversations || [];
+  rememberManaged(allRows);
+  seedConvTabs(state.current, allRows.filter((item) => (item.agent || state.current) === state.current));
+  const rows = state.convSource === "api" ? allRows : allRows.filter((item) => !isInternalContextConversation(item));
+  renderConvTabs();
   list.innerHTML = "";
   if (!rows.length) {
     const empty = document.createElement("li");
@@ -2439,28 +4635,38 @@ async function loadConversations() {
     }
     const badge = CONV_BADGES[item.badge] || item.badge || "";
     const who = state.convSource === "all" && item.agent ? `${item.agent} · ` : "";
+    const managed = Boolean(item.managed);
     const title = previewText(item.title || item.id || "");
-    const preview = previewText(item.preview || "");
-    button.innerHTML = `<span class="conv-badge">${escapeHtml(badge)}</span><span class="conv-copy"><strong>${escapeHtml(who + title)}</strong><span>${escapeHtml(preview)}</span></span>`;
+    let preview = previewText(item.preview || "");
+    if (managed) {
+      const count = Number(item.message_count) || 0;
+      const when = relativeConvTime(item.last_activity);
+      preview = [count + (count === 1 ? " message" : " messages"), when, preview].filter(Boolean).join(" · ");
+      button.classList.add("is-managed");
+    }
+    button.innerHTML = `<span class="conv-badge">${escapeHtml(managed ? "chat" : badge)}</span><span class="conv-copy"><strong>${escapeHtml(who + title)}</strong><span>${escapeHtml(preview)}</span></span>`;
     button.addEventListener("click", () => openConversation(item));
     entry.appendChild(button);
+    if (managed && item.deletable && (item.agent || state.current) === state.current) {
+      const actions = document.createElement("span");
+      actions.className = "conv-actions";
+      actions.appendChild(convActionButton("Rename", "Rename conversation", () => beginConvRename(entry, item)));
+      actions.appendChild(convActionButton("Delete", "Delete conversation", () => deleteManagedConversation(item)));
+      entry.classList.add("conv-entry-managed");
+      entry.appendChild(actions);
+    }
     list.appendChild(entry);
   }
 }
 
 async function openConversation(item) {
+  closeConvPanel();
+  if (!isInternalContextConversation(item)) addConvTab(item.agent || state.current, convTabIdOf(item, item.agent || state.current), previewText(item.title || ""));
+  stashVisibleTranscript();
   const agentId = item.agent || state.current;
   const canonical = Boolean(item.canonical) && agentId === state.current;
   const switched = Boolean(agentId && agentId !== state.current);
-  saveActiveTabState();
-  unmountTranscriptDom();
-  const conversation = canonical ? "" : item.id || "";
-  const title = previewText(item.title || item.id || "") || (canonical ? "Main conversation" : "History");
-  const tab = ensureConversationTab({ agentId, conversation, title });
-  state.activeTab = tab.id;
-  state.conversation = conversation;
-  restoreTabChrome(tab);
-  renderConversationTabs();
+  state.conversation = canonical ? "" : item.id || "";
   if (switched) {
     state.current = agentId;
     state.creating = false;
@@ -2472,22 +4678,26 @@ async function openConversation(item) {
     drawAgents();
     if ($("info-name") && agent && $("info-name").contentEditable !== "true") $("info-name").textContent = agent.name;
     setSwitching(true);
-  } else {
-    showTranscriptLoading();
   }
+  beginViewSwitch();
+  const convEpoch = viewEpoch;
   try {
     await loadTranscript();
+    if (convEpoch !== viewEpoch) return;
     drawTranscript();
     if (switched) {
       const model = await api(`/api/model?session=${encodeURIComponent(sessionKey())}`);
+      if (convEpoch !== viewEpoch) return;
       showModel(model.model);
       await loadAgentModels();
     }
   } finally {
-    setSwitching(false);
+    if (convEpoch === viewEpoch) setSwitching(false);
   }
+  if (convEpoch !== viewEpoch) return;
   scrollTranscriptToEnd();
-  await loadConversations();
+  renderConvTabs();
+  loadConversations().catch(() => {});
 }
 
 async function loadAgentModels() {
@@ -2527,8 +4737,8 @@ async function boot({ fromLogin = false } = {}) {
     if (!fromLogin) $("boot-loading").hidden = true;
     return;
   }
-  const recent = recentIds().find((id) => state.agents.some((agent) => agent.id === id));
-  await selectAgent(recent || state.agents[0].id);
+  const top = orderedAgents()[0];
+  await selectAgent((top && top.id) || state.agents[0].id);
   await loadCatalog();
   const tasks = await api("/api/tasks");
   const pending = [...(tasks.approvals || []), ...(tasks.tasks || [])];
@@ -2536,6 +4746,7 @@ async function boot({ fromLogin = false } = {}) {
   await loadAccount();
   $("app").hidden = false;
   $("login").hidden = true;
+  fitChrome();
   if (!fromLogin) {
     $("boot-loading").hidden = true;
   }
@@ -2543,6 +4754,8 @@ async function boot({ fromLogin = false } = {}) {
   if (!$("info-panel").hidden) loadInfo().catch(() => {});
   loadConnectionGrants().catch(() => {});
   startAgentStatus();
+  startTranscriptSync();
+  refreshUsageToday().catch(() => {});
 }
 
 function setLoginBusy(busy) {
@@ -2571,6 +4784,12 @@ async function loadAccount() {
 
 let sessionEpoch = 0;
 
+document.addEventListener("click", (event) => {
+  const toggle = event.target.closest("[data-secret-toggle]");
+  if (!toggle) return;
+  event.preventDefault();
+  toggleSecretField(toggle);
+});
 $("login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = new FormData(event.target);
@@ -2606,9 +4825,11 @@ async function restoreSession() {
   const params = new URLSearchParams(window.location.search);
   const flag = params.get("login");
   const openConnections = params.get("conexoes") || params.get("connections");
+  const openApps = params.get("apps");
   const gmailFailed = params.get("gmail") === "failed";
   const oauthFailed = params.get("oauth") === "failed";
-  if (flag === "ok" || flag === "failed" || flag === "required" || openConnections) {
+  const backChat = params.get("chat") === "1" ? params.get("agent") || "" : "";
+  if (flag === "ok" || flag === "failed" || flag === "required" || openConnections || openApps || backChat) {
     history.replaceState(null, "", window.location.pathname);
   }
   if (flag === "required") {
@@ -2633,6 +4854,11 @@ async function restoreSession() {
       await showConnections();
       if (gmailFailed) $("connection-error").textContent = "Could not connect Gmail.";
       else if (oauthFailed) $("connection-error").textContent = "Could not finish that connection.";
+    } else if (openApps) {
+      await openInfo("apps");
+      if (oauthFailed) $("info-error").textContent = "Could not finish that connection.";
+    } else if (backChat) {
+      await selectAgent(backChat);
     }
   } catch (error) {
     if (epoch !== sessionEpoch) return;
@@ -2664,15 +4890,314 @@ function formatSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+// Image attachment thumbnails: one object URL per File, revoked once the file is no longer
+// pending, kept for retry, or being uploaded.
+const attachPreviewUrls = new Map();
+const attachUploading = new Set();
+
+function isImageAttachment(file) {
+  if (!file) return false;
+  if (typeof file.type === "string" && file.type.startsWith("image/")) return true;
+  return /\.(png|jpe?g|gif|webp|bmp|avif|heic|heif)$/i.test(String(file.name || ""));
+}
+
+function attachPreviewUrl(file) {
+  if (!isImageAttachment(file) || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return "";
+  let url = attachPreviewUrls.get(file);
+  if (!url) {
+    try { url = URL.createObjectURL(file); } catch (error) { return ""; }
+    attachPreviewUrls.set(file, url);
+  }
+  return url;
+}
+
+function pruneAttachPreviews() {
+  if (!attachPreviewUrls.size) return;
+  const keep = new Set(pendingFiles);
+  for (const file of (lastRetry && lastRetry.files) || []) keep.add(file);
+  for (const file of attachUploading) keep.add(file);
+  for (const [file, url] of [...attachPreviewUrls]) {
+    if (keep.has(file)) continue;
+    try { URL.revokeObjectURL(url); } catch (error) { /* ignore */ }
+    attachPreviewUrls.delete(file);
+  }
+}
+
+function isRunpodComposer() {
+  return /^runpod/i.test(String(state.current || ""));
+}
+
 function drawPending(ratio) {
+  pruneAttachPreviews();
   const pct = typeof ratio === "number" ? Math.max(0, Math.min(100, Math.round(ratio * 100))) : null;
-  $("attach-list").innerHTML = pendingFiles
+  const runpod = isRunpodComposer();
+  const savedHtml = runpod && selectedSavedRef && !pendingFiles.some(isImageAttachment)
+    ? `<li class="has-thumb is-large is-saved-ref"><img class="attach-thumb" src="${escapeHtml(selectedSavedRef.url)}" alt="" aria-hidden="true" decoding="async"><div class="attach-card-foot"><span class="attach-name" title="${escapeHtml(selectedSavedRef.label)}">Ref: ${escapeHtml(selectedSavedRef.label)}</span><span class="meta">saved</span><button type="button" data-remove-saved-ref="1" aria-label="Remove saved ref ${escapeHtml(selectedSavedRef.label)}">×</button></div></li>`
+    : "";
+  $("attach-list").innerHTML = savedHtml + pendingFiles
     .map((file, index) => {
       const bar = pct === null ? "" : `<span class="bar" style="width:${pct}%"></span>`;
-      return `<li>${bar}<span>${escapeHtml(file.name)}</span><span class="meta">${formatSize(file.size)}</span><button type="button" data-remove="${index}" aria-label="Remove ${escapeHtml(file.name)}">×</button></li>`;
+      const preview = attachPreviewUrl(file);
+      const thumb = preview ? `<img class="attach-thumb" src="${escapeHtml(preview)}" alt="" aria-hidden="true" decoding="async">` : "";
+      if (preview) {
+        const saveBtn = runpod && pct === null
+          ? `<button type="button" class="attach-save-ref" data-save-ref="${index}" title="Save this photo as a reusable reference">Save Ref</button>`
+          : "";
+        return `<li class="has-thumb is-large">${bar}${thumb}<div class="attach-card-foot">${saveBtn}<span class="attach-name" title="${escapeHtml(file.name)}">${escapeHtml(file.name)}</span><span class="meta">${formatSize(file.size)}</span><button type="button" class="attach-remove" data-remove="${index}" aria-label="Remove ${escapeHtml(file.name)}">×</button></div></li>`;
+      }
+      return `<li>${bar}<span class="attach-name" title="${escapeHtml(file.name)}">${escapeHtml(file.name)}</span><span class="meta">${formatSize(file.size)}</span><button type="button" data-remove="${index}" aria-label="Remove ${escapeHtml(file.name)}">×</button></li>`;
+    })
+    .join("");
+  drawSavedRefsBar();
+}
+
+// ---- Saved reference photos (Runpod Expert) ----
+let selectedSavedRef = null;
+let savedRefsCache = [];
+let savedRefsLoaded = false;
+let savedRefsOpen = false;
+
+async function loadSavedRefs(force) {
+  if (savedRefsLoaded && !force) return savedRefsCache;
+  try {
+    const data = await api("/api/refs");
+    savedRefsCache = Array.isArray(data && data.refs) ? data.refs : [];
+    savedRefsLoaded = true;
+  } catch (error) {
+    savedRefsCache = savedRefsCache || [];
+  }
+  return savedRefsCache;
+}
+
+function drawSavedRefsBar() {
+  const box = $("saved-refs");
+  if (!box) return;
+  const show = isRunpodComposer() && savedRefsLoaded && savedRefsCache.length > 0;
+  box.hidden = !show;
+  if (isRunpodComposer() && !savedRefsLoaded) {
+    loadSavedRefs().then(() => { if (savedRefsLoaded) drawSavedRefsBar(); });
+  }
+  if (!show) {
+    if (savedRefsLoaded && !savedRefsCache.length) savedRefsOpen = false;
+    return;
+  }
+  if (!savedRefsLoaded) {
+    loadSavedRefs().then(() => { if (savedRefsLoaded) drawSavedRefsBar(); });
+  }
+  const count = $("saved-refs-count");
+  if (count) count.textContent = String(savedRefsCache.length);
+  const toggle = $("saved-refs-toggle");
+  if (toggle) {
+    toggle.setAttribute("aria-expanded", savedRefsOpen ? "true" : "false");
+    toggle.classList.toggle("is-open", savedRefsOpen);
+    toggle.classList.toggle("has-selection", Boolean(selectedSavedRef));
+  }
+  const panel = $("saved-refs-panel");
+  if (panel) panel.hidden = !savedRefsOpen;
+  const list = $("saved-refs-list");
+  if (!list) return;
+  if (!savedRefsCache.length) {
+    list.innerHTML = '<p class="saved-refs-empty">No saved refs yet. Paste or attach a photo, then click Save Ref.</p>';
+    return;
+  }
+  list.innerHTML = savedRefsCache
+    .map((ref) => {
+      const active = selectedSavedRef && selectedSavedRef.id === ref.id ? " is-active" : "";
+      return `<div class="saved-ref-chip${active}" role="button" tabindex="0" data-use-ref="${escapeHtml(ref.id)}" title="Use ref ${escapeHtml(ref.label)}">`
+        + `<img src="${escapeHtml(ref.url)}" alt="" aria-hidden="true" loading="lazy" decoding="async">`
+        + `<span class="saved-ref-name">${escapeHtml(ref.label)}</span></div>`
     })
     .join("");
 }
+
+function defaultRefLabel(file) {
+  const stem = String((file && file.name) || "").replace(/\.[a-z0-9]+$/i, "").replace(/^(?:image|img|screenshot|photo|pasted?|clipboard)[\s_\-]*/i, "").replace(/_/g, " ").trim();
+  if (stem && !/^[\d\s\-]*$/.test(stem)) return stem.slice(0, 32);
+  return "";
+}
+
+async function saveRefFromPending(index) {
+  const file = pendingFiles[index];
+  if (!file || !isImageAttachment(file)) return;
+  const suggestion = defaultRefLabel(file);
+  const answer = window.prompt("Name this reference (e.g. greta, sophie, trump):", suggestion);
+  if (answer === null) return;
+  const body = new FormData();
+  body.append("file", file, file.name || "reference.png");
+  body.append("label", String(answer || "").trim());
+  try {
+    setStatus("Saving reference…");
+    const response = await fetch("/api/refs", { method: "POST", credentials: "same-origin", body });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ref) throw new Error((data && data.error) || `HTTP ${response.status}`);
+    await loadSavedRefs(true);
+    selectedSavedRef = data.ref;
+    pendingFiles.splice(index, 1);
+    drawPending();
+    setStatus(`Saved ref "${data.ref.label}". Click it in Refs to reuse it anytime.`);
+  } catch (error) {
+    setStatus(`Could not save reference: ${error.message || error}`, true);
+  }
+}
+
+function useSavedRef(id) {
+  const ref = savedRefsCache.find((item) => item.id === id);
+  if (!ref) return;
+  selectedSavedRef = ref;
+  drawPending();
+  const box = $("message");
+  if (box) box.focus();
+}
+
+function mediaRefsHtml() {
+  if (!savedRefsLoaded) loadSavedRefs().then(() => { if (savedRefsLoaded && infoState.tab === "media") loadInfo().catch(() => {}); });
+  const chips = savedRefsCache.length
+    ? savedRefsCache.map((ref) => `<div class="saved-ref-chip" role="button" tabindex="0" data-media-pick-ref="${escapeHtml(ref.id)}" title="Use ref ${escapeHtml(ref.label)} in the composer">`
+        + `<img src="${escapeHtml(ref.url)}" alt="" aria-hidden="true" loading="lazy" decoding="async">`
+        + `<span class="saved-ref-name">${escapeHtml(ref.label)}</span>`
+        + `<button type="button" class="saved-ref-del" data-media-del-ref="${escapeHtml(ref.id)}" aria-label="Delete saved ref ${escapeHtml(ref.label)}" title="Delete">×</button></div>`).join("")
+    : '<p class="saved-refs-empty">No saved refs yet. Use Save as Ref on any image, or upload one.</p>';
+  return `<div class="media-refs"><div class="media-refs-head"><p class="lib-label">References</p>`
+    + `<button type="button" class="media-ref-upload" data-media-upload-ref="1">Upload Ref</button>`
+    + `<input type="file" accept="image/png,image/jpeg,image/webp" data-media-upload-input hidden></div>`
+    + `<div class="saved-refs-list media-refs-grid">${chips}</div></div>`;
+}
+
+async function ensureRunpodComposer() {
+  if (!isRunpodComposer() && (state.agents || []).some((agent) => agent && agent.id === "runpod-expert")) {
+    await selectAgent("runpod-expert");
+  }
+}
+
+async function postSavedRef(fields, file) {
+  let response;
+  if (file) {
+    const body = new FormData();
+    body.append("file", file, file.name || "reference.png");
+    body.append("label", fields.label || "");
+    response = await fetch("/api/refs", { method: "POST", credentials: "same-origin", body });
+  } else {
+    response = await fetch("/api/refs", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(fields) });
+  }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.ref) throw new Error((data && data.error) || `HTTP ${response.status}`);
+  await loadSavedRefs(true);
+  return data.ref;
+}
+
+async function activateSavedRef(ref) {
+  await ensureRunpodComposer();
+  selectedSavedRef = ref;
+  drawPending();
+  setStatus(`Reference "${ref.label}" loaded. Write the scene and send.`);
+  const box = $("message");
+  if (box) box.focus();
+}
+
+async function mediaUseAsRef(button) {
+  const url = button.dataset.refUrl || "";
+  const name = button.dataset.refName || "reference.png";
+  try {
+    setStatus("Loading reference…");
+    const response = await fetch(url, { credentials: "same-origin" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const blob = await response.blob();
+    const file = new File([blob], name, { type: blob.type || "image/png" });
+    await ensureRunpodComposer();
+    selectedSavedRef = null;
+    addPending([file]);
+    setStatus("Reference loaded in the composer. Write the scene and send (Save Ref keeps it for later).");
+    const box = $("message");
+    if (box) box.focus();
+  } catch (error) {
+    setStatus(`Could not load reference: ${error.message || error}`, true);
+  }
+}
+
+async function mediaSaveAsRef(button) {
+  const name = button.dataset.refName || "reference.png";
+  const suggestion = defaultRefLabel({ name });
+  const answer = window.prompt("Name this reference (e.g. greta, sophie, trump):", suggestion);
+  if (answer === null) return;
+  const label = String(answer || "").trim();
+  const path = button.dataset.mediaSaveRef || "";
+  const fields = button.dataset.refOutput === "1"
+    ? { media: path, label }
+    : { library_path: path, agent: button.dataset.refAgent || "runpod-expert", label };
+  try {
+    setStatus("Saving reference…");
+    let ref;
+    try {
+      ref = await postSavedRef(fields);
+    } catch (error) {
+      const response = await fetch(button.dataset.refUrl || "", { credentials: "same-origin" });
+      if (!response.ok) throw error;
+      const blob = await response.blob();
+      ref = await postSavedRef({ label }, new File([blob], name, { type: blob.type || "image/png" }));
+    }
+    savedRefsOpen = true;
+    drawSavedRefsBar();
+    if (infoState.tab === "media") loadInfo().catch(() => {});
+    setStatus(`Saved ref "${ref.label}". Use it with "use ref ${ref.label}" or from Refs.`);
+  } catch (error) {
+    setStatus(`Could not save reference: ${error.message || error}`, true);
+  }
+}
+
+document.addEventListener("click", async (event) => {
+  const target = event.target;
+  if (!target || !target.closest) return;
+  const useBtn = target.closest("[data-media-use-ref]");
+  if (useBtn) { event.preventDefault(); event.stopPropagation(); await mediaUseAsRef(useBtn); return; }
+  const saveBtn = target.closest("[data-media-save-ref]");
+  if (saveBtn) { event.preventDefault(); event.stopPropagation(); await mediaSaveAsRef(saveBtn); return; }
+  const uploadBtn = target.closest("[data-media-upload-ref]");
+  if (uploadBtn) {
+    const input = uploadBtn.parentElement && uploadBtn.parentElement.querySelector("[data-media-upload-input]");
+    if (input) input.click();
+    return;
+  }
+  const delBtn = target.closest("[data-media-del-ref]");
+  if (delBtn) {
+    event.stopPropagation();
+    const id = delBtn.dataset.mediaDelRef;
+    const ref = savedRefsCache.find((item) => item.id === id);
+    if (!window.confirm(`Delete saved ref "${ref ? ref.label : id}"?`)) return;
+    try {
+      await api(`/api/refs/${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (selectedSavedRef && selectedSavedRef.id === id) selectedSavedRef = null;
+      await loadSavedRefs(true);
+      drawPending();
+      if (infoState.tab === "media") loadInfo().catch(() => {});
+    } catch (error) {
+      setStatus(`Could not delete reference: ${error.message || error}`, true);
+    }
+    return;
+  }
+  const pick = target.closest("[data-media-pick-ref]");
+  if (pick) {
+    const ref = savedRefsCache.find((item) => item.id === pick.dataset.mediaPickRef);
+    if (ref) await activateSavedRef(ref);
+  }
+});
+
+document.addEventListener("change", async (event) => {
+  const input = event.target;
+  if (!input || !input.matches || !input.matches("[data-media-upload-input]")) return;
+  const file = input.files && input.files[0];
+  input.value = "";
+  if (!file) return;
+  const answer = window.prompt("Name this reference (e.g. greta, sophie, trump):", defaultRefLabel(file));
+  if (answer === null) return;
+  try {
+    const ref = await postSavedRef({ label: String(answer || "").trim() }, file);
+    drawSavedRefsBar();
+    if (infoState.tab === "media") loadInfo().catch(() => {});
+    setStatus(`Saved ref "${ref.label}".`);
+  } catch (error) {
+    setStatus(`Could not save reference: ${error.message || error}`, true);
+  }
+});
 
 function addPending(list) {
   const known = new Set(pendingFiles.map(fileKey));
@@ -2686,17 +5211,255 @@ function addPending(list) {
   drawPending();
 }
 
-function setStatus(text, failed) {
+let statusHoldOwner = "";
+{
+  // Held status ("Stopped", "Failed: ...") belongs to the bot where it happened.
+  let legacyHold = "";
+  Object.defineProperty(globalThis, "statusHold", {
+    configurable: true,
+    get() { return state.current ? agentSlot(state.current).statusHold : legacyHold; },
+    set(v) { if (state.current) agentSlot(state.current).statusHold = v || ""; else legacyHold = v || ""; },
+  });
+}
+{
+  // state.liveStep / state.synth / state.liveApproval always read & write the CURRENT bot's slot.
+  let legacyStep = null, legacySynth = null, legacyApproval = null;
+  Object.defineProperty(state, "liveStep", {
+    configurable: true,
+    get() { return state.current ? agentSlot(state.current).liveStep : legacyStep; },
+    set(v) { if (state.current) agentSlot(state.current).liveStep = v || null; else legacyStep = v || null; },
+  });
+  Object.defineProperty(state, "synth", {
+    configurable: true,
+    get() { return state.current ? agentSlot(state.current).synth : legacySynth; },
+    set(v) { if (state.current) agentSlot(state.current).synth = v || null; else legacySynth = v || null; },
+  });
+  Object.defineProperty(state, "liveApproval", {
+    configurable: true,
+    get() { return state.current ? agentSlot(state.current).liveApproval : legacyApproval; },
+    set(v) { if (state.current) agentSlot(state.current).liveApproval = v || null; else legacyApproval = v || null; },
+  });
+}
+
+function holdStatus(text, agentId) {
+  const owner = agentId || statusHoldOwner || state.current;
+  if (owner && owner !== state.current) {
+    agentSlot(owner).statusHold = text;
+    agentSlot(owner).liveStep = null;
+    agentSlot(owner).liveApproval = null;
+    return;
+  }
+  statusHold = text;
+  state.liveStep = null;
+  state.liveApproval = null;
+  stopLiveStatus();
+  setStatus(text, true, "end");
+}
+
+function releaseStatus() {
+  statusHold = "";
+}
+
+let lastStatusArgs = ["", false, ""];
+function refreshStatusIndicator() {
   const box = $("send-status");
   if (!box) return;
-  box.hidden = !text;
-  box.classList.toggle("is-error", Boolean(failed));
+  const synthActiveNow = Boolean(synthInCurrentScope(state.synth) && state.synth.active);
+  if (box.hidden && synthActiveNow) {
+    box.hidden = false;
+    const lbl = $("send-status-text");
+    if (lbl && !lbl.textContent.trim()) lbl.textContent = "RunPod: generating…";
+  }
+  if (box.hidden) return;
+  const dotsEl = box.querySelector(".dots");
+  const gridEl = box.querySelector(".grid-loader--status");
+  if (!dotsEl || !gridEl) return;
+  const [text, failed, tone] = lastStatusArgs;
+  const synthVisible = Boolean(state.synth && state.synth.active);
+  const synthActive = Boolean(synthInCurrentScope(state.synth) && state.synth.active);
+  const useGrid = (Boolean(text) && !failed && tone !== "end" && !box.classList.contains("is-error")) || synthActive;
+  dotsEl.hidden = useGrid;
+  gridEl.hidden = !useGrid;
+}
+
+/* Clean up raw run errors (e.g. Python urllib "HTTP Error 524: <none>") for display. */
+function formatErrorText(raw) {
+  let text = String(raw == null ? "" : raw);
+  text = text.replace(/&lt;\s*none\s*&gt;/gi, "<none>");
+  text = text.replace(/:\s*(?:<\s*none\s*>|none)\s*$/i, "");
+  text = text.replace(/:\s*$/, "");
+  const gatewayMessages = {
+    524: "Request timed out (model took too long to respond; try a smaller batch)",
+    504: "Gateway timeout",
+    502: "Bad gateway (upstream unavailable)",
+    503: "Service temporarily unavailable",
+    500: "Internal server error",
+    429: "Rate limit reached",
+  };
+  text = text.replace(/(^|Failed:\s*)HTTP Error (\d{3})\s*(?::\s*(.*))?$/i, (whole, lead, code, rest) => {
+    const detail = String(rest || "").trim();
+    const mapped = gatewayMessages[Number(code)];
+    if (mapped && (!detail || /^<?\s*none\s*>?$/i.test(detail))) return lead + "HTTP " + code + " \u2014 " + mapped;
+    if (!detail) return lead + "HTTP " + code;
+    return lead + "HTTP " + code + ": " + detail;
+  });
+  return text;
+}
+
+function isFailureStatusText(text) {
+  return /^\s*Failed:/i.test(String(text || ""));
+}
+
+function setStatus(text, failed, tone) {
+  lastStatusArgs = [text, failed, tone];
+  if (statusHold && tone !== "end") return;
+  const box = $("send-status");
+  if (!box) return;
+  const synthActiveStatus = Boolean(synthInCurrentScope(state.synth) && state.synth.active);
+  box.hidden = !text && !synthActiveStatus;
+  if (!text && synthActiveStatus) text = "RunPod: generating…";
+  box.classList.toggle("is-error", Boolean(failed) && tone !== "end");
+  box.classList.toggle("is-end", tone === "end");
+  box.classList.toggle("is-failed", tone === "end" && isFailureStatusText(text));
+  const dotsEl = box.querySelector(".dots");
+  const gridEl = box.querySelector(".grid-loader--status");
+  if (dotsEl && gridEl) {
+    const synthVisible = Boolean(state.synth && state.synth.active);
+    const synthActive = Boolean(synthInCurrentScope(state.synth) && state.synth.active);
+  const useGrid = (Boolean(text) && !failed && tone !== "end" && !box.classList.contains("is-error")) || synthActive;
+    dotsEl.hidden = useGrid;
+    gridEl.hidden = !useGrid;
+  }
+  box.classList.toggle("is-stall", tone === "stall");
   const label = $("send-status-text");
-  if (label) label.textContent = text || "";
+  if (label) label.textContent = (failed || tone === "end" ? formatErrorText(text) : text) || "";
   const retry = $("send-retry");
   if (retry) retry.hidden = !(failed && lastRetry);
   const fix = $("send-fix-now");
   if (fix) fix.hidden = !(failed && lastFix);
+}
+
+function choiceLabel(choice) {
+  const labels = {
+    once: "Allow once",
+    session: "Allow for this session",
+    always: "Always allow",
+    deny: "Deny",
+    approve: "Allow once",
+  };
+  const key = String(choice || "").toLowerCase();
+  if (labels[key]) return labels[key];
+  const words = key.replace(/[_-]+/g, " ").trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : "Choose";
+}
+
+function approvalLeft(approval) {
+  const end = Number(approval.expires) || Date.now() + (Number(approval.timeout) || 300) * 1000;
+  const seconds = Math.max(0, Math.round((end - Date.now()) / 1000));
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function approvalChoices(approval) {
+  const offered = new Set((approval.choices || []).map((item) => String(item).toLowerCase()));
+  const choices = ["once"];
+  if (offered.has("session")) choices.push("session");
+  choices.push("always", "deny");
+  return choices;
+}
+
+function approvalCardHtml(approval) {
+  if (!approval) return "";
+  const choices = approvalChoices(approval);
+  const buttons = choices
+    .map((choice) => {
+      const primary = choice === "once" || choice === "approve" ? " is-primary" : "";
+      return `<button type="button" class="${primary.trim()}" data-approval-choice="${escapeHtml(choice)}">${escapeHtml(choiceLabel(choice))}</button>`;
+    })
+    .join("");
+  return `<aside class="approval-card" data-approval-run="${escapeHtml(approval.run_id || "")}"><p>${escapeHtml(approval.summary || "This action needs approval.")}</p><p class="hint" data-approval-left>Time left ${approvalLeft(approval)}</p><div class="approval-actions">${buttons}</div></aside>`;
+}
+
+let liveStatusTimer = 0;
+function genericPhase(step) {
+  return Boolean(step) && (step.phase === "thinking" || step.phase === "analyzing");
+}
+
+function acceptLiveStep(previous, incoming) {
+  if (!incoming) return previous || null;
+  if (!previous) return { ...incoming, shown_at: Date.now() / 1000 };
+  if (incoming.tool_phase === "completed" || incoming.tool_phase === "failed") {
+    return { ...previous, tool_phase: incoming.tool_phase, event_at: incoming.event_at || previous.event_at, model: incoming.model || previous.model };
+  }
+  const specific = previous.phase === "tool" || previous.phase === "notice" || previous.phase === "approval";
+  if (genericPhase(incoming) && specific) return { ...previous, elapsed: incoming.elapsed ?? previous.elapsed };
+  if (previous.phase === "notice" && incoming.phase === "notice" && Number(previous.started_at)) {
+    const inc = Number(incoming.started_at) || Number(previous.started_at);
+    incoming = { ...incoming, started_at: Math.min(Number(previous.started_at), inc) };
+  }
+  if (incoming.label === previous.label && incoming.phase === previous.phase) {
+    return { ...previous, ...incoming, shown_at: previous.shown_at };
+  }
+  return { ...previous, ...incoming, shown_at: Date.now() / 1000 };
+}
+
+function liveStatusBelongsElsewhere() {
+  const running = activeChats[state.current];
+  return Boolean(running && !chatViewIsVisible(running));
+}
+function paintLiveStatus() {
+  if (liveStatusBelongsElsewhere()) return;
+  if (statusHold || !state.liveStep) return;
+  const quiet = state.liveStep.event_at ? Date.now() / 1000 - Number(state.liveStep.event_at) : 0;
+  if (state.liveStep.phase === "notice") {
+    const limit = state.liveStep.finalNotice ? 12 : 60;
+    if (quiet >= limit) {
+      state.liveStep = null;
+      setStatus("");
+      if (!currentChat()) stopLiveStatus();
+      drawAgents();
+      return;
+    }
+  }
+  const approval = Boolean(state.liveApproval) || state.liveStep.phase === "approval";
+  const stalled = !approval && state.liveStep.phase === "tool" && quiet >= 45;
+  setStatus(approval ? "Waiting for approval" : phaseLabel(state.liveStep), false, stalled ? "stall" : "");
+  const chat = currentChat();
+  if (!approval && quiet >= 600 && chat && !chat.timedOut) {
+    chat.timedOut = true;
+    holdStatus("Stopped — no progress for 10 min");
+    chat.abort.abort();
+  }
+  const left = document.querySelector("[data-approval-left]");
+  if (left && state.liveApproval) left.textContent = `Time left ${approvalLeft(state.liveApproval)}`;
+}
+function armLiveStatus() {
+  if (liveStatusTimer) return;
+  liveStatusTimer = window.setInterval(paintLiveStatus, 400);
+}
+function stopLiveStatus() {
+  if (!liveStatusTimer) return;
+  window.clearInterval(liveStatusTimer);
+  liveStatusTimer = 0;
+}
+
+function toolStatusText(name) {
+  const key = String(name || "").trim().toLowerCase();
+  const labels = {
+    runpod_status: "Checking RunPod status…",
+    runpod_start: "Starting RunPod pod…",
+    runpod_stop: "Stopping RunPod pod…",
+    runpod_ssh_exec: "Running command on RunPod…",
+    runpod_generate_image: "Generating image on RunPod…",
+    runpod_generate_video: "Generating video on RunPod…",
+    terminal: "Running command…",
+    shell: "Running command…",
+    execute_code: "Running command…",
+    web_search: "Searching the web…",
+    search: "Searching the web…",
+    read_file: "Reading files…",
+  };
+  return labels[key] || "";
 }
 
 function phaseLabel(data) {
@@ -2722,16 +5485,39 @@ function phaseLabel(data) {
   if (data.phase === "cancelled") {
     return `Stopped.`;
   }
+  if ((data.phase === "notice" || data.label) && data.label && !/^(Thinking|Analyzing|Typing)\b/.test(data.label)) {
+    const started = Number(data.started_at) || Number(data.event_at) || 0;
+    const waited = started ? Math.max(0, Math.round(Date.now() / 1000 - started)) : 0;
+    return waited ? `${data.label} · ${formatSynthElapsed(waited)}` : data.label;
+  }
+  const quiet = data.event_at ? Date.now() / 1000 - Number(data.event_at) : 0;
+  if (data.phase === "tool" && (data.tool || data.detail) && quiet >= 45) {
+    return `No progress for ${Math.round(quiet)}s — waiting on ${data.tool || data.detail}`;
+  }
+  if (data.phase === "approval") {
+    return `Waiting for approval${data.tool ? ` · ${data.tool}` : ""}`;
+  }
+  if (data.phase === "tool" && (data.tool || data.detail)) {
+    const name = data.tool || data.detail;
+    const started = Number(data.started) || Number(data.event_at) || Date.now() / 1000;
+    const elapsed = Math.max(0, Date.now() / 1000 - started);
+    const shown = elapsed < 10 ? `${elapsed.toFixed(1)}s` : `${Math.round(elapsed)}s`;
+    const mapped = toolStatusText(name);
+    if (mapped) return `${mapped} · ${shown}`;
+    const verb = String(name).startsWith("execute_") ? "Running" : "Calling";
+    return `${verb} ${name} · ${shown}`;
+  }
   const words = { thinking: "Thinking", analyzing: "Analyzing", typing: "Typing" };
   return `${words[data.phase] || "Thinking"}…${extra}`;
 }
 
-function uploadPending(files, onProgress, runId) {
+function uploadPending(files, onProgress, runId, agentId) {
+  const uploadAgent = agentId || state.current;
   const body = new FormData();
-  body.append("session", sessionKey());
+  body.append("session", agentId ? `panel:${agentId}` : sessionKey());
   if (state.model) body.append("model", state.model);
   for (const file of files) body.append("file", file, file.name);
-  const query = new URLSearchParams({ agent: state.current });
+  const query = new URLSearchParams({ agent: uploadAgent });
   if (runId) query.set("run", runId);
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -2782,14 +5568,45 @@ $("message").addEventListener("keydown", (event) => {
   }
 });
 
-async function sendComposerMessage(text, files) {
+// --- Per-bot chat rows: a running chat writes into its OWN bot's rows, never into whatever bot is on screen ---
+function chatConv(chat) {
+  return String((chat && chat.conversation) || "");
+}
+function chatViewIsVisible(chat) {
+  return Boolean(chat && chat.agent) && chat.agent === state.current
+    && chatConv(chat) === String(state.conversation || "");
+}
+function readChatRows(chat) {
+  if (chatViewIsVisible(chat)) return chatHistory();
+  const key = viewScopeKey(chat.agent, chatConv(chat));
+  if (Array.isArray(scopeTranscripts[key])) return scopeTranscripts[key].slice();
+  if (Array.isArray(state.transcriptCache[chat.agent])) return state.transcriptCache[chat.agent].slice();
+  return [];
+}
+function writeChatRows(chat, rows, { preserveScroll = false } = {}) {
+  const next = Array.isArray(rows) ? rows : [];
+  if (!chat || !chat.agent) return;
+  scopeTranscripts[viewScopeKey(chat.agent, chatConv(chat))] = next.slice();
+  if (!chatConv(chat)) state.transcriptCache[chat.agent] = next.slice();
+  if (chatViewIsVisible(chat)) {
+    state.transcript = next;
+    drawTranscript({ preserveScroll });
+  }
+}
+function chatIsVisibleAgent(chat) {
+  return Boolean(chat && chat.agent) && chat.agent === state.current;
+}
+
+async function sendComposerMessage(text, files, options = {}) {
   let trimmed = (text || "").trim();
   const armed = $("swarm-arm")?.getAttribute("aria-pressed") === "true";
   const councilOn = $("council-arm")?.getAttribute("aria-pressed") === "true";
   if (armed && trimmed && !trimmed.toLowerCase().startsWith("/swarm")) trimmed = `/swarm ${trimmed}`;
   if (councilOn && trimmed && !trimmed.toLowerCase().startsWith("/council")) trimmed = `/council ${trimmed}`;
   const attachments = (files || []).slice();
-  if ((!trimmed && !attachments.length) || $("send").disabled || activeChat) return;
+  const optionSavedRef = options && options.savedRef && options.savedRef.id ? options.savedRef : null;
+  const savedRefForTurn = optionSavedRef || (isRunpodComposer() && selectedSavedRef && !attachments.some(isImageAttachment) ? selectedSavedRef : null);
+  if ((!trimmed && !attachments.length && !savedRefForTurn) || $("send").disabled) return;
   if (armed && $("swarm-arm")) {
     $("swarm-arm").setAttribute("aria-pressed", "false");
     if ($("message")) $("message").placeholder = "Message";
@@ -2802,41 +5619,91 @@ async function sendComposerMessage(text, files) {
     const menu = $("council-menu");
     if (menu) menu.hidden = true;
   }
-  if (state.conversation) {
+  const live = activeChats[state.current];
+  if (live && !live.stopping && !chatViewIsVisible(live) && !(options && options.continuation)) {
+    setStatus("Another chat of this bot is still generating. Wait for it to finish.", true);
+    return;
+  }
+  const decision = HerdzIntake.classifyIntake({
+    active: Boolean(live && !live.stopping),
+    text: trimmed,
+    files: savedRefForTurn ? attachments.concat([{ savedRef: savedRefForTurn.id }]) : attachments,
+    swarm: Boolean(swarmPick) || Boolean(live && live.kind === "swarm"),
+    council: Boolean(councilPick) || Boolean(live && live.kind === "council"),
+    runKind: live ? live.kind : "chat",
+  });
+  if (decision.action === "steer" || decision.action === "queue") {
+    await foldIntoLiveRun(live, trimmed, attachments, decision, savedRefForTurn);
+    if (attachments.length) {
+      pendingFiles.splice(0, pendingFiles.length, ...pendingFiles.filter((file) => !attachments.includes(file)));
+      for (const file of attachments) attachUploading.delete(file);
+      drawPending();
+    }
+    return;
+  }
+  releaseStatus();
+  if (state.conversation && !isManagedConversation()) {
+    stashVisibleTranscript();
     state.conversation = "";
-    const cached = state.transcriptCache[state.current];
+    viewEpoch += 1;
+    const cached = cachedScopeTranscript(state.current, "");
     state.transcript = Array.isArray(cached) ? cached.slice() : [];
     updateConvLabel(true);
+    lastViewScopeKey = viewScopeKey();
+    syncComposerScope();
   }
   const shown = [trimmed, attachments.length ? attachments.map((file) => file.name).join(", ") : ""].filter(Boolean).join("\n");
+  const turnInputImages = userTurnInputImages(attachments, savedRefForTurn);
   const prior = chatHistory();
   const savedMessage = text;
   const savedFiles = attachments.slice();
-  lastRetry = { message: savedMessage, files: savedFiles };
+  lastRetry = { message: savedMessage, files: savedFiles, savedRef: savedRefForTurn };
+  for (const file of attachments) attachUploading.add(file);
+  pendingFiles.splice(0, pendingFiles.length);
+  if (savedRefForTurn) selectedSavedRef = null;
+  drawPending();
   const progress = (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}`).replace(/-/g, "").slice(0, 32);
-  state.transcript = prior.concat([
-    { role: "user", text: shown, local: true },
-    { role: "assistant", text: "", pending: true, run_id: progress },
-  ]);
+  const continuation = Boolean(options && options.continuation);
+  state.transcript = prior.concat(
+    continuation
+      ? [{ role: "assistant", text: "", pending: true, run_id: progress }]
+      : [
+          { role: "user", text: shown, local: true, input_images: turnInputImages },
+          { role: "assistant", text: "", pending: true, run_id: progress },
+        ],
+  );
   resetComposerField();
   drawTranscript();
   scrollTranscriptToEnd();
-  $("send").disabled = true;
   setComposerBusy(true);
+  clearSynthStopped(state.current);
+  state.liveApproval = null;
+  state.liveStep = { phase: "thinking", event_at: Date.now() / 1000, model: state.model };
+  state.synth = null;
+  if (!continuation) { startSynthForRequest(state.current, trimmed, attachments); }
+  armLiveStatus();
   setStatus(attachments.length ? `Uploading ${attachments.length} ${attachments.length === 1 ? "file" : "files"}…` : "Thinking…");
   const abort = new AbortController();
   const startedAt = Date.now();
   const stop = { done: false };
-  activeChat = {
+  const chat = {
     agent: state.current,
+    priorRows: null,
     progress,
     abort,
     startedAt,
     stopping: false,
+    kind: swarmPick ? "swarm" : councilPick ? "council" : "chat",
+    continuation: [],
+    conversation: isManagedConversation() ? state.conversation : "",
+    pendingSteer: [],
+    steerChain: Promise.resolve(),
     endWatch: () => {
       stop.done = true;
     },
   };
+  chat.priorRows = prior.slice();
+  activeChats[state.current] = chat;
   syncTranscriptCache();
   drawAgents();
   infoState.runFocus = progress;
@@ -2851,47 +5718,93 @@ async function sendComposerMessage(text, files) {
         progressErrors = 0;
         if (stop.done) return;
         if (data.phase) {
-          const elapsed = Number(data.elapsed);
-          const label = phaseLabel({
-            ...data,
-            elapsed: elapsed > 0 ? elapsed : Math.round((Date.now() - startedAt) / 100) / 10,
-          });
-          setStatus(label);
-          patchPendingAssistant(label);
+          const slot = agentSlot(chat.agent);
+          const previous = Number((slot.liveStep && slot.liveStep.event_at) || 0);
+          const incoming = Number(data.event_at) || previous;
+          slot.liveStep = acceptLiveStep(slot.liveStep, { ...data, event_at: incoming || Date.now() / 1000, model: chatModel });
+          if (data.approval && data.approval.run_id) {
+            slot.liveApproval = slot.liveApproval && slot.liveApproval.run_id === data.approval.run_id
+              ? slot.liveApproval
+              : { ...data.approval, expires: Date.now() + (Number(data.approval.timeout) || 300) * 1000 };
+          }
+          if (chatViewIsVisible(chat)) paintLiveStatus();
+          if (data.partial) patchPendingText(mergeStreamText("", String(data.partial)), chat);
+          if (Array.isArray(data.pending_steer) && data.pending_steer.length) chat.pendingSteer = data.pending_steer.slice();
         }
       } catch (error) {
         if (stop.done) return;
         progressErrors += 1;
-        if (progressErrors < 8) {
-          setStatus(`Still working… (${Math.round((Date.now() - startedAt) / 1000)}s)`);
-          continue;
-        }
-        setStatus(`Still working… check connection (${Math.round((Date.now() - startedAt) / 1000)}s)`);
+        if (agentSlot(chat.agent).statusHold) continue;
+        if (progressErrors < 6) continue;
+        if (chatViewIsVisible(chat)) setStatus("Still working…");
       }
     }
   })();
   try {
     let staged = "";
     if (attachments.length) {
-      const uploaded = await uploadPending(attachments, (ratio) => drawPending(ratio), progress);
+      const uploaded = await uploadPending(attachments, (ratio) => drawPending(ratio), progress, chat.agent);
       staged = uploaded.id;
       const images = Number(uploaded.images) || 0;
-      setStatus(images ? `Preparing ${images} ${images === 1 ? "image" : "images"}…` : "Reading files…");
+      if (chatViewIsVisible(chat)) setStatus(images ? `Preparing ${images} ${images === 1 ? "image" : "images"}…` : "Reading files…");
     }
     const chatModel = state.model;
-    const data = await apiChat({
-      agent: state.current,
-      message: trimmed,
-      session: sessionKey(),
-      model: chatModel,
-      staged,
-      progress,
-      qa: Boolean(state.agentModels.qa_enabled),
-      council: councilPick,
-      swarm: swarmPick,
-    }, { signal: abort.signal });
+    const data = await postChat(
+      {
+        agent: chat.agent,
+        message: trimmed,
+        session: `panel:${chat.agent}`,
+        conversation: chatConv(chat),
+        model: chatModel,
+        staged,
+        saved_ref: savedRefForTurn ? savedRefForTurn.id : "",
+        progress,
+        qa: Boolean(state.agentModels.qa_enabled),
+        council: councilPick,
+        swarm: swarmPick,
+        stream: true,
+      },
+      {
+        signal: abort.signal,
+        onDelta: (text) => {
+          patchPendingText(text, chat);
+          const slot = agentSlot(chat.agent);
+          if (!slot.liveApproval) {
+            slot.liveStep = acceptLiveStep(slot.liveStep, { phase: "typing", label: "Typing", event_at: Date.now() / 1000, model: chatModel });
+            if (chatViewIsVisible(chat)) paintLiveStatus();
+          }
+        },
+        onStatus: (payload) => {
+          const slot = agentSlot(chat.agent);
+          slot.liveStep = acceptLiveStep(slot.liveStep, { ...payload, model: chatModel, event_at: payload.event_at || Date.now() / 1000 });
+          if (chatViewIsVisible(chat)) paintLiveStatus();
+        },
+        onApproval: (payload) => {
+          const slot = agentSlot(chat.agent);
+          slot.liveApproval = { ...payload, expires: Date.now() + (Number(payload.timeout) || 300) * 1000 };
+          slot.liveStep = { phase: "approval", tool: payload.tool || "", event_at: Date.now() / 1000, model: chatModel };
+          if (chatViewIsVisible(chat)) drawTranscript({ preserveScroll: true });
+          if (chatViewIsVisible(chat)) paintLiveStatus();
+        },
+        onSteer: (payload) => {
+          const pending = payload && payload.pending_steer;
+          if (Array.isArray(pending) && pending.length) chat.pendingSteer = pending.slice();
+        },
+      },
+    );
+    if (Array.isArray(data.pending_steer) && data.pending_steer.length) chat.pendingSteer = data.pending_steer.slice();
     stop.done = true;
-    setStatus("");
+    {
+      const slot = agentSlot(chat.agent);
+      slot.liveApproval = null;
+      slot.liveStep = null;
+      slot.statusHold = "";
+      slot.synth = null;
+    }
+    if (chatViewIsVisible(chat)) {
+      releaseStatus();
+      setStatus("");
+    }
     const runId = data.run_id || progress || "";
     const turnPatch = {
       shown,
@@ -2903,32 +5816,29 @@ async function sendComposerMessage(text, files) {
       served_provider: data.served_provider,
       cost: data.cost,
     };
-    state.transcript = ensureTranscriptTurn(chatHistory(), turnPatch);
-    syncTranscriptCache();
-    drawTranscript();
-    scrollTranscriptToEnd();
-    drawQaArm();
-    pendingFiles.splice(0, pendingFiles.length);
-    $("message").value = "";
-    growMessage();
-    drawPending();
-    showModel(data.model || chatModel || state.model);
+    writeChatRows(chat, ensureTranscriptTurn(readChatRows(chat), turnPatch));
+    if (chatViewIsVisible(chat)) scrollTranscriptToEnd();
+    if (chatViewIsVisible(chat)) {
+      drawQaArm();
+      showModel(data.model || chatModel || state.model);
+    }
     async function refreshTranscriptFromServer() {
-      if (activeChat && activeChat.progress && activeChat.progress !== runId) return;
-      await loadTranscript({ preserveLocal: true });
-      if (activeChat && activeChat.progress && activeChat.progress !== runId) return;
-      if (runId) {
-        const row = chatHistory().find((item) => item.role === "assistant" && item.run_id === runId);
-        if (row?.id && (row.text || "").trim()) {
-          state.transcript = chatHistory();
-          drawTranscript();
-          scrollTranscriptToEnd();
-          return;
-        }
+      const reqEpoch = viewEpoch;
+      let data2;
+      try {
+        const convQueryPart = chatConv(chat) ? "&session=" + encodeURIComponent(chatConv(chat)) : "";
+        data2 = await api(`/api/transcript?agent=${encodeURIComponent(chat.agent)}&limit=120${convQueryPart}`);
+      } catch (error) {
+        return;
       }
-      state.transcript = ensureTranscriptTurn(chatHistory(), turnPatch);
-      drawTranscript();
-      scrollTranscriptToEnd();
+      const serverRows = filterDeletedRowsFor(chat.agent, (data2 && data2.messages) || []);
+      const localRows = readChatRows(chat);
+      let rows = mergeTranscriptRows(serverRows, localRows);
+      const row = runId ? rows.find((item) => item.role === "assistant" && item.run_id === runId) : null;
+      if (!(row?.id && (row.text || "").trim())) rows = ensureTranscriptTurn(rows, turnPatch);
+      rows = filterDeletedRowsFor(chat.agent, rows);
+      writeChatRows(chat, rows);
+      if (chatViewIsVisible(chat) && reqEpoch === viewEpoch) scrollTranscriptToEnd();
     }
     await refreshTranscriptFromServer();
     window.setTimeout(refreshTranscriptFromServer, 2500);
@@ -2940,54 +5850,165 @@ async function sendComposerMessage(text, files) {
     ) {
       pollTranscriptForStudyExport(data.message_id || "", turnPatch, 0);
     }
-    bumpAgent(state.current);
-    lastRetry = null;
-    lastFix = null;
-    if (activeChat?.agent) delete state.transcriptCache[activeChat.agent];
+    bumpAgent(chat.agent);
+    if (chat.agent === state.current) scheduleConvTitleRefresh();
+    refreshUsageToday().catch(() => {});
+    if (chatViewIsVisible(chat)) {
+      lastRetry = null;
+      lastFix = null;
+    }
     refreshRunLogIfOpen();
   } catch (error) {
     if (error && error.name === "AbortError") {
-      if (!activeChat?.stopping) setStatus("Stopped — the run ended.", true);
-      const recovered = await tryRecoverCompletedReply(shown, prior);
-      if (!recovered) {
-        state.transcript = prior.concat([{ role: "user", text: shown }]);
-        drawTranscript();
+      if (chat.timedOut) {
+        const reason = HerdzIntake.finalRunStatus("", "timeout");
+        holdStatus(reason, chat.agent);
+        writeChatRows(chat, prior.concat([{ role: "user", text: shown, input_images: turnInputImages }, { role: "error", text: reason }]));
+        return;
+      }
+      const recovered = await tryRecoverCompletedReply(shown, prior, chat);
+      if (recovered) {
+        if (chatViewIsVisible(chat)) {
+          releaseStatus();
+          setStatus("");
+        } else {
+          agentSlot(chat.agent).statusHold = "";
+        }
+      } else {
+        holdStatus(chat.stopping ? "Stopped" : "Interrupted", chat.agent);
+        if (chat.stopping) markSynthStopped(chat.agent);
+        writeChatRows(chat, prior.concat([{ role: "user", text: shown, input_images: turnInputImages }]));
       }
       return;
     }
-    const recovered = await tryRecoverCompletedReply(shown, prior);
+    const recovered = await tryRecoverCompletedReply(shown, prior, chat);
     if (recovered) {
-      setStatus("");
-      lastRetry = null;
-      lastFix = null;
+      if (chatViewIsVisible(chat)) {
+        releaseStatus();
+        setStatus("");
+        lastRetry = null;
+        lastFix = null;
+      } else {
+        agentSlot(chat.agent).statusHold = "";
+      }
       return;
     }
-    state.transcript = prior;
-    $("message").value = savedMessage;
-    pendingFiles.splice(0, pendingFiles.length, ...savedFiles);
-    growMessage();
-    drawPending();
-    const reason = error.message || "Message was not sent";
+    if (chatViewIsVisible(chat)) {
+      $("message").value = savedMessage;
+      pendingFiles.splice(0, pendingFiles.length, ...savedFiles);
+      if (savedRefForTurn && !selectedSavedRef) selectedSavedRef = savedRefForTurn;
+      growMessage();
+      drawPending();
+    } else if (chatViewIsVisible(chat)) {
+      const key = composerScopeOf(chat.agent, chatConv(chat));
+      const prev = composerScopes[key] || { draft: "", files: [], ref: null };
+      composerScopes[key] = { draft: prev.draft || savedMessage, files: prev.files && prev.files.length ? prev.files : savedFiles, ref: prev.ref || savedRefForTurn || null };
+    }
+    const reason = HerdzIntake.finalRunStatus(error.message || "the run failed", "failed");
     const suggestions =
       error.data && error.data.code === "model_unavailable" && Array.isArray(error.data.suggestions)
         ? error.data.suggestions
         : [];
-    lastFix = { error: reason, hint: errorFixHint(reason), task: savedMessage, files: savedFiles };
-    setStatus(reason, true);
-    state.transcript = prior.concat([{ role: "error", text: reason, modelSuggestions: suggestions }]);
+    if (chatIsVisibleAgent(chat)) lastFix = { error: reason, hint: errorFixHint(reason), task: savedMessage, files: savedFiles };
+    holdStatus(reason, chat.agent);
+    writeChatRows(chat, prior.concat([{ role: "error", text: reason, modelSuggestions: suggestions }]));
     refreshRunLogIfOpen();
   } finally {
     stop.done = true;
+    stopLiveStatus();
+    if (chat.stopping) {
+      const stoppedSlot = agentSlot(chat.agent);
+      stoppedSlot.synth = null;
+      stoppedSlot.batchTotal = 0;
+      stoppedSynthAgents[chat.agent] = stoppedSynthAgents[chat.agent] || Date.now() / 1000;
+    }
+    if (agentSlot(state.current).liveStep || (state.synth && state.synth.active)) armLiveStatus();
     stopRunLogPolling();
     await watch;
-    activeChat = null;
+    const follow = HerdzIntake.continuationText(chat.continuation.map((text) => ({ text, continuation: true })), [
+      ...(dataPending(chat)),
+    ]);
+    delete activeChats[chat.agent];
+    for (const file of savedFiles) attachUploading.delete(file);
+    pruneAttachPreviews();
     drawAgents();
-    setComposerBusy(false);
-    $("send").disabled = false;
-    const statusBox = $("send-status");
-    if (statusBox && !statusBox.classList.contains("is-error")) setStatus("");
-    drawTranscript();
+    if (!currentChat() || !chatViewIsVisible(activeChats[state.current] || chat)) syncConvBusy();
+    if (chat.stopping && chatViewIsVisible(chat)) {
+      syncConvBusy();
+      drawTranscript({ preserveScroll: true });
+    }
+    if (chatViewIsVisible(chat)) {
+      const statusBox = $("send-status");
+      if (!statusHold && statusBox && !statusBox.classList.contains("is-error") && !statusBox.classList.contains("is-end")) setStatus("");
+      drawTranscript();
+    } else if (!agentSlot(chat.agent).statusHold) {
+      const slot = agentSlot(chat.agent);
+      if (slot.liveStep && slot.liveStep.phase !== "notice") slot.liveStep = null;
+    }
+    const queuedFiles = chat.continuationFiles || [];
+    const queuedSavedRef = chat.continuationSavedRef || null;
+    chat.continuationSavedRef = null;
+    // Never continue a queued follow-up inside a different bot than the one that queued it.
+    if ((follow || queuedFiles.length) && !chat.stopping && chatViewIsVisible(chat)) {
+      await sendComposerMessage(follow, queuedFiles, { continuation: true, savedRef: queuedSavedRef });
+    } else if ((follow || queuedFiles.length) && !chat.stopping && chatIsVisibleAgent(chat)) {
+      // The user moved to another tab of this bot: keep the queued follow-up as that tab's draft.
+      const key = composerScopeOf(chat.agent, chatConv(chat));
+      const prev = composerScopes[key] || { draft: "", files: [], ref: null };
+      composerScopes[key] = { draft: [prev.draft, follow].filter(Boolean).join("\n"), files: (prev.files || []).concat(queuedFiles), ref: prev.ref || queuedSavedRef || null };
+    }
   }
+}
+
+function dataPending(chat) {
+  const fromEvent = Array.isArray(chat.pendingSteer) ? chat.pendingSteer : [];
+  return fromEvent;
+}
+
+async function foldIntoLiveRun(chat, text, files, decision, savedRef) {
+  const row = {
+    role: "user",
+    text: files.length ? `${text}\n${files.map((file) => file.name).join(", ")}`.trim() : text,
+    local: true,
+    intake: decision.action === "steer" ? "steer" : "next",
+    tag: decision.tag,
+  };
+  if (chatViewIsVisible(chat)) {
+    state.transcript = chatHistory().concat([row]);
+    resetComposerField();
+    drawTranscript();
+    scrollTranscriptToEnd();
+  } else {
+    writeChatRows(chat, readChatRows(chat).concat([row]));
+  }
+  if (decision.action === "queue") {
+    chat.continuation.push(text);
+    if (files.length) chat.continuationFiles = (chat.continuationFiles || []).concat(files);
+    if (savedRef && savedRef.id && !chat.continuationSavedRef) chat.continuationSavedRef = savedRef;
+    return;
+  }
+  const task = chat.steerChain.then(async () => {
+    let response = { accepted: false, reason: "finished" };
+    try {
+      response = await api("/api/chat/steer", {
+        method: "POST",
+        body: JSON.stringify({ agent: chat.agent, progress: chat.progress, text }),
+      });
+    } catch (error) {
+      response = { accepted: false, reason: "finished" };
+    }
+    const noted = HerdzIntake.noteSteerResult(row, response);
+    row.intake = noted.intake;
+    row.tag = noted.tag;
+    if (noted.continuation) {
+      chat.continuation.push(text);
+      if (savedRef && savedRef.id && !chat.continuationSavedRef) chat.continuationSavedRef = savedRef;
+    }
+    if (chatViewIsVisible(chat)) drawTranscript({ preserveScroll: true });
+    else writeChatRows(chat, readChatRows(chat));
+  });
+  chat.steerChain = task.then(() => {}, () => {});
+  await task;
 }
 
 
@@ -2997,9 +6018,14 @@ function drawQaArm() {
   const judgeId = state.agentModels.qa || "deepseek-flash";
   const name = shortLabelOf(judgeId);
   const on = Boolean(state.agentModels.qa_enabled);
-  button.textContent = on ? `QA Judge · ${name}` : "QA Judge";
-  button.title = on ? `QA Judge on · ${labelOf(judgeId)}` : "QA Judge off · open to choose judge";
+  const phrase = on ? `QA Judge on · ${labelOf(judgeId)}` : "QA Judge off · open to choose judge";
+  const full = on ? `QA Judge · ${name}` : "QA Judge";
+  button.dataset.qaFull = full;
+  button.textContent = button.dataset.qaShort === "1" ? "QA" : full;
+  button.title = phrase;
+  button.setAttribute("aria-label", phrase);
   button.setAttribute("aria-pressed", on ? "true" : "false");
+  fitChrome();
   const toggle = $("qa-enabled-toggle");
   const label = $("qa-toggle-label");
   if (toggle) toggle.checked = on;
@@ -3007,29 +6033,7 @@ function drawQaArm() {
 }
 
 function placeQaMenu() {
-  const menu = $("qa-menu");
-  const button = $("qa-arm");
-  if (!menu || !button) return;
-  const view = window.visualViewport;
-  const widthPx = view ? view.width : window.innerWidth;
-  const heightPx = view ? view.height : window.innerHeight;
-  const originTop = view ? view.offsetTop : 0;
-  const originLeft = view ? view.offsetLeft : 0;
-  const gutter = 8;
-  const rect = button.getBoundingClientRect();
-  const width = Math.min(420, widthPx - gutter * 2);
-  let left = rect.right - width;
-  left = Math.max(gutter, Math.min(left, widthPx - width - gutter));
-  let top = rect.top - 8;
-  const menuHeight = Math.min(360, heightPx - gutter * 2);
-  top = top - menuHeight;
-  if (top < originTop + gutter) {
-    top = rect.bottom + 8;
-  }
-  menu.style.top = `${Math.round(originTop + top)}px`;
-  menu.style.left = `${Math.round(originLeft + left)}px`;
-  menu.style.width = `${Math.round(width)}px`;
-  menu.style.maxHeight = `${Math.round(menuHeight)}px`;
+  placeAboveButton($("qa-menu"), $("qa-arm"));
 }
 
 function closeQaMenu() {
@@ -3053,9 +6057,10 @@ async function openQaMenu() {
   closeModelMenu();
   menu.hidden = false;
   $("qa-arm")?.setAttribute("aria-expanded", "true");
-  placeQaMenu();
   drawQaTierPairs();
+  placeQaMenu();
   drawQaArm();
+  window.requestAnimationFrame(() => placeQaMenu());
 }
 
 function drawQaTierPairs() {
@@ -3123,6 +6128,26 @@ async function pickQaJudge(id, provider) {
   }
 }
 
+$("compact-arm")?.addEventListener("click", () => {
+  compactActiveAgent().catch((error) => { $("info-error").textContent = error.message; });
+});
+$("usage-today")?.addEventListener("click", () => {
+  const pop = $("usage-pop");
+  if (!pop) return;
+  pop.hidden = !pop.hidden;
+  $("usage-today").setAttribute("aria-expanded", pop.hidden ? "false" : "true");
+  if (!pop.hidden) refreshUsageToday().catch(() => {});
+});
+$("usage-pop")?.addEventListener("click", (event) => {
+  if (event.target.closest("#usage-refresh")) refreshUsageToday().catch(() => {});
+});
+document.addEventListener("click", (event) => {
+  const pop = $("usage-pop");
+  if (!pop || pop.hidden) return;
+  if (event.target.closest("#usage-today") || event.target.closest("#usage-pop")) return;
+  pop.hidden = true;
+  $("usage-today")?.setAttribute("aria-expanded", "false");
+});
 $("qa-arm").addEventListener("click", (event) => {
   event.stopPropagation();
   const menu = $("qa-menu");
@@ -3259,22 +6284,63 @@ function councilSelection() {
   return { members: pick.rows, judge: pick.tail };
 }
 
+function viewportFrame() {
+  const view = window.visualViewport;
+  const width = view ? view.width : window.innerWidth;
+  const height = view ? view.height : window.innerHeight;
+  return {
+    top: view ? view.offsetTop : 0,
+    left: view ? view.offsetLeft : 0,
+    width,
+    height,
+    bottom: (view ? view.offsetTop : 0) + height,
+    right: (view ? view.offsetLeft : 0) + width,
+  };
+}
+
+function liftPopover(menu) {
+  if (menu && menu.parentElement !== document.body) document.body.append(menu);
+}
+
+function placeAboveButton(menu, button) {
+  if (!menu || !button || menu.hidden) return;
+  liftPopover(menu);
+  const frame = viewportFrame();
+  const margin = 8;
+  const rect = button.getBoundingClientRect();
+  const sidebar = $("info-panel");
+  const rightEdge = sidebar && !sidebar.hidden
+    ? Math.min(sidebar.getBoundingClientRect().left - margin, frame.right - margin)
+    : frame.right - margin;
+  const width = Math.min(420, Math.max(240, rightEdge - frame.left - margin));
+  let left = rect.left;
+  if (left + width > rightEdge) left = rightEdge - width;
+  left = Math.max(frame.left + margin, Math.min(left, frame.right - width - margin));
+  const spaceAbove = Math.max(0, rect.top - frame.top - margin * 2);
+  const cap = Math.max(0, Math.min(spaceAbove, frame.height - margin * 2));
+  menu.style.position = "fixed";
+  menu.style.right = "auto";
+  menu.style.bottom = "auto";
+  menu.style.margin = "0";
+  menu.style.zIndex = "80";
+  menu.style.overflow = "auto";
+  menu.style.maxHeight = `${Math.floor(cap)}px`;
+  menu.style.width = `${Math.round(width)}px`;
+  menu.style.left = `${Math.round(left)}px`;
+  const used = Math.min(menu.scrollHeight || cap, cap);
+  let top = rect.top - margin - used;
+  const minTop = frame.top + margin;
+  if (top < minTop) top = minTop;
+  if (top + used > rect.top - margin) top = Math.max(minTop, rect.top - margin - used);
+  const maxTop = frame.bottom - margin - used;
+  if (top > maxTop) top = Math.max(minTop, maxTop);
+  menu.style.top = `${Math.round(top)}px`;
+}
+
 function placeRosterMenu() {
   const menu = $("council-menu");
   const button = rosterMode === "swarm" ? $("swarm-arm") : $("council-arm");
-  if (!menu || !button || menu.hidden) return;
-  const rect = button.getBoundingClientRect();
-  const sidebar = $("info-panel");
-  const rightLimit = sidebar && !sidebar.hidden ? sidebar.getBoundingClientRect().left - 12 : window.innerWidth - 12;
-  const width = Math.min(420, Math.max(280, rightLimit - 12));
-  const left = Math.max(8, Math.min(rect.left, rightLimit - width));
-  menu.style.left = `${Math.round(left)}px`;
-  menu.style.width = `${Math.round(width)}px`;
-  menu.style.maxHeight = `${Math.max(220, rect.top - 16)}px`;
-  menu.style.overflow = "auto";
-  menu.style.zIndex = "80";
-  const height = Math.min(menu.scrollHeight, rect.top - 16);
-  menu.style.top = `${Math.round(Math.max(8, rect.top - height - 8))}px`;
+  placeAboveButton(menu, button);
 }
 
 async function openRoster(mode) {
@@ -3333,6 +6399,37 @@ $("roster-presets")?.addEventListener("change", () => {
   paintRoster({ rows: preset.members || [], tail: preset.judge });
   rememberRoster();
 });
+$("access-arm")?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  if (state.current === "captain-first-mate") return;
+  const menu = $("access-menu");
+  if (!menu) return;
+  const open = menu.hidden;
+  menu.hidden = !open;
+  $("access-arm").setAttribute("aria-expanded", open ? "true" : "false");
+  if (open) placeAboveButton(menu, $("access-arm"));
+});
+$("access-menu")?.addEventListener("click", (event) => event.stopPropagation());
+$("access-menu")?.addEventListener("click", async (event) => {
+  const choice = event.target.closest("[data-access-mode]");
+  if (!choice) return;
+  const mode = choice.dataset.accessMode;
+  const confirm = $("access-confirm") ? $("access-confirm").checked : true;
+  try {
+    await saveAccess(mode, confirm);
+    closeAccessMenu();
+  } catch (error) {
+    setStatus(error.message, true);
+  }
+});
+$("access-confirm")?.addEventListener("change", async () => {
+  const mode = state.access && state.access.mode === "full" ? "full" : "supervised";
+  try {
+    await saveAccess(mode, $("access-confirm").checked);
+  } catch (error) {
+    setStatus(error.message, true);
+  }
+});
 $("swarm-arm")?.addEventListener("click", async () => {
   const on = $("swarm-arm").getAttribute("aria-pressed") !== "true";
   if (!on) {
@@ -3347,6 +6444,13 @@ $("swarm-arm")?.addEventListener("click", async () => {
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
   pulseSendArrow();
+  if (micTranscribing) return;
+  if (micRecorder && micRecorder.state === "recording") {
+    micSendAfterStop = true;
+    micTranscribing = true;
+    stopMic();
+    return;
+  }
   await sendComposerMessage($("message").value, pendingFiles.slice());
 });
 
@@ -3354,6 +6458,7 @@ $("send-retry").addEventListener("click", async () => {
   if (!lastRetry || $("send").disabled) return;
   $("message").value = lastRetry.message || "";
   pendingFiles.splice(0, pendingFiles.length, ...(lastRetry.files || []));
+  if (lastRetry.savedRef && lastRetry.savedRef.id) selectedSavedRef = lastRetry.savedRef;
   growMessage();
   drawPending();
   await sendComposerMessage($("message").value, pendingFiles.slice());
@@ -3380,6 +6485,17 @@ $("transcript").addEventListener("scroll", () => {
 }, { passive: true });
 
 $("transcript").addEventListener("click", async (event) => {
+  const reply = event.target.closest("[data-reply-choice]");
+  if (reply) {
+    await sendComposerMessage(reply.dataset.replyChoice || "", []);
+    return;
+  }
+  const opener = event.target.closest(".gen-open");
+  if (opener) {
+    event.preventDefault();
+    openLightbox(opener.dataset.full || "", opener.dataset.alt || "");
+    return;
+  }
   const summary = event.target.closest(".swarm-summary");
   if (summary) {
     const block = summary.closest(".swarm-block");
@@ -3417,6 +6533,24 @@ $("transcript").addEventListener("click", async (event) => {
         const open = [...block.querySelectorAll(".swarm-worker[aria-expanded='true']")].map((node) => node.dataset.worker || "");
         block.dataset.expanded = open.filter(Boolean).join(",");
       }
+    }
+    return;
+  }
+  const approvalChoice = event.target.closest("[data-approval-choice]");
+  if (approvalChoice) {
+    const card = approvalChoice.closest(".approval-card");
+    const runId = (card && card.dataset.approvalRun) || (state.liveApproval && state.liveApproval.run_id) || "";
+    approvalChoice.disabled = true;
+    try {
+      await api("/api/chat/approval", {
+        method: "POST",
+        body: JSON.stringify({ run_id: runId, choice: approvalChoice.dataset.approvalChoice, agent: state.current }),
+      });
+      if (card) card.querySelectorAll("button").forEach((button) => { button.disabled = true; });
+    } catch (error) {
+      approvalChoice.disabled = false;
+      const hint = card && card.querySelector("[data-approval-left]");
+      if (hint) hint.textContent = error.message;
     }
     return;
   }
@@ -3475,6 +6609,29 @@ $("transcript").addEventListener("click", async (event) => {
     await openRunLog(logButton.dataset.runLog || "", logButton.dataset.messageId || "", logButton);
     return;
   }
+  const genRetry = event.target.closest("[data-gen-retry]");
+  if (genRetry) {
+    if ($("send").disabled) return;
+    const task = userRequestBefore(Number(genRetry.dataset.genRetry));
+    if (!task) return;
+    lastRetry = { message: task, files: [] };
+    $("message").value = task;
+    pendingFiles.splice(0, pendingFiles.length);
+    growMessage();
+    drawPending();
+    await sendComposerMessage(task, []);
+    return;
+  }
+  const genFix = event.target.closest("[data-gen-fix]");
+  if (genFix) {
+    if ($("send").disabled) return;
+    const idx = Number(genFix.dataset.genFix);
+    const task = userRequestBefore(idx);
+    const failure = String((chatHistory()[idx] || {}).text || "").slice(0, 1500);
+    lastFix = { error: failure, hint: "A RunPod generation step failed; see the telemetry in the failure message.", task };
+    await runFixNow();
+    return;
+  }
   if (event.target.closest("[data-fix-now]")) {
     await runFixNow();
     return;
@@ -3490,6 +6647,7 @@ $("transcript").addEventListener("click", async (event) => {
   if (!button || !lastRetry || $("send").disabled) return;
   $("message").value = lastRetry.message || "";
   pendingFiles.splice(0, pendingFiles.length, ...(lastRetry.files || []));
+  if (lastRetry.savedRef && lastRetry.savedRef.id) selectedSavedRef = lastRetry.savedRef;
   growMessage();
   drawPending();
   await sendComposerMessage($("message").value, pendingFiles.slice());
@@ -3503,11 +6661,59 @@ $("attach").addEventListener("change", () => {
   $("attach").value = "";
 });
 $("attach-list").addEventListener("click", (event) => {
+  const saveRef = event.target.closest("button[data-save-ref]");
+  if (saveRef) {
+    saveRefFromPending(Number(saveRef.dataset.saveRef));
+    return;
+  }
+  if (event.target.closest("button[data-remove-saved-ref]")) {
+    selectedSavedRef = null;
+    drawPending();
+    return;
+  }
   const button = event.target.closest("button[data-remove]");
   if (!button) return;
   pendingFiles.splice(Number(button.dataset.remove), 1);
   drawPending();
 });
+{
+  const refsToggle = $("saved-refs-toggle");
+  if (refsToggle) refsToggle.addEventListener("click", () => {
+    savedRefsOpen = !savedRefsOpen;
+    if (savedRefsOpen) loadSavedRefs(true).then(drawSavedRefsBar);
+    drawSavedRefsBar();
+  });
+  const refsList = $("saved-refs-list");
+  if (refsList) {
+    refsList.addEventListener("click", async (event) => {
+      const del = event.target.closest("button[data-del-ref]");
+      if (del) {
+        event.stopPropagation();
+        const id = del.dataset.delRef;
+        const ref = savedRefsCache.find((item) => item.id === id);
+        if (!window.confirm(`Delete saved ref "${ref ? ref.label : id}"?`)) return;
+        try {
+          await api(`/api/refs/${encodeURIComponent(id)}`, { method: "DELETE" });
+          if (selectedSavedRef && selectedSavedRef.id === id) selectedSavedRef = null;
+          await loadSavedRefs(true);
+          drawPending();
+        } catch (error) {
+          setStatus(`Could not delete reference: ${error.message || error}`, true);
+        }
+        return;
+      }
+      const chip = event.target.closest("[data-use-ref]");
+      if (chip) useSavedRef(chip.dataset.useRef);
+    });
+    refsList.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      const chip = event.target.closest("[data-use-ref]");
+      if (!chip || event.target.closest("button")) return;
+      event.preventDefault();
+      useSavedRef(chip.dataset.useRef);
+    });
+  }
+}
 $("message").addEventListener("paste", (event) => {
   const files = [...(event.clipboardData ? event.clipboardData.files : [])];
   if (!files.length) return;
@@ -3679,6 +6885,67 @@ function usageOverviewHtml(data) {
     <a href="/api/usage/export.csv" target="_blank" rel="noopener">Export telemetry CSV</a></p></section>`;
 }
 
+function formatTokens(count) {
+  const value = Number(count) || 0;
+  if (value >= 1000) return `${(value / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  return String(value);
+}
+
+function formatUsd(value) {
+  const amount = Number(value) || 0;
+  return `$${amount.toFixed(3)}`;
+}
+
+async function refreshUsageToday() {
+  const pill = $("usage-today");
+  if (!pill) return;
+  const data = await api("/api/usage/today");
+  // Cumulative across every model and day for this agent, so switching models never resets it.
+  // Per-model detail stays in the usage logs.
+  let tokens = Number(data.tokens) || 0;
+  let usd = Number(data.usd) || 0;
+  const usageAgent = state.current || "";
+  try {
+    const log = await api(`/api/usage?section=telemetry&limit=2000${usageAgent ? `&agent=${encodeURIComponent(usageAgent)}` : ""}`);
+    const rows = (log && log.telemetry) || [];
+    if (rows.length) {
+      tokens = 0;
+      usd = 0;
+      for (const row of rows) {
+        if (usageAgent && row.agent && row.agent !== usageAgent) continue;
+        tokens += (Number(row.prompt_tokens) || 0) + (Number(row.completion_tokens) || 0);
+        usd += Number(row.cost_usd) || 0;
+      }
+    }
+  } catch (error) {
+    /* fall back to today's total */
+  }
+  pill.title = usageAgent ? "Tokens and cost for this agent, all models combined" : "Tokens";
+  pill.innerHTML = `<span class="usage-label">Tokens</span> <span class="usage-nums">${formatUsd(usd)} · ${formatTokens(tokens)}</span>`;
+  refreshRunpodModes().catch(() => {});
+  const pop = $("usage-pop");
+  if (!pop || pop.hidden) return;
+  const period = (label, row) => {
+    if (!row || !row.available) return `<p>${label} · Unavailable</p>`;
+    return `<p>${label} · <span class="usage-nums">${formatUsd(row.usd)} · ${formatTokens(row.tokens)}</span></p>`;
+  };
+  const periods = data.periods || {};
+  pop.innerHTML = `${period("Tokens today", periods.today)}${period("7 days", periods.days_7)}${period("30 days", periods.days_30)}<button type="button" id="usage-refresh">Refresh</button>`;
+}
+
+async function compactActiveAgent() {
+  const data = await api("/api/context/compact", { method: "POST", body: JSON.stringify({ agent: state.current }) });
+  const saved = Number(data.saved_tokens) || 0;
+  const label = saved >= 1000 ? `${(saved / 1000).toFixed(1)}k` : String(saved);
+  holdStatus(data.compacted ? `Compacted · saved ~${label} tokens` : "Nothing to compact");
+  const reqEpoch = viewEpoch;
+  await loadSessionContext();
+  if (infoState.tab === "session") renderInfo();
+  await loadTranscript({ preserveLocal: false });
+  if (reqEpoch !== viewEpoch) return;
+  drawTranscript();
+}
+
 async function loadUsageTelemetry() {
   const target = $("usage-telemetry");
   if (!target) return;
@@ -3705,13 +6972,15 @@ async function openSettings() {
   showChatChrome(false);
   $("connections").hidden = true;
   $("captains").hidden = true;
+  if ($("global-cmd")) $("global-cmd").hidden = true;
+  setGlobalTermActive(false);
   $("skills-page").hidden = true;
   stopCaptains();
   $("settings").hidden = false;
   $("editor-drawer").hidden = true;
   $("agent-name").textContent = "Settings";
     $("agent-desc").textContent = "Usage, skills, MCP hub, models, toolsets, memory, cron, and approvals";
-  closeSidebar();
+  $("sidebar").classList.remove("is-open");
   try {
     const [native, models, tasks, usage] = await Promise.all([
       api(`/api/settings?agent=${encodeURIComponent(state.current)}`),
@@ -3904,25 +7173,266 @@ async function loadHubTokens() {
   return data;
 }
 
+const CLOUD_CAPTAIN_ID = "cloud-sandbox";
+let captainsSnapshot = { captains: [], tasks: [] };
+let cockpitState = {
+  view: "cockpit",
+  split: true,
+  picker: "",
+  prompt: "",
+  command: "",
+  chat: [],
+  mainOutput: "",
+  spaces: [],
+  captainRunning: false,
+};
+
+function previewHref(url) {
+  const text = String(url || "");
+  if (!text) return "";
+  return text.endsWith("/") ? text : `${text}/`;
+}
+
+function captainAgentChoices() {
+  return (state.agents || []).filter((agent) => agent.id !== "captain-first-mate");
+}
+
+function openAppHtml(url) {
+  const href = previewHref(url);
+  return href ? `<a class="open-app" href="${escapeHtml(href)}" target="_blank" rel="noopener">Open App ↗</a>` : "";
+}
+
+function swarmBoardHtml(swarms) {
+  return (swarms || []).map((swarm) => {
+    const cards = (swarm.lanes || []).map((lane) => {
+      const turn = Number(lane.max_turns) ? Math.min(100, Math.round((Number(lane.turn) || 0) / Number(lane.max_turns) * 100)) : 0;
+      return `<article class="swarm-card"><header><strong>${escapeHtml(lane.agent || lane.lane)}</strong> <span class="term-pill">${escapeHtml(lane.status || "")}</span></header><div class="swarm-bar"><i style="width:${turn}%"></i></div><p class="hint">Turn ${lane.turn || 0}/${lane.max_turns || 0} · ${lane.elapsed_sec || 0}s</p><p class="hint">${escapeHtml(lane.last_step || "")}</p><pre class="swarm-tail">${escapeHtml(lane.output || "")}</pre><button type="button" class="term-pill" data-lane="${escapeHtml(lane.lane)}">Focus</button>${openAppHtml(lane.preview_url)}</article>`;
+    }).join("");
+    const synthesis = swarm.synthesis ? `<section class="info-card"><h3>Synthesis</h3><pre class="swarm-tail">${escapeHtml(swarm.synthesis)}</pre></section>` : "";
+    return `<section class="info-card"><div class="term-head"><span class="term-pill">${escapeHtml(swarm.mode === "council" ? "Council" : "Swarm")}</span><span>${(swarm.counts && swarm.counts.done) || 0}/${(swarm.counts && swarm.counts.total) || 0} done</span><span>${swarm.elapsed_sec || 0}s</span><button type="button" class="term-pill" data-swarm-stop="${escapeHtml(swarm.swarm_id)}">Stop Swarm</button></div><div class="swarm-bar"><i style="width:${swarm.percent || 0}%"></i></div><div class="swarm-grid">${cards}</div>${synthesis}</section>`;
+  }).join("");
+}
+
+function captainLanesHtml(lanes) {
+  return (lanes || []).map((lane) => {
+    const tone = lane.stalled ? "stalled" : (lane.status || "idle");
+    return `<div class="lane-row"><button type="button" class="term-pill${lane.name === terminalState.active ? " is-active" : ""}" data-lane="${escapeHtml(lane.name)}"><span class="term-dot is-${escapeHtml(tone)}"></span> ${escapeHtml(lane.name)}</button><span class="hint">${lane.turn || 0}/${lane.max_turns || 0}</span>${openAppHtml(lane.preview_url)}<button type="button" class="term-pill" data-lane-stop="${escapeHtml(lane.name)}">Stop</button></div>`;
+  }).join("") || `<p class="hint">No lanes.</p>`;
+}
+
+function cockpitPickerHtml() {
+  if (!cockpitState.picker) return "";
+  const chips = captainAgentChoices().map((agent) => `<button type="button" class="term-pill${terminalState.picked.includes(agent.id) ? " is-active" : ""}" data-captain-agent="${escapeHtml(agent.id)}">${escapeHtml(agent.name || agent.id)}</button>`).join("");
+  const label = cockpitState.picker === "council" ? "Launch Council" : "Launch Swarm";
+  return `<form id="cockpit-launch" class="info-card info-form"><div class="term-lanes"><button type="button" class="term-pill" data-captain-pick="all">Select All</button><button type="button" class="term-pill" data-captain-pick="clear">Clear</button>${chips}</div><label>${cockpitState.picker === "council" ? "Question" : "Mission"}<textarea name="prompt" rows="3" required>${escapeHtml(cockpitState.prompt)}</textarea></label><button type="submit">${label}</button></form>`;
+}
+
+function cockpitMainHtml() {
+  if (cockpitState.view === "chat") {
+    const lines = (cockpitState.chat || []).map((line) => `<p>${escapeHtml(line)}</p>`).join("") || `<p class="hint">No captain notes yet.</p>`;
+    return `<div class="cockpit-standby">${lines}</div>`;
+  }
+  const liveSwarm = (terminalState.swarms || []).find((swarm) => swarm.mode === "swarm" && Number((swarm.counts || {}).running) > 0) || (terminalState.swarms || []).find((swarm) => swarm.mode === "swarm");
+  const liveCouncil = (terminalState.swarms || []).find((swarm) => swarm.mode === "council");
+  if (cockpitState.picker === "council" && liveCouncil && !cockpitState.prompt) {
+    const takes = (liveCouncil.takes || liveCouncil.lanes || []).map((row) => `<article class="swarm-card"><header><strong>${escapeHtml(row.agent || row.lane)}</strong></header><p>${escapeHtml(row.take || row.last_step || row.status || "")}</p></article>`).join("");
+    return `<section><div class="term-head"><strong>Council Debate & Captain Verdict</strong></div><div class="cockpit-split">${takes}</div><section class="info-card"><h3>Captain Verdict</h3><pre class="swarm-tail">${escapeHtml(liveCouncil.verdict || liveCouncil.synthesis || "Waiting for council takes.")}</pre><button type="button" class="term-pill" data-council-dispatch="${escapeHtml(liveCouncil.swarm_id)}">Dispatch winning plan</button></section></section>`;
+  }
+  if (liveSwarm && cockpitState.split && (liveSwarm.lanes || []).length) {
+    const panes = (liveSwarm.lanes || []).map((lane) => {
+      const turn = Number(lane.max_turns) ? Math.min(100, Math.round((Number(lane.turn) || 0) / Number(lane.max_turns) * 100)) : 0;
+      const tone = lane.status || "idle";
+      return `<article class="cockpit-pane"><header class="term-head"><span class="term-dot is-${escapeHtml(tone)}"></span><strong>${escapeHtml(lane.agent || lane.lane)}</strong><span class="term-pill">${escapeHtml(lane.status || "")}</span><span class="hint">Turn ${lane.turn || 0}/${lane.max_turns || 0}</span></header><div class="swarm-bar"><i style="width:${turn}%"></i></div><pre class="swarm-tail">${escapeHtml(lane.output || "")}</pre><div class="term-head"><button type="button" class="term-pill" data-lane="${escapeHtml(lane.lane)}">Focus</button>${openAppHtml(lane.preview_url)}</div></article>`;
+    }).join("");
+    return `<div class="term-head"><button type="button" class="term-pill${cockpitState.split ? " is-active" : ""}" data-split="1">Split View</button><button type="button" class="term-pill" data-split="0">Single</button><button type="button" class="term-pill" data-swarm-stop="${escapeHtml(liveSwarm.swarm_id)}">Stop Swarm</button></div><div class="cockpit-split">${panes}</div>`;
+  }
+  if (!cockpitState.captainRunning && !terminalState.active) {
+    return `<div class="cockpit-standby"><p>Captain · Stopped</p><button type="button" class="term-pill" data-captain-start>Start Captain</button><p class="hint">Existing lanes and previews stay available.</p></div>`;
+  }
+  const output = terminalState.active ? (terminalState.output || "") : (cockpitState.mainOutput || "");
+  return `<pre id="cockpit-term" class="term-view">${escapeHtml(output)}</pre>`;
+}
+
 function drawCaptains(data) {
-  const captains = data.captains || [];
-  const tasks = data.tasks || [];
-  $("captain-target").innerHTML = captains.map((captain) => `<option value="${escapeHtml(captain.id)}">${escapeHtml(captain.name)}</option>`).join("");
-  $("captain-list").innerHTML = captains.map((captain) => {
-    const own = tasks.filter((task) => task.captain_id === captain.id).slice(0, 6);
-    const lines = own.map((task) => `<li>${escapeHtml(task.status)} · ${escapeHtml(task.title || task.id)}${task.result ? ` — ${escapeHtml(task.result.slice(0, 180))}` : ""}</li>`).join("");
-    const caps = (captain.capabilities || []).join(", ");
-    return `<article class="connection">
-      <header><strong>${escapeHtml(captain.name)}</strong> <span class="captain-status ${captain.status === "online" ? "is-online" : ""}">${escapeHtml(captain.status)}</span></header>
-      <p class="captain-meta">${escapeHtml(captain.machine || "machine unknown")}${caps ? ` · ${escapeHtml(caps)}` : ""}</p>
-      <ul>${lines || "<li>No tasks</li>"}</ul>
-    </article>`;
-  }).join("") || "<p>No captains connected. Start the connector on the captain machine.</p>";
+  captainsSnapshot = data || captainsSnapshot;
+  const host = $("captain-cockpit");
+  if (!host) return;
+  const keep = document.activeElement && host.contains(document.activeElement) ? document.activeElement : null;
+  const draft = keep && (keep.tagName === "INPUT" || keep.tagName === "TEXTAREA") ? keep.value : "";
+  const keepName = keep ? (keep.name || keep.id) : "";
+  const running = Boolean(cockpitState.captainRunning);
+  const spaces = (cockpitState.spaces || []).map((space) => `<div class="lane-row"><span class="term-dot${space.online ? " is-on" : ""}"></span><strong>${escapeHtml(space.kind === "local" ? "local" : "cloud")}</strong><span class="hint">${escapeHtml(space.name || "")}</span></div>`).join("");
+  host.innerHTML = `<div class="cockpit">
+    <div class="cockpit-bar">
+      <span class="term-dot${running ? " is-on" : ""}"></span>
+      <strong>${running ? "Captain · Running" : "Captain · Stopped"}</strong>
+      <button type="button" class="term-pill" data-captain-${running ? "stop" : "start"}>${running ? "Stop Captain" : "Start Captain"}</button>
+      <button type="button" class="term-pill${cockpitState.view === "cockpit" ? " is-active" : ""}" data-cockpit-view="cockpit">Cockpit</button>
+      <button type="button" class="term-pill${cockpitState.view === "chat" ? " is-active" : ""}" data-cockpit-view="chat">Chat</button>
+      <button type="button" class="term-pill" data-cockpit-picker="swarm">Swarm</button>
+      <button type="button" class="term-pill" data-cockpit-picker="council">Council</button>
+    </div>
+    <div class="cockpit-body">
+      <aside class="cockpit-spaces"><div class="term-head"><strong>Spaces & Lanes</strong><button type="button" class="term-pill" id="lane-add">+ Lane</button></div>${spaces}${captainLanesHtml(terminalState.lanes)}</aside>
+      <div class="cockpit-main">${cockpitPickerHtml()}${cockpitMainHtml()}<form id="cockpit-send" class="term-input"><input name="text" value="${escapeHtml(cockpitState.command)}" placeholder="$ Type command, /swarm <mission>, or /council <question>..." autocomplete="off"><button type="submit">Send</button></form></div>
+    </div>
+  </div>`;
+  if (keepName) {
+    const field = host.querySelector(`[name="${keepName}"], #${keepName}`);
+    if (field && draft) field.value = draft;
+  }
+}
+
+async function refreshCaptainState() {
+  try {
+    const cloud = await api("/api/captain/status");
+    terminalState.online = Boolean(cloud.container_running);
+    terminalState.lanes = cloud.lanes || [];
+    cockpitState.captainRunning = Boolean(cloud.captain_running);
+    cockpitState.spaces = cloud.spaces || [];
+  } catch (error) {
+    const lanes = await api("/api/captain/lanes");
+    terminalState.online = Boolean(lanes.container_running);
+    terminalState.lanes = lanes.lanes || [];
+    cockpitState.captainRunning = Boolean(lanes.captain_running);
+    cockpitState.spaces = lanes.spaces || [];
+  }
+  try {
+    const groups = await api("/api/captain/swarms");
+    terminalState.swarms = groups.swarms || [];
+  } catch (error) {
+    terminalState.swarms = terminalState.swarms || [];
+  }
+  if (cockpitState.captainRunning && terminalState.online) {
+    try {
+      const main = await api("/api/captain/main");
+      cockpitState.mainOutput = main.output || "";
+    } catch (error) {
+      cockpitState.mainOutput = "";
+    }
+  } else {
+    cockpitState.mainOutput = "";
+  }
+  if (terminalState.active) {
+    try {
+      const lane = await api(`/api/captain/lanes/${encodeURIComponent(terminalState.active)}/output?lines=120`);
+      terminalState.output = lane.output || "";
+    } catch (error) {
+      terminalState.output = "";
+    }
+  }
+  syncSwarmPoll();
 }
 
 async function refreshCaptains() {
-  const data = await api("/api/captains");
-  drawCaptains(data);
+  let data = captainsSnapshot;
+  try {
+    data = await api("/api/captains");
+  } catch (error) {
+    data = captainsSnapshot.captains ? captainsSnapshot : { captains: [], tasks: [] };
+  }
+  await refreshCaptainState();
+  if (captainsViewOpen()) drawCaptains(data);
+  if (infoState.tab === "terminal" && !$("info-panel").hidden) {
+    refreshTerminal().catch(() => {});
+  }
+}
+
+async function openCaptainCockpit() {
+  document.body.dataset.agent = "captain";
+  showChatChrome(false);
+  $("settings").hidden = true;
+  $("connections").hidden = true;
+  $("skills-page").hidden = true;
+  if ($("global-cmd")) $("global-cmd").hidden = true;
+  setGlobalTermActive(false);
+  $("captains").hidden = false;
+  $("agent-name").textContent = "Captain";
+  $("agent-desc").textContent = "Cockpit";
+  $("sidebar").classList.remove("is-open");
+  markOpened("captain");
+  if ($("top-global-term")) $("top-global-term").classList.remove("is-active");
+  if (window.innerWidth > 960 && $("info-panel")) {
+    $("info-panel").hidden = false;
+    $("app")?.classList.add("has-info");
+    $("info-toggle")?.setAttribute("aria-pressed", "true");
+    loadInfo().catch(() => {});
+  }
+  drawAgents("captain");
+  stopCaptains();
+  try {
+    await refreshCaptains();
+    $("captain-error").textContent = "";
+    captainTimer = window.setInterval(() => {
+      if (document.hidden) return;
+      refreshCaptains().catch((error) => {
+        $("captain-error").textContent = error.message;
+      });
+    }, 1000);
+  } catch (error) {
+    $("captain-error").textContent = error.message;
+  }
+}
+
+function setGlobalTermActive(active) {
+  const tab = $("top-global-term");
+  if (!tab) return;
+  tab.classList.toggle("is-active", active);
+  tab.setAttribute("aria-expanded", active ? "true" : "false");
+}
+
+function placeGlobalTermOverlay() {
+  const page = $("global-cmd");
+  const bar = document.querySelector(".chat-bar");
+  if (!page || !bar || page.hidden) return;
+  page.style.top = `${Math.round(bar.offsetHeight)}px`;
+}
+
+function closeGlobalCmd() {
+  if ($("global-cmd")) $("global-cmd").hidden = true;
+  setGlobalTermActive(false);
+  if (globalTermPoll) {
+    window.clearInterval(globalTermPoll);
+    globalTermPoll = 0;
+  }
+}
+
+async function openGlobalCmd() {
+  // Overlay on top of whatever is open: keep the header, chat and right sidebar as they are.
+  if (globalCmdOpen()) {
+    closeGlobalCmd();
+    return;
+  }
+  $("global-cmd").hidden = false;
+  placeGlobalTermOverlay();
+  setGlobalTermActive(true);
+  globalTermLine = "";
+  await refreshGlobalCmd();
+  startGlobalTermPoll();
+  if ($("global-term-keys")) $("global-term-keys").focus();
+}
+
+async function refreshGlobalCmd() {
+  const host = $("global-cmd-view");
+  if (!host) return;
+  const data = await api("/api/captain/global-terminal");
+  const keep = document.activeElement && host.contains(document.activeElement) && document.activeElement.tagName === "INPUT";
+  const draft = keep ? document.activeElement.value : "";
+  const existing = $("global-term-view");
+  if (existing && $("global-term-keys")) {
+    existing.textContent = data.output || "";
+    existing.scrollTop = existing.scrollHeight;
+    const typed = $("global-term-typed");
+    if (typed) typed.textContent = globalTermLine;
+    if (document.activeElement && (document.activeElement.id === "global-term-view" || document.activeElement.id === "global-term-keys")) {
+      document.activeElement.focus();
+    }
+    return;
+  }
+  host.innerHTML = `<div class="global-term term-shell"><pre id="global-term-view" class="term-view is-live" tabindex="0" aria-label="Global Terminal">${escapeHtml(data.output || "")}</pre><div class="term-prompt-bar" data-term-focus="global"><span class="term-prompt-prefix">builder@sandbox:/workspace $</span><span id="global-term-typed" class="term-prompt-typed">${escapeHtml(globalTermLine)}</span><span class="term-cursor" aria-hidden="true"></span></div><input id="global-term-keys" class="term-keys" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Terminal input"></div>`;
+  const view = $("global-term-view");
+  if (view) view.scrollTop = view.scrollHeight;
+  if (keep && $("global-term-keys")) $("global-term-keys").focus();
 }
 
 $("mcp-token-form").addEventListener("submit", async (event) => {
@@ -3983,43 +7493,304 @@ $("skills-compare").addEventListener("submit", async (event) => {
   }
 });
 
-$("open-captains").addEventListener("click", async () => {
-  document.body.dataset.agent = "";
-  showChatChrome(false);
-  $("settings").hidden = true;
-  $("connections").hidden = true;
-  $("skills-page").hidden = true;
-  $("captains").hidden = false;
-  $("agent-name").textContent = "Captains";
-  $("agent-desc").textContent = "Outbound connectors and their tasks";
-  closeSidebar();
-  stopCaptains();
+$("open-captains").addEventListener("click", () => {
+  openCaptainCockpit().catch((error) => {
+    $("captain-error").textContent = error.message;
+  });
+});
+
+$("open-global-cmd").addEventListener("click", () => {
+  openGlobalCmd().catch((error) => {
+    $("global-cmd-error").textContent = error.message;
+  });
+});
+
+async function launchCockpitGroup(mode, prompt) {
+  const agents = terminalState.picked.filter((id) => id !== "captain-first-mate");
+  if (!agents.length) throw new Error("Choose at least one agent");
+  const started = await api("/api/captain/swarm", { method: "POST", body: JSON.stringify({ mode, prompt, agents }) });
+  terminalState.active = "";
+  cockpitState.picker = mode === "council" ? "council" : "";
+  cockpitState.prompt = "";
+  cockpitState.split = mode === "swarm";
+  cockpitState.chat = (cockpitState.chat || []).concat(`${mode} · ${prompt}`);
+  return started;
+}
+
+async function handleCockpitCommand(text) {
+  const raw = String(text || "").trim();
+  if (!raw) return;
+  if (raw.startsWith("/swarm ")) {
+    cockpitState.picker = "swarm";
+    cockpitState.prompt = raw.slice(7).trim();
+    drawCaptains(captainsSnapshot);
+    return;
+  }
+  if (raw.startsWith("/council ")) {
+    cockpitState.picker = "council";
+    cockpitState.prompt = raw.slice(9).trim();
+    drawCaptains(captainsSnapshot);
+    return;
+  }
+  if (terminalState.active) {
+    await api(`/api/captain/lanes/${encodeURIComponent(terminalState.active)}/input`, { method: "POST", body: JSON.stringify({ text: raw, enter: true }) });
+  } else {
+    const sent = await api("/api/captain/main/send", { method: "POST", body: JSON.stringify({ text: raw }) });
+    if (sent.output) cockpitState.mainOutput = sent.output;
+  }
+  cockpitState.chat = (cockpitState.chat || []).concat(raw);
+}
+
+$("captains").addEventListener("click", async (event) => {
   try {
-    await refreshCaptains();
-    $("captain-error").textContent = "";
-    captainTimer = window.setInterval(() => {
-      refreshCaptains().catch((error) => {
-        $("captain-error").textContent = error.message;
-      });
-    }, 4000);
+    if (event.target.closest("[data-captain-start]")) {
+      await api("/api/captain/start", { method: "POST", body: "{}" });
+      await refreshCaptains();
+      return;
+    }
+    if (event.target.closest("[data-captain-stop]")) {
+      await api("/api/captain/stop", { method: "POST", body: "{}" });
+      terminalState.active = "";
+      await refreshCaptains();
+      return;
+    }
+    const viewBtn = event.target.closest("[data-cockpit-view]");
+    if (viewBtn) {
+      cockpitState.view = viewBtn.dataset.cockpitView;
+      drawCaptains(captainsSnapshot);
+      return;
+    }
+    const pickerBtn = event.target.closest("[data-cockpit-picker]");
+    if (pickerBtn) {
+      cockpitState.picker = pickerBtn.dataset.cockpitPicker;
+      cockpitState.view = "cockpit";
+      drawCaptains(captainsSnapshot);
+      return;
+    }
+    const splitBtn = event.target.closest("[data-split]");
+    if (splitBtn) {
+      cockpitState.split = splitBtn.dataset.split === "1";
+      drawCaptains(captainsSnapshot);
+      return;
+    }
+    const pickBtn = event.target.closest("[data-captain-pick]");
+    if (pickBtn) {
+      terminalState.picked = pickBtn.dataset.captainPick === "all" ? captainAgentChoices().map((agent) => agent.id) : [];
+      drawCaptains(captainsSnapshot);
+      return;
+    }
+    const agentBtn = event.target.closest("[data-captain-agent]");
+    if (agentBtn) {
+      const id = agentBtn.dataset.captainAgent;
+      if (id === "captain-first-mate") return;
+      terminalState.picked = terminalState.picked.includes(id) ? terminalState.picked.filter((item) => item !== id) : terminalState.picked.concat(id);
+      drawCaptains(captainsSnapshot);
+      return;
+    }
+    if (event.target.closest("#lane-add")) {
+      const name = window.prompt("Lane name");
+      if (!name) return;
+      await api("/api/captain/lanes", { method: "POST", body: JSON.stringify({ name: name.trim(), project: name.trim() }) });
+      terminalState.active = name.trim();
+      await refreshCaptains();
+      return;
+    }
+    const dispatchBtn = event.target.closest("[data-council-dispatch]");
+    if (dispatchBtn) {
+      await api(`/api/captain/council/${encodeURIComponent(dispatchBtn.dataset.councilDispatch)}/dispatch`, { method: "POST", body: "{}" });
+      await refreshCaptains();
+      return;
+    }
+    const stopAll = event.target.closest("[data-swarm-stop]");
+    if (stopAll) {
+      await api(`/api/captain/swarms/${encodeURIComponent(stopAll.dataset.swarmStop)}/stop`, { method: "POST", body: "{}" });
+      await refreshCaptains();
+      return;
+    }
+    const stopBtn = event.target.closest("[data-lane-stop]");
+    if (stopBtn) {
+      await api(`/api/captain/lanes/${encodeURIComponent(stopBtn.dataset.laneStop)}`, { method: "DELETE" });
+      if (terminalState.active === stopBtn.dataset.laneStop) terminalState.active = "";
+      await refreshCaptains();
+      return;
+    }
+    const laneBtn = event.target.closest("[data-lane]");
+    if (laneBtn) {
+      terminalState.active = laneBtn.dataset.lane;
+      cockpitState.split = false;
+      await refreshCaptains();
+    }
   } catch (error) {
     $("captain-error").textContent = error.message;
   }
 });
 
-$("captain-dispatch").addEventListener("submit", async (event) => {
+$("captains").addEventListener("submit", async (event) => {
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement)) return;
   event.preventDefault();
   try {
-    await api("/api/captains/dispatch", {
-      method: "POST",
-      body: JSON.stringify({ captain: $("captain-target").value, prompt: $("captain-prompt").value.trim() }),
-    });
-    $("captain-prompt").value = "";
+    if (form.id === "cockpit-launch") {
+      await launchCockpitGroup(cockpitState.picker === "council" ? "council" : "swarm", String(new FormData(form).get("prompt") || "").trim());
+    } else if (form.id === "cockpit-send") {
+      const text = String(new FormData(form).get("text") || "");
+      cockpitState.command = "";
+      await handleCockpitCommand(text);
+    } else {
+      return;
+    }
     $("captain-error").textContent = "";
     await refreshCaptains();
   } catch (error) {
     $("captain-error").textContent = error.message;
   }
+});
+
+let globalTermLine = "";
+let agentTermLine = "";
+let globalTermPoll = 0;
+
+function globalCmdOpen() {
+  return Boolean($("global-cmd") && !$("global-cmd").hidden);
+}
+
+function startGlobalTermPoll() {
+  if (globalTermPoll) return;
+  globalTermPoll = window.setInterval(() => {
+    if (!globalCmdOpen() || document.hidden) return;
+    refreshGlobalCmd().catch(() => {});
+  }, 700);
+}
+
+async function sendTerminalKeys(scope, payload) {
+  if (scope === "global") {
+    await api("/api/captain/global-terminal/keys", { method: "POST", body: JSON.stringify(payload) });
+    return;
+  }
+  if (terminalState.active) {
+    await api(`/api/captain/lanes/${encodeURIComponent(terminalState.active)}/keys`, { method: "POST", body: JSON.stringify(payload) });
+    return;
+  }
+  if (state.current && state.current !== "captain-first-mate") {
+    await api(`/api/captain/agent-terminal/${encodeURIComponent(state.current)}/keys`, { method: "POST", body: JSON.stringify(payload) });
+  }
+}
+
+async function handleTerminalKey(event, scope) {
+  const key = event.key;
+  if (event.ctrlKey && !event.metaKey && key.length === 1) {
+    const mapped = `C-${key.toLowerCase()}`;
+    if (["C-c", "C-d", "C-l", "C-u", "C-a", "C-e", "C-k", "C-w"].includes(mapped)) {
+      event.preventDefault();
+      if (scope === "global") globalTermLine = "";
+      else agentTermLine = "";
+      await sendTerminalKeys(scope, { key: mapped });
+      if (scope === "global") await refreshGlobalCmd();
+      else await refreshTerminal();
+    }
+    return;
+  }
+  const special = { Enter: "Enter", Backspace: "BSpace", Tab: "Tab", Escape: "Escape", ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right", Home: "Home", End: "End", PageUp: "PPage", PageDown: "NPage", Delete: "DC" };
+  if (special[key]) {
+    event.preventDefault();
+    if (scope === "global" && key === "Enter") {
+      const command = globalTermLine.trim();
+      globalTermLine = "";
+      if (["captain start", "captain stop", "captain status", "captain lanes"].includes(command)) {
+        await sendTerminalKeys(scope, { key: "C-u" });
+        await api("/api/captain/global-terminal/send", { method: "POST", body: JSON.stringify({ text: command }) });
+      } else {
+        await sendTerminalKeys(scope, { key: "Enter" });
+      }
+      await refreshGlobalCmd();
+      return;
+    }
+    if (scope === "global" && key === "Backspace") globalTermLine = globalTermLine.slice(0, -1);
+    if (scope !== "global" && key === "Backspace") agentTermLine = agentTermLine.slice(0, -1);
+    if (scope !== "global" && key === "Enter") agentTermLine = "";
+    await sendTerminalKeys(scope, { key: special[key] });
+    if (scope === "global") await refreshGlobalCmd();
+    else await refreshTerminal();
+    return;
+  }
+  if (key.length === 1 && !event.metaKey && !event.altKey) {
+    event.preventDefault();
+    if (scope === "global") globalTermLine += key;
+    else agentTermLine += key;
+    const typedEl = scope === "global" ? $("global-term-typed") : $("agent-term-typed");
+    if (typedEl) typedEl.textContent = scope === "global" ? globalTermLine : agentTermLine;
+    await sendTerminalKeys(scope, { text: key });
+    if (scope === "global") await refreshGlobalCmd();
+    else await refreshTerminal();
+  }
+}
+
+document.addEventListener("keydown", (event) => {
+  const target = event.target;
+  if (!(target instanceof HTMLElement)) return;
+  if (target.id === "term-keys" || target.id === "term-view") {
+    handleTerminalKey(event, "agent").catch((error) => { $("info-error").textContent = error.message; });
+  }
+  if (target.id === "global-term-keys" || target.id === "global-term-view") {
+    handleTerminalKey(event, "global").catch((error) => { $("global-cmd-error").textContent = error.message; });
+  }
+});
+
+document.addEventListener("click", (event) => {
+  if ((event.target.closest("#term-view") || event.target.closest('[data-term-focus="agent"]')) && $("term-keys")) $("term-keys").focus();
+  if ((event.target.closest("#global-term-view") || event.target.closest('[data-term-focus="global"]')) && $("global-term-keys")) $("global-term-keys").focus();
+});
+
+$("global-cmd-close")?.addEventListener("click", () => {
+  closeGlobalCmd();
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || !globalCmdOpen()) return;
+  const target = event.target;
+  // While typing in the terminal, Escape still goes to the shell.
+  if (target instanceof HTMLElement && (target.id === "global-term-keys" || target.id === "global-term-view")) return;
+  event.preventDefault();
+  closeGlobalCmd();
+});
+
+window.addEventListener("resize", () => placeGlobalTermOverlay());
+if (window.ResizeObserver) {
+  const chatBarEl = document.querySelector(".chat-bar");
+  if (chatBarEl) new ResizeObserver(() => placeGlobalTermOverlay()).observe(chatBarEl);
+}
+
+$("top-global-term")?.addEventListener("click", () => {
+  openGlobalCmd().catch((error) => {
+    if ($("global-cmd-error")) $("global-cmd-error").textContent = error.message;
+  });
+});
+
+$("bot-term-toggle")?.addEventListener("click", async () => {
+  const dock = $("bot-term-dock");
+  const btn = $("bot-term-toggle");
+  if (!dock || !btn) return;
+  const opening = dock.hidden;
+  dock.hidden = !opening;
+  btn.setAttribute("aria-expanded", opening ? "true" : "false");
+  if (opening) {
+    agentTermLine = "";
+    paintBotTermDock();
+    startTerminalPoll();
+    await refreshTerminal().catch(() => {});
+    paintBotTermDock();
+    if ($("term-keys")) $("term-keys").focus();
+  } else {
+    stopTerminalPoll();
+  }
+});
+
+$("bot-term-dock-close")?.addEventListener("click", () => {
+  const dock = $("bot-term-dock");
+  const btn = $("bot-term-toggle");
+  if (dock) dock.hidden = true;
+  if (btn) btn.setAttribute("aria-expanded", "false");
+  stopTerminalPoll();
 });
 
 async function showConnections() {
@@ -4027,6 +7798,8 @@ async function showConnections() {
   showChatChrome(false);
   $("settings").hidden = true;
   $("captains").hidden = true;
+  if ($("global-cmd")) $("global-cmd").hidden = true;
+  setGlobalTermActive(false);
   $("skills-page").hidden = true;
   stopCaptains();
   $("connections").hidden = false;
@@ -4038,7 +7811,7 @@ async function showConnections() {
   } catch (error) {
     $("connection-error").textContent = error.message;
   }
-  closeSidebar();
+  $("sidebar").classList.remove("is-open");
 }
 
 $("open-connections").addEventListener("click", () => {
@@ -4050,10 +7823,53 @@ $("restart-ack")?.addEventListener("click", () => {
   });
 });
 $("info-panel")?.addEventListener("change", async (event) => {
+  const toggle = event.target.closest("[data-context-toggle]");
+  if (toggle) {
+    try {
+      await api("/api/context/settings", { method: "POST", body: JSON.stringify({ agent: state.current, [toggle.dataset.contextToggle]: toggle.checked }) });
+      await loadSessionContext();
+      renderInfo();
+    } catch (error) {
+      $("info-error").textContent = error.message;
+    }
+    return;
+  }
   const swarmFilter = event.target.closest("#swarm-log-filter");
   if (swarmFilter) {
     infoState.swarmId = swarmFilter.value;
     renderInfo();
+    return;
+  }
+  const nousBox = event.target.closest("[data-nous-grant]");
+  if (nousBox) {
+    try {
+      $("info-error").textContent = "";
+      await api("/api/nous/grant", { method: "POST", body: JSON.stringify({ app: nousBox.dataset.nousGrant, agent: state.current, enabled: nousBox.checked }) });
+      await loadConnectionGrants();
+    } catch (error) {
+      $("info-error").textContent = error.message;
+      nousBox.checked = !nousBox.checked;
+    }
+    return;
+  }
+  const googleBox = event.target.closest("[data-google-grant]");
+  if (googleBox) {
+    try {
+      $("info-error").textContent = "";
+      await api("/api/google-accounts/grant", {
+        method: "POST",
+        body: JSON.stringify({
+          service: googleBox.dataset.googleGrant,
+          account_id: googleBox.dataset.accountId,
+          agent: state.current,
+          enabled: googleBox.checked,
+        }),
+      });
+      await loadConnectionGrants();
+    } catch (error) {
+      $("info-error").textContent = error.message;
+      googleBox.checked = !googleBox.checked;
+    }
     return;
   }
   const box = event.target.closest("[data-app-grant]");
@@ -4067,7 +7883,88 @@ $("info-panel")?.addEventListener("change", async (event) => {
   }
 });
 $("info-panel")?.addEventListener("submit", async (event) => {
-  const form = event.target.closest("#apps-connect");
+  const memoryForm = event.target.closest("#memory-search");
+  if (memoryForm) {
+    event.preventDefault();
+    try {
+      const query = String(new FormData(memoryForm).get("query") || "");
+      const data = await api("/api/context/search", { method: "POST", body: JSON.stringify({ agent: state.current, query }) });
+      infoState.memoryHits = data.error || (data.results || []).map((row) => row.content).join(" · ") || "No memories found.";
+      renderInfo();
+    } catch (error) {
+      $("info-error").textContent = error.message;
+    }
+    return;
+  }
+  const taskForm = event.target.closest("#captain-task");
+  const termForm = event.target.closest("#term-send");
+  if (taskForm || termForm) {
+    event.preventDefault();
+    try {
+      $("info-error").textContent = "";
+      if (taskForm) {
+        const fields = new FormData(taskForm);
+        const project = String(fields.get("project") || "").trim();
+        const prompt = String(fields.get("prompt") || "");
+        const agent = state.current === "captain-first-mate" ? "" : state.current;
+        await api("/api/captain/lanes", { method: "POST", body: JSON.stringify({ name: project, project, prompt, agent }) });
+        terminalState.active = project;
+        terminalState.taskOpen = false;
+      } else {
+        const text = String(new FormData(termForm).get("text") || "");
+        if (!text) return;
+        if (terminalState.active) {
+          await api(`/api/captain/lanes/${encodeURIComponent(terminalState.active)}/input`, { method: "POST", body: JSON.stringify({ text, enter: true }) });
+        } else if (state.current && state.current !== "captain-first-mate") {
+          await api(`/api/captain/agent-terminal/${encodeURIComponent(state.current)}/send`, { method: "POST", body: JSON.stringify({ text }) });
+        }
+      }
+      await refreshTerminal();
+    } catch (error) {
+      $("info-error").textContent = error.message;
+    }
+    return;
+  }
+  const apiForm = event.target.closest("#api-link");
+  const sshForm = event.target.closest("#ssh-link");
+  const loraForm = event.target.closest("#lora-add");
+  if (apiForm || sshForm || loraForm) {
+    event.preventDefault();
+    try {
+      $("info-error").textContent = "";
+      if (apiForm) {
+        const fields = new FormData(apiForm);
+        state.linkStore = await api("/api/link-store", { method: "POST", body: JSON.stringify({ kind: "api", name: fields.get("api-label"), key: fields.get("api-token"), agent: state.current }) });
+      } else if (sshForm) {
+        const fields = new FormData(sshForm);
+        state.linkStore = await api("/api/link-store", { method: "POST", body: JSON.stringify({
+          kind: "ssh",
+          label: fields.get("ssh-label"),
+          host: fields.get("host"),
+          port: fields.get("port"),
+          username: fields.get("ssh-adv-user"),
+          private_key: fields.get("ssh-secret"),
+          password: fields.get("ssh-adv-pass"),
+          pod_id: fields.get("pod_id"),
+          loras_dir: fields.get("loras_dir"),
+          agent: state.current,
+        }) });
+      } else if (loraForm) {
+        const fields = new FormData(loraForm);
+        const file = fields.get("file");
+        if (file && file.name) {
+          await fetch("/api/loras/upload", { method: "POST", credentials: "same-origin", headers: { "X-Filename": file.name }, body: file });
+        }
+        const data = await api("/api/loras", { method: "POST", body: JSON.stringify({ name: fields.get("name"), trigger: fields.get("trigger"), base: fields.get("base"), urn: fields.get("urn") }) });
+        state.loras = data.loras || [];
+      }
+      renderInfo();
+    } catch (error) {
+      $("info-error").textContent = error.message;
+    }
+    return;
+  }
+  const form = event.target.closest("#mcp-official-connect");
   if (!form) return;
   event.preventDefault();
   const service = new FormData(form).get("service");
@@ -4079,6 +7976,26 @@ $("info-panel")?.addEventListener("submit", async (event) => {
   }
 });
 $("info-panel")?.addEventListener("click", async (event) => {
+  const linkGrant = event.target.closest("[data-link-grant]");
+  if (linkGrant) {
+    try {
+      state.linkStore = await api("/api/link-store", { method: "POST", body: JSON.stringify({ action: "grant", kind: linkGrant.dataset.linkGrant, id: linkGrant.dataset.linkId, agent: state.current, enabled: linkGrant.checked }) });
+      renderInfo();
+    } catch (error) {
+      $("info-error").textContent = error.message;
+    }
+    return;
+  }
+  const drop = event.target.closest("[data-link-delete]");
+  if (drop) {
+    try {
+      state.linkStore = await api("/api/link-store", { method: "POST", body: JSON.stringify({ action: "delete", kind: drop.dataset.linkDelete, id: drop.dataset.linkId }) });
+      renderInfo();
+    } catch (error) {
+      $("info-error").textContent = error.message;
+    }
+    return;
+  }
   if (event.target.closest("#info-restart-ack")) {
     try {
       await api("/api/gateway-restart/ack", { method: "POST", body: "{}" });
@@ -4088,11 +8005,26 @@ $("info-panel")?.addEventListener("click", async (event) => {
     }
     return;
   }
+  const nousConnect = event.target.closest("[data-nous-connect]");
+  if (nousConnect) {
+    try {
+      $("info-error").textContent = "";
+      if (nousConnect.dataset.nousOn === "1") {
+        await api("/api/nous/disconnect", { method: "POST", body: JSON.stringify({ app: nousConnect.dataset.nousConnect }) });
+        await loadConnectionGrants();
+      } else {
+        await startNousConnect(nousConnect.dataset.nousConnect || "");
+      }
+    } catch (error) {
+      $("info-error").textContent = error.message;
+    }
+    return;
+  }
   const connect = event.target.closest("[data-sidebar-connect]");
   if (connect) {
     try {
       $("info-error").textContent = "";
-      await startAgentConnect(connect.dataset.sidebarConnect || "");
+      await startAgentConnect(connect.dataset.sidebarConnect || "", { addAccount: connect.dataset.addAccount === "1" });
     } catch (error) {
       $("info-error").textContent = error.message;
     }
@@ -4206,29 +8138,104 @@ $("connection-form").addEventListener("submit", async (event) => {
     $("connection-error").textContent = error.message;
   }
 });
-$("open-sidebar").addEventListener("click", () => openSidebar());
-$("close-sidebar").addEventListener("click", () => closeSidebar());
-$("sidebar-scrim")?.addEventListener("click", () => closeSidebar());
-$("conv-tabs")?.addEventListener("click", (event) => {
-  const close = event.target.closest("[data-close-tab]");
-  if (close) {
-    closeConversationTab(close.dataset.closeTab).catch((error) => setStatus(error.message, true));
-    return;
-  }
-  const tab = event.target.closest("[data-tab]");
-  if (tab) activateConversationTab(tab.dataset.tab).catch((error) => setStatus(error.message, true));
-});
+$("open-sidebar").addEventListener("click", () => $("sidebar").classList.add("is-open"));
+$("close-sidebar").addEventListener("click", () => $("sidebar").classList.remove("is-open"));
 
 const sidebarKey = "cadu-sidebar";
 const drawerKey = "cadu-drawer";
 function readBox(key) {
   try { return JSON.parse(localStorage.getItem(key) || "{}"); } catch (error) { return {}; }
 }
+let chromeFitting = false;
+
+function boxContains(inner, outer) {
+  if (!inner || !outer) return true;
+  const a = inner.getBoundingClientRect();
+  const b = outer.getBoundingClientRect();
+  return a.width > 0 && a.left >= b.left - 0.5 && a.right <= b.right + 0.5;
+}
+
+function chromeFits() {
+  const header = document.querySelector(".chat-bar");
+  const row = document.querySelector("#composer .input-row");
+  const chipsBox = document.querySelector("#composer .input-chips");
+  const chips = [...document.querySelectorAll("#composer .input-chips .qa-arm")];
+  const actions = [...document.querySelectorAll("#composer .input-actions .composer-circle-btn, #composer .clip")].filter((el) => el.offsetParent !== null);
+  const labels = [...document.querySelectorAll(".mode-pill, .usage-pill, .model-pill--active")];
+  if (chips.length !== 5) return false;
+  const modelWrap = document.querySelector(".model-active-wrap");
+  const modelSwitch = document.querySelector(".model-switch");
+  if (header && header.scrollWidth > header.clientWidth + 1) return false;
+  if (modelWrap && modelWrap.scrollWidth > modelWrap.clientWidth + 1) return false;
+  if (modelSwitch && modelSwitch.scrollWidth > modelSwitch.clientWidth + 1) return false;
+  if (chipsBox && chipsBox.scrollWidth > chipsBox.clientWidth + 1) return false;
+  if (row && row.scrollWidth > row.clientWidth + 1) return false;
+  if (chips.some((chip) => chip.scrollWidth > chip.clientWidth + 1 || chip.textContent.trim() === "" || !boxContains(chip, chipsBox) || !boxContains(chip, row))) return false;
+  if (actions.some((button) => !boxContains(button, row))) return false;
+  if (labels.some((pill) => pill.scrollWidth > pill.clientWidth + 1 || !boxContains(pill, header))) return false;
+  return true;
+}
+
+function setQaChipShort(short) {
+  const button = $("qa-arm");
+  if (!button) return;
+  const full = button.dataset.qaFull || "QA Judge";
+  button.dataset.qaShort = short ? "1" : "0";
+  button.textContent = short ? "QA" : full;
+}
+
+function applyChromeScale(scale) {
+  const root = document.documentElement;
+  const next = Math.max(0, Math.min(1, scale));
+  root.style.setProperty("--chrome-scale", next.toFixed(3));
+  root.dataset.chromeFit = next < 0.92 ? "tight" : "roomy";
+}
+
+function fitChrome() {
+  if (chromeFitting) return;
+  chromeFitting = true;
+  try {
+    const available = Math.round(document.querySelector(".chat")?.clientWidth || window.innerWidth);
+    const settle = (next) => {
+      applyChromeScale(next);
+      if (state.model) showModel(state.model);
+      void document.querySelector("#composer .input-row")?.offsetWidth;
+      return chromeFits();
+    };
+    const fitScale = () => {
+      let scale = available >= 920 ? 1 : Math.max(0, Math.min(1, (available - 300) / 520));
+      if (!settle(scale)) {
+        for (let step = 0; step < 24 && scale > 0; step += 1) {
+          scale = Math.max(0, scale - 0.04);
+          if (settle(scale)) break;
+        }
+      }
+      while (scale < 1) {
+        const grown = Math.min(1, scale + 0.04);
+        if (!settle(grown)) {
+          settle(scale);
+          break;
+        }
+        scale = grown;
+      }
+      return chromeFits();
+    };
+    setQaChipShort(false);
+    if (!fitScale()) {
+      setQaChipShort(true);
+      fitScale();
+    }
+  } finally {
+    chromeFitting = false;
+  }
+}
+
 function applySidebar() {
   const saved = readBox(sidebarKey);
   const width = Math.min(420, Math.max(220, Number(saved.width) || 300));
   document.documentElement.style.setProperty("--sidebar-width", `${width}px`);
   $("app").classList.toggle("is-rail", Boolean(saved.rail));
+  fitChrome();
   const drawer = readBox(drawerKey);
   if (drawer.width) $("editor-drawer").style.width = `${Math.min(640, Math.max(280, Number(drawer.width)))}px`;
 }
@@ -4277,6 +8284,82 @@ for (const button of document.querySelectorAll("[data-tier-kind]")) {
     drawModelResults($("model-query")?.value || "", { menu: true });
   });
 }
+$("mode-obliterated")?.addEventListener("click", () => { chooseRunpodMode("obliterated").catch((error) => setRunpodNotice((error && error.message) || "Could not open Obliterated.", "error")); });
+$("mode-advanced")?.addEventListener("click", () => { chooseRunpodMode("advanced").catch((error) => setRunpodNotice((error && error.message) || "Could not open Advanced.", "error")); });
+$("runpod-keep")?.addEventListener("click", () => { toggleRunpodKeep().catch((error) => setRunpodNotice((error && error.message) || "Could not check RunPod.", "error")); });
+async function watchRunpodStarting(pendingMode) {
+  window.clearInterval(runpodStartPoll);
+  const startedAt = Date.now();
+  const tick = async () => {
+    await refreshRunpodModes();
+    const secs = Math.round((Date.now() - startedAt) / 1000);
+    if (runpodMode.running) {
+      window.clearInterval(runpodStartPoll);
+      runpodStartPoll = 0;
+      paintRunpodKeep();
+      if (pendingMode && runpodModeReady(pendingMode)) {
+        if (!runpodModeForModel(state.model)) runpodMode.previous = state.model;
+        runpodMode.active = pendingMode;
+        const picked = runpodMode.models[pendingMode] || {};
+        if (picked.id) {
+          showModel(picked.id);
+          try { await setModel(picked.id, "runpod"); } catch (error) { /* model switch is best effort */ }
+        }
+        paintRunpodModes();
+        setRunpodNotice("RunPod is RUNNING. " + (pendingMode === "advanced" ? "Advanced" : "Obliterated") + " selected.", "ok");
+      } else {
+        setRunpodNotice("RunPod is RUNNING." + (pendingMode ? " Click " + (pendingMode === "advanced" ? "Advanced" : "Obliterated") + " to use it." : ""), "ok");
+      }
+      return;
+    }
+    if (secs > 300) {
+      window.clearInterval(runpodStartPoll);
+      runpodStartPoll = 0;
+      setRunpodNotice("RunPod is still " + runpodStatusLabel() + " after 5 min. Check the RunPod console.", "error");
+      return;
+    }
+    setRunpodNotice("Starting RunPod… status " + runpodStatusLabel() + " (" + secs + "s)", "busy", { sticky: true });
+  };
+  runpodStartPoll = window.setInterval(() => { tick().catch(() => {}); }, 5000);
+}
+
+$("runpod-confirm")?.addEventListener("click", async (event) => {
+  const box = $("runpod-confirm");
+  if (event.target.closest("[data-runpod-no]")) {
+    if (box) box.hidden = true;
+    runpodPendingMode = "";
+    setRunpodNotice("RunPod start cancelled. GPU stays off.", "info");
+    return;
+  }
+  if (!event.target.closest("[data-runpod-yes]")) return;
+  const pendingMode = runpodPendingMode;
+  runpodPendingMode = "";
+  const yes = box ? box.querySelector("[data-runpod-yes]") : null;
+  if (yes) yes.disabled = true;
+  setRunpodNotice("Starting RunPod… sending start request", "busy", { sticky: true });
+  try {
+    const data = await api("/api/runpod/start", { method: "POST", body: JSON.stringify({ confirm: true }) });
+    if (box) box.hidden = true;
+    await refreshRunpodModes();
+    const st = String((data && data.status) || runpodMode.status || "").toUpperCase();
+    if (runpodMode.running) {
+      setRunpodNotice("RunPod is RUNNING.", "ok");
+      if (pendingMode) await chooseRunpodMode(pendingMode);
+    } else {
+      setRunpodNotice("Start request sent. RunPod status: " + (st || "STARTING") + "…", "busy", { sticky: true });
+      watchRunpodStarting(pendingMode);
+    }
+  } catch (error) {
+    if (box) box.hidden = true;
+    const runpodDetail =
+      (error && error.data && typeof error.data.error === "string" && error.data.error.trim()) ||
+      (error && error.message) ||
+      "unknown error";
+    setRunpodNotice("Could not start RunPod: " + runpodDetail, "error", { sticky: true });
+  } finally {
+    if (yes) yes.disabled = false;
+  }
+});
 $("model-pill").addEventListener("click", (event) => {
   event.stopPropagation();
   const menu = $("model-menu");
@@ -4293,15 +8376,32 @@ document.addEventListener("click", (event) => {
   if (!inModel) closeModelMenu();
   const inQa = $("qa-menu")?.contains(event.target) || event.target === $("qa-arm") || event.target.closest?.(".qa-arm-wrap");
   if (!inQa) closeQaMenu();
+  const inAccess = $("access-menu")?.contains(event.target) || event.target === $("access-arm");
+  if (!inAccess) closeAccessMenu();
 });
-window.addEventListener("resize", () => {
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  if ($("access-menu") && !$("access-menu").hidden) closeAccessMenu();
+});
+function placeOpenComposerMenus() {
   if (!$("model-menu")?.hidden) placeModelMenu();
   if (!$("qa-menu")?.hidden) placeQaMenu();
+  if (!$("access-menu")?.hidden) placeAboveButton($("access-menu"), $("access-arm"));
+  if (!$("council-menu")?.hidden) placeRosterMenu();
+}
+window.addEventListener("resize", () => {
+  placeOpenComposerMenus();
+  fitChrome();
 });
 window.visualViewport?.addEventListener("resize", () => {
-  if (!$("model-menu")?.hidden) placeModelMenu();
-  if (!$("qa-menu")?.hidden) placeQaMenu();
+  placeOpenComposerMenus();
+  fitChrome();
 });
+window.visualViewport?.addEventListener("scroll", placeOpenComposerMenus);
+if (window.ResizeObserver) {
+  const chromeWatch = new ResizeObserver(() => fitChrome());
+  if (document.querySelector(".chat")) chromeWatch.observe(document.querySelector(".chat"));
+}
 $("sidebar-collapse").addEventListener("click", () => {
   const saved = readBox(sidebarKey);
   saved.rail = !$("app").classList.contains("is-rail");
@@ -4379,7 +8479,8 @@ const infoState = {
   swarmId: "",
   tab: "dash",
   filter: "all",
-  mediaBucket: "inbound",
+  mediaBucket: "output",
+  mediaShown: 9,
   query: "",
   shown: 24,
   data: null,
@@ -4449,11 +8550,18 @@ function renderInfo() {
   else if (infoState.tab === "cron") body.innerHTML = jobsHtml(data);
   else if (infoState.tab === "mcp") body.innerHTML = mcpHtml(data);
   else if (infoState.tab === "apps") body.innerHTML = appsHtml();
+  else if (infoState.tab === "terminal") body.innerHTML = terminalHtml();
+  else if (infoState.tab === "apis") body.innerHTML = apisHtml();
+  else if (infoState.tab === "loras") body.innerHTML = lorasHtml();
   else if (infoState.tab === "skills") body.innerHTML = skillsHtml(data);
-  else if (infoState.tab === "media") body.innerHTML = mediaHtml(data);
+  else if (infoState.tab === "media") body.innerHTML = mediaHtml(data, agent);
   else body.innerHTML = dashHtml(data, agent);
   if (infoState.tab === "skills") loadHermesSkills(agent.id);
-  if (infoState.tab === "apps" && !state.connections) loadConnectionGrants().catch((error) => { $("info-error").textContent = error.message; });
+  if ((infoState.tab === "apps" || infoState.tab === "mcp") && !state.connections) loadConnectionGrants().catch((error) => { $("info-error").textContent = error.message; });
+  if (infoState.tab === "apis") loadLinkStore().catch((error) => { $("info-error").textContent = error.message; });
+  if (infoState.tab === "loras") loadLoras().catch((error) => { $("info-error").textContent = error.message; });
+  if (infoState.tab === "terminal") startTerminalPoll();
+  else stopTerminalPoll();
 }
 
 function dashHtml(data, agent) {
@@ -4480,12 +8588,19 @@ function formatBytes(size) {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function isVideoItem(item) {
+  const name = String(item.name || "").toLowerCase();
+  return /\.(mp4|webm|mov|m4v)$/.test(name);
+}
+
 function isImageItem(item) {
   const name = String(item.name || "").toLowerCase();
+  if (isVideoItem(item)) return true;
   return item.kind === "media" && /\.(png|jpe?g|webp|gif|bmp)$/.test(name);
 }
 
-function mediaHtml(data) {
+function mediaHtml(data, agent) {
+  const zipAgent = agent && agent.id ? encodeURIComponent(agent.id) : "";
   const bucket = infoState.mediaBucket === "output" ? "output" : "inbound";
   const items = (data.library || []).filter((item) => {
     const direction = item.direction === "output" ? "output" : "inbound";
@@ -4498,10 +8613,21 @@ function mediaHtml(data) {
     ["inbound", "Inbox"],
     ["output", "Output"],
   ].map(([id, label]) => `<button type="button" data-media-bucket="${id}" class="${bucket === id ? "is-active" : ""}">${label}</button>`).join("");
-  const shownImages = images.slice(0, infoState.shown);
+  const shownImages = images.slice(0, infoState.mediaShown);
   const grid = shownImages.length
-    ? `<div class="media-grid">${shownImages.map((item) => `<a class="media-tile" href="${escapeHtml(item.url || "#")}" target="_blank" rel="noopener" title="${escapeHtml(item.name)}"><img src="${escapeHtml(item.url || "")}" alt="${escapeHtml(item.name)}" loading="lazy"></a>`).join("")}</div>${images.length > shownImages.length ? `<button type="button" class="show-more" data-more="1">Show more images</button>` : ""}`
-    : `<p class="hint">No images in ${bucket === "output" ? "Output" : "Inbox"} yet.</p>`;
+    ? `<div class="media-grid">${shownImages.map((item) => {
+        const isVid = isVideoItem(item);
+        const url = String(item.url || "");
+        const dl = url ? `${url}${url.includes("?") ? "&" : "?"}download=1` : "#";
+        const inner = isVid
+          ? `<video src="${escapeHtml(url)}" muted playsinline preload="metadata"></video><span class="media-play" aria-hidden="true">&#9654;</span>`
+          : `<img src="${escapeHtml(url)}" alt="${escapeHtml(item.name)}" loading="lazy">`;
+        const refPath = escapeHtml(String(item.path || ""));
+        const refAgent = escapeHtml(String((agent && agent.id) || ""));
+        const refActions = isVid ? "" : `<span class="media-ref-actions"><button type="button" data-media-use-ref="${refPath}" data-ref-url="${escapeHtml(url)}" data-ref-name="${escapeHtml(item.name)}" title="Use as reference in the composer">Use as Ref</button><button type="button" data-media-save-ref="${refPath}" data-ref-url="${escapeHtml(url)}" data-ref-name="${escapeHtml(item.name)}" data-ref-agent="${refAgent}" data-ref-output="${item.direction === "output" ? "1" : "0"}" title="Save as a named reference">Save as Ref</button></span>`;
+        return `<div class="media-cell"><button type="button" class="media-tile${isVid ? " is-video" : ""}" data-media-open="${escapeHtml(url)}" data-media-name="${escapeHtml(item.name)}" title="${escapeHtml(item.name)}">${inner}</button>${refActions}<a class="media-dl" href="${escapeHtml(dl)}" download="${escapeHtml(item.name)}" title="Download" aria-label="Download ${escapeHtml(item.name)}"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v12"/><path d="m6 11 6 6 6-6"/><path d="M5 20h14"/></svg></a></div>`;
+      }).join("")}</div>${images.length > shownImages.length ? `<button type="button" class="show-more" data-more="1">Show more</button>` : ""}`
+    : `<p class="hint">No images or videos in ${bucket === "output" ? "Output" : "Inbox"} yet.</p>`;
   const fileRows = files.slice(0, infoState.shown).map((item) => `
     <div class="lib-row media-file-row">
       <i class="lib-thumb file" aria-hidden="true"></i>
@@ -4512,8 +8638,12 @@ function mediaHtml(data) {
   const fileCard = files.length
     ? `<p class="lib-label">Files</p><div class="lib-card">${fileRows}</div>${files.length > infoState.shown ? `<button type="button" class="show-more" data-more="1">Show more files</button>` : ""}`
     : `<p class="lib-label">Files</p><p class="hint">No documents in this bucket.</p>`;
-  return `<div class="lib-filters media-buckets">${buckets}</div>
-    <p class="lib-label">${bucket === "output" ? "Generated images" : "Uploaded images"}</p>
+  const zip = zipAgent ? `<p class="gen-zip"><a class="gen-download" href="/api/media/zip?agent=${zipAgent}">Download all (.zip)</a></p>` : "";
+  // Saved references are inputs: show them only in the Inbox view, never with generated Output.
+  const refsBlock = bucket === "output" ? "" : mediaRefsHtml();
+  return `${refsBlock}<div class="lib-filters media-buckets">${buckets}</div>
+    ${zip}
+    <p class="lib-label">${bucket === "output" ? "Generated media" : "Uploaded media"}</p>
     ${grid}
     ${fileCard}`;
 }
@@ -4550,6 +8680,20 @@ function sessionContextHtml() {
   const totalChars = rows.reduce((sum, row) => sum + String(row.text || "").length, 0);
   const estTokens = Math.round(totalChars / 4);
   const sessionLabel = escapeHtml(String(infoState.sessionMeta?.session || "—"));
+  const meter = infoState.contextStatus || {};
+  const engines = `<section class="info-card">
+      <h3>Context meter</h3>
+      <p class="hint">${meter.messages || rows.length} messages · ~${Number(meter.tokens || estTokens).toLocaleString()} tokens · ${meter.percent || 0}% of window</p>
+      <p class="hint">Last compacted: ${escapeHtml(meter.last_compacted_at || "never")}</p>
+    </section>
+    <section class="info-card">
+      <h3>Context engines</h3>
+      <label class="lib-row"><input type="checkbox" data-context-toggle="ponytail" ${meter.ponytail && meter.ponytail.enabled ? "checked" : ""}><span class="skill-copy"><strong>Ponytail</strong><small>${meter.ponytail && meter.ponytail.available ? "Available" : "Not installed"}</small></span></label>
+      <label class="lib-row"><input type="checkbox" data-context-toggle="graphify" ${meter.graphify && meter.graphify.enabled ? "checked" : ""}><span class="skill-copy"><strong>Graphify</strong><small>${meter.graphify && meter.graphify.available ? "Available" : "Not installed"} · local only</small></span></label>
+      <label class="lib-row"><input type="checkbox" data-context-toggle="supermemory_autosave" ${meter.supermemory && meter.supermemory.autosave ? "checked" : ""}><span class="skill-copy"><strong>Supermemory</strong><small>${escapeHtml((meter.supermemory && meter.supermemory.status) || "Not connected")}</small></span></label>
+      <form id="memory-search" class="info-form"><label>Recall<input name="query" autocomplete="off" placeholder="Search memory"></label><button type="submit">Search</button></form>
+      <p class="hint" id="memory-hits">${escapeHtml(infoState.memoryHits || "")}</p>
+    </section>`;
   const windowNote =
     rows.length > 40
       ? `<p class="hint">Each turn sends the latest <strong>40</strong> active messages to the model. Older rows stay in storage until you delete them.</p>`
@@ -4569,7 +8713,7 @@ function sessionContextHtml() {
     </article>`;
     })
     .join("");
-  return `<section class="info-card session-context-card">
+  return `${engines}<section class="info-card session-context-card">
     <div class="session-context-head">
       <div>
         <h3>Session context</h3>
@@ -4591,6 +8735,11 @@ async function loadSessionContext() {
   infoState.sessionMessages = data.messages || [];
   infoState.sessionHasMore = Boolean(data.has_more);
   infoState.sessionMeta = { session: data.session || "", profile: data.profile || "" };
+  try {
+    infoState.contextStatus = await api(`/api/context/status?agent=${encodeURIComponent(agent.id)}`);
+  } catch (error) {
+    infoState.contextStatus = {};
+  }
 }
 
 async function clearAllSessionContext() {
@@ -4616,11 +8765,19 @@ async function deleteSessionContextMessage(messageId) {
   const item = (infoState.sessionMessages || []).find((row) => String(row.id) === String(messageId));
   if (!item) return;
   if (!window.confirm(deleteMessageConfirmText(item))) return;
-  await api("/api/transcript/delete", {
-    method: "POST",
-    body: JSON.stringify({ agent: state.current, message_id: String(messageId) }),
-  });
-  state.transcript = chatHistory().filter((row) => String(row.id) !== String(messageId));
+  const chatRow = chatHistory().find((row) => String(row.id) === String(messageId));
+  rememberDeleted(chatRow || item);
+  state.transcript = filterDeletedRows(chatHistory().filter((row) => String(row.id) !== String(messageId)));
+  syncTranscriptCache();
+  drawTranscript();
+  try {
+    await api("/api/transcript/delete", {
+      method: "POST",
+      body: JSON.stringify({ agent: state.current, message_id: String(messageId), ...(isManagedConversation() ? { session: state.conversation } : {}) }),
+    });
+  } catch (error) {
+    setStatus("Could not delete the message on the server.", true);
+  }
   await loadSessionContext();
   renderInfo();
   drawTranscript();
@@ -4630,45 +8787,394 @@ function appAccountRow(id, title, status, on) {
   return `<label class="lib-row"><input type="checkbox" data-app-grant="${escapeHtml(id)}" ${on ? "checked" : ""}><span class="skill-copy"><strong>${escapeHtml(title)}</strong><small>${escapeHtml(status)}</small></span></label>`;
 }
 
+async function loadLinkStore() {
+  if (state.linkStore || state.linkStoreLoading) return;
+  state.linkStoreLoading = true;
+  try {
+    state.linkStore = await api("/api/link-store");
+  } finally {
+    state.linkStoreLoading = false;
+  }
+  const body = $("info-body");
+  if (body && infoState.tab === "apis") body.innerHTML = apisHtml();
+}
+
+async function loadLoras() {
+  if (state.loras || state.lorasLoading) return;
+  state.lorasLoading = true;
+  try {
+    const data = await api("/api/loras");
+    state.loras = data.loras || [];
+  } finally {
+    state.lorasLoading = false;
+  }
+  const body = $("info-body");
+  if (body && infoState.tab === "loras") body.innerHTML = lorasHtml();
+}
+
+const HIDDEN_NOUS_GOOGLE_APPS = new Set([
+  "gmail",
+  "googledrive",
+]);
+const NOUS_APP_TITLES = {
+  googlecalendar: "Google Calendar",
+  googledocs: "Google Docs",
+  googlesheets: "Google Sheets",
+  googleslides: "Google Slides",
+  googletasks: "Google Tasks",
+};
+
+function renderGoogleServiceRows(service, title, statusObj, fallbackAgents, currentAgentId) {
+  const rawAccounts = Array.isArray(statusObj && statusObj.accounts) ? statusObj.accounts : [];
+  let accounts = rawAccounts;
+  if (!accounts.length && statusObj && statusObj.state === "connected") {
+    accounts = [{ id: (statusObj.email || "primary").toLowerCase(), email: statusObj.email || "", state: "connected", agents: fallbackAgents || [] }];
+  }
+  const rows = [];
+  for (const acct of accounts) {
+    const email = acct.email || acct.id || "Connected account";
+    if (!matchesQuery(service + " " + title + " " + email)) continue;
+    const on = Array.isArray(acct.agents) ? acct.agents.includes(currentAgentId) : Boolean((fallbackAgents || []).includes(currentAgentId));
+    let sub = "Not connected";
+    if (acct.state === "connected") {
+      if (service === "gmail" && statusObj && statusObj.tools === "not_loading") {
+        sub = "Connected, but agent tools not loading";
+      } else {
+        sub = on ? "Connected (enabled for this bot)" : "Connected (off for this bot)";
+      }
+    } else if (acct.state === "reconnect") {
+      sub = "Reconnect needed";
+    }
+    rows.push(
+      `<label class="lib-row"><input type="checkbox" data-google-grant="${escapeHtml(service)}" data-account-id="${escapeHtml(acct.id || email)}" ${on ? "checked" : ""}><span class="skill-copy"><strong>${escapeHtml(email)}</strong><small>${escapeHtml(sub)}</small></span></label>`
+    );
+  }
+  const addLabel = accounts.length ? "Add account" : ("Connect " + title);
+  const header = `<div class="google-service-head"><strong>${escapeHtml(title)}</strong><button type="button" class="apps-add-btn" data-sidebar-connect="${escapeHtml(service)}" data-add-account="1">${escapeHtml(addLabel)}</button></div>`;
+  const empty = accounts.length
+    ? (rows.length ? "" : `<p class="hint">Hidden by search.</p>`)
+    : `<p class="hint">No ${escapeHtml(title)} account connected yet.</p>`;
+  return header + rows.join("") + empty;
+}
+
 function appsHtml() {
   const data = state.connections;
   if (!data) return `<section class="info-card"><h3>Accounts</h3><p class="hint">Loading accounts…</p></section>`;
   const agent = state.current;
   const saved = data.connections || [];
-  const gmail = data.gmail || { state: "disconnected" };
+  const gmail = data.gmail || { state: "disconnected", accounts: [] };
   const gmailSaved = saved.find((item) => item.id === "gmail");
-  const gmailOn = Boolean(gmailSaved && (gmailSaved.agents || []).includes(agent));
-  const rows = [];
-  if (matchesQuery(`gmail ${gmail.email || ""}`)) {
-    if (gmail.state === "connected") rows.push(appAccountRow("gmail", "Gmail", gmail.email || "Connected", gmailOn));
-    else rows.push(`<div class="lib-row"><span class="skill-copy"><strong>Gmail</strong><small>Not connected</small></span><button type="button" data-sidebar-connect="gmail">Connect</button></div>`);
+  const driveAuth = data.drive || { state: "disconnected", email: "", accounts: [] };
+  const driveSaved = saved.find((item) => item.id === "drive" || item.preset === "drive");
+  const gmailBlock = renderGoogleServiceRows("gmail", "Gmail", gmail, (gmailSaved && gmailSaved.agents) || [], agent);
+  const driveBlock = renderGoogleServiceRows("drive", "Google Drive", driveAuth, (driveSaved && driveSaved.agents) || [], agent);
+  const nous = ((state.nous && state.nous.apps) || []).filter(
+    (item) => !HIDDEN_NOUS_GOOGLE_APPS.has(String(item.id || "").toLowerCase())
+  );
+  const nousRows = nous.filter((item) => matchesQuery(`${item.title || ""} ${item.id}`)).map((item) => {
+    const link = state.nousLink && state.nousLink.app === item.id ? state.nousLink : null;
+    const extra = link && link.url ? ` <a href="${escapeHtml(link.url)}" target="_blank" rel="noopener">Open the Nous link</a>` : "";
+    const expired = link && link.expired ? " Link expired. Try again." : "";
+    const status = item.status === "connected" ? "Connected" : "Not connected";
+    const action = item.status === "connected" ? "Disconnect" : "Connect";
+    return `<div class="lib-row"><input type="checkbox" data-nous-grant="${escapeHtml(item.id)}" ${item.enabled ? "checked" : ""}><span class="skill-copy"><strong>${escapeHtml(NOUS_APP_TITLES[String(item.id || "").toLowerCase()] || item.title || item.id)}</strong><small>${escapeHtml(status)}${extra}${escapeHtml(expired)}</small></span><button type="button" data-nous-connect="${escapeHtml(item.id)}" data-nous-on="${item.status === "connected" ? "1" : "0"}">${action}</button></div>`;
+  });
+  const nousError = state.nous && state.nous.error ? `<p class="hint">${escapeHtml(state.nous.error)}</p>` : "";
+  return `<section class="info-card apps-card"><h3>Google accounts</h3>${gmailBlock}<hr class="apps-divider">${driveBlock}</section>
+    <section class="info-card apps-card"><h3>Nous apps</h3>${nousError}${nousRows.join("") || `<p class="hint">No Nous apps in the cache yet.</p>`}</section>`;
+}
+
+let terminalState = { lanes: [], active: "", output: "", online: false, taskOpen: false, pinned: true, mode: "single", picked: [], swarms: [] };
+
+function terminalHtml() {
+  const agent = currentAgent();
+  const slug = agent && agent.id !== "captain-first-mate" ? agent.id : "";
+  const lanes = (terminalState.lanes || []).filter((lane) => !slug || lane.agent === slug || (!lane.agent && lane.name.startsWith(`${slug}-`)));
+  const pills = lanes.map((lane) => {
+    const tone = lane.stalled ? "stalled" : (lane.status || "idle");
+    return `<button type="button" class="term-pill${lane.name === terminalState.active ? " is-active" : ""}" data-lane="${escapeHtml(lane.name)}"><span class="term-dot is-${escapeHtml(tone)}"></span> ${escapeHtml(lane.name)}</button>${openAppHtml(lane.preview_url)}<button type="button" class="term-pill" data-lane-stop="${escapeHtml(lane.name)}">Stop</button>`;
+  }).join("");
+  const task = terminalState.taskOpen ? `<form id="captain-task" class="info-card info-form term-task"><label>Project<input name="project" autocomplete="off" required></label><label>Task<textarea name="prompt" rows="3" required></textarea></label><button type="submit">Launch</button></form>` : "";
+  const status = terminalState.online ? `${agent ? agent.name : "Agent"} · Online` : "Sandbox offline";
+  return `<section class="info-card"><div class="term-head"><span class="term-dot${terminalState.online ? " is-on" : ""}"></span><span>${escapeHtml(status)}</span><button type="button" class="term-pill" id="lane-add">+ Lane</button><button type="button" class="term-pill" id="task-toggle">+ Task</button></div></section>
+    ${task}
+    <div class="term-lanes">${pills || `<p class="hint">No lanes for this agent.</p>`}</div>
+    <div class="term-shell"><pre id="term-view" class="term-view is-live" tabindex="0" aria-label="Terminal">${escapeHtml(terminalState.output || "")}</pre>
+    <div class="term-prompt-bar" data-term-focus="agent"><span class="term-prompt-prefix">builder@sandbox:/workspace/${escapeHtml(slug || "bot")} $</span><span id="agent-term-typed" class="term-prompt-typed">${escapeHtml(agentTermLine)}</span><span class="term-cursor" aria-hidden="true"></span></div>
+    <input id="term-keys" class="term-keys" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Terminal input"></div>`;
+}
+
+function captainsViewOpen() {
+  return Boolean($("captains") && !$("captains").hidden);
+}
+
+function botTermDockOpen() {
+  return Boolean($("bot-term-dock") && !$("bot-term-dock").hidden);
+}
+
+function terminalViewOpen() {
+  return botTermDockOpen() || (infoState.tab === "terminal" && $("info-panel") && !$("info-panel").hidden);
+}
+
+function stopTerminalPoll() {
+  if (terminalPoll) window.clearInterval(terminalPoll);
+  terminalPoll = 0;
+  if (!captainsViewOpen() && captainSwarmPoll) {
+    window.clearInterval(captainSwarmPoll);
+    captainSwarmPoll = 0;
   }
-  for (const item of saved) {
-    if (!item || item.id === "gmail" || item.blocked) continue;
-    if (!matchesQuery(`${item.title || ""} ${item.id}`)) continue;
-    const on = Boolean(item.enabled && (item.agents || []).includes(agent));
-    rows.push(appAccountRow(item.id, item.title || item.id, on ? "On for this agent" : (item.status || "Off"), on));
+}
+
+function syncSwarmPoll() {
+  const live = (terminalState.swarms || []).some((swarm) => Number((swarm.counts || {}).running) > 0);
+  const watching = captainsViewOpen() || terminalViewOpen();
+  if (!live || !watching) {
+    if (captainSwarmPoll) window.clearInterval(captainSwarmPoll);
+    captainSwarmPoll = 0;
+    return;
   }
-  const presets = (data.presets || []).filter((item) => !item.blocked);
-  const options = presets.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.title)}</option>`).join("");
+  if (captainSwarmPoll) return;
+  captainSwarmPoll = window.setInterval(() => {
+    if (document.hidden) return;
+    if (terminalViewOpen()) refreshTerminal().catch(() => {});
+    else if (captainsViewOpen()) refreshCaptains().catch(() => {});
+  }, 1200);
+}
+
+function paintBotTermDock() {
+  const host = $("bot-term-dock-body");
+  if (!host || !botTermDockOpen()) return;
+  const agent = currentAgent();
+  const slug = agent && agent.id !== "captain-first-mate" ? agent.id : "bot";
+  const title = $("bot-term-dock-title");
+  if (title) title.textContent = `${agent ? agent.name : "Bot"} · Sandbox Terminal${terminalState.online ? " (Online)" : " (Offline)"}`;
+  const existing = $("term-view");
+  if (existing && host.contains(existing) && $("term-keys")) {
+    existing.textContent = terminalState.output || "";
+    existing.scrollTop = existing.scrollHeight;
+    const typed = $("agent-term-typed");
+    if (typed) typed.textContent = agentTermLine;
+    return;
+  }
+  host.innerHTML = `<div class="term-shell"><pre id="term-view" class="term-view is-live" tabindex="0" aria-label="Bot terminal">${escapeHtml(terminalState.output || "")}</pre><div class="term-prompt-bar" data-term-focus="agent"><span class="term-prompt-prefix">builder@sandbox:/workspace/${escapeHtml(slug)} $</span><span id="agent-term-typed" class="term-prompt-typed">${escapeHtml(agentTermLine)}</span><span class="term-cursor" aria-hidden="true"></span></div><input id="term-keys" class="term-keys" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Terminal input"></div>`;
+  const view = $("term-view");
+  if (view) view.scrollTop = view.scrollHeight;
+}
+
+function startTerminalPoll() {
+  refreshTerminal().catch(() => {});
+  if (terminalPoll) return;
+  terminalPoll = window.setInterval(() => {
+    if (!terminalViewOpen() || document.hidden) return;
+    refreshTerminal().catch(() => {});
+  }, 700);
+}
+
+async function refreshTerminal() {
+  await refreshCaptainState();
+  const slug = state.current && state.current !== "captain-first-mate" ? state.current : "";
+  const scoped = (terminalState.lanes || []).filter((lane) => !slug || lane.agent === slug);
+  if (terminalState.active && !scoped.some((lane) => lane.name === terminalState.active)) terminalState.active = "";
+  if (terminalState.active) {
+    const view = $("term-view");
+    const pinned = !view || view.scrollTop + view.clientHeight >= view.scrollHeight - 12;
+    const lane = await api(`/api/captain/lanes/${encodeURIComponent(terminalState.active)}/output?lines=120`);
+    terminalState.output = lane.output || "";
+    terminalState.pinned = pinned;
+  } else if (slug && terminalState.online) {
+    const session = await api(`/api/captain/agent-terminal/${encodeURIComponent(slug)}`);
+    terminalState.output = session.output || "";
+    terminalState.lanes = session.lanes || scoped;
+  } else {
+    terminalState.output = terminalState.online ? "" : "Sandbox offline.";
+  }
+  if (botTermDockOpen()) paintBotTermDock();
+  if (captainsViewOpen()) drawCaptains(captainsSnapshot);
+  const body = $("info-body");
+  if (!body || infoState.tab !== "terminal") return;
+  const active = document.activeElement;
+  const keepTerm = active && (active.id === "term-view" || active.id === "term-keys");
+  const keep = active && body.contains(active) && (active.tagName === "INPUT" || active.tagName === "TEXTAREA") && active.id !== "term-keys";
+  const draft = keep ? active.value : "";
+  const name = keep ? active.name : "";
+  const existing = $("term-view");
+  if (existing && $("term-keys") && !terminalState.taskOpen) {
+    existing.textContent = terminalState.output || "";
+    if (terminalState.pinned) existing.scrollTop = existing.scrollHeight;
+    const status = body.querySelector(".term-head span:not(.term-dot)");
+    const agent = currentAgent();
+    if (status) status.textContent = terminalState.online ? `${agent ? agent.name : "Agent"} · Online` : "Sandbox offline";
+    const dot = body.querySelector(".term-head .term-dot");
+    if (dot) dot.classList.toggle("is-on", Boolean(terminalState.online));
+    if (keepTerm) active.focus();
+    return;
+  }
+  body.innerHTML = terminalHtml();
+  const next = $("term-view");
+  if (next && terminalState.pinned) next.scrollTop = next.scrollHeight;
+  if (keepTerm && $("term-keys")) $("term-keys").focus();
+  if (keep && name) {
+    const field = body.querySelector(`[name="${name}"]`);
+    if (field) {
+      field.value = draft;
+      field.focus();
+    }
+  }
+}
+
+function apisHtml() {
+  if (!state.linkStore) return `<section class="info-card"><h3>APIs & SSH</h3><p class="hint">Loading connections…</p></section>`;
+  return linkSectionsHtml();
+}
+
+function linkSectionsHtml() {
+  const store = state.linkStore || { apis: [], ssh: [] };
+  const agent = state.current;
+  const apis = (store.apis || []).map((item) => {
+    const on = (item.agents || []).includes(agent);
+    return `<div class="lib-row"><input type="checkbox" data-link-grant="api" data-link-id="${escapeHtml(item.id)}" ${on ? "checked" : ""}><span class="skill-copy"><strong>${escapeHtml(item.name || item.id)}</strong><small>${item.saved ? "Saved" : "No key"}</small></span><button type="button" data-link-delete="api" data-link-id="${escapeHtml(item.id)}">Delete</button></div>`;
+  }).join("");
+  const ssh = (store.ssh || []).map((item) => {
+    const on = (item.agents || []).includes(agent);
+    return `<div class="lib-row"><input type="checkbox" data-link-grant="ssh" data-link-id="${escapeHtml(item.id)}" ${on ? "checked" : ""}><span class="skill-copy"><strong>${escapeHtml(item.label || item.id)}</strong><small>${escapeHtml(item.host || "")}</small></span><button type="button" data-link-delete="ssh" data-link-id="${escapeHtml(item.id)}">Delete</button></div>`;
+  }).join("");
+  return `<section class="info-card"><h3>APIs</h3><div class="link-list">${apis || `<p class="hint">No API connections.</p>`}</div></section>
+    <form id="api-link" class="info-card info-form" autocomplete="off"><h3>Add API</h3><label>Name<input name="api-label" autocomplete="off" data-lpignore="true" data-1p-ignore="true" required></label><label>Key<span class="secret-field"><input name="api-token" type="password" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" required>${secretToggleHtml()}</span></label><button type="submit">Save</button></form>
+    <section class="info-card"><h3>SSH</h3><div class="link-list">${ssh || `<p class="hint">No SSH connections.</p>`}</div></section>
+    <form id="ssh-link" class="info-card info-form" autocomplete="off"><h3>Add SSH</h3><label>Name<input name="ssh-label" autocomplete="off" data-lpignore="true" data-1p-ignore="true" placeholder="RunPod SSH" required></label><label>Key<span class="secret-field"><textarea name="ssh-secret" class="is-masked" rows="3" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" required></textarea>${secretToggleHtml()}</span></label><details class="ssh-advanced"><summary>Advanced (optional)</summary><label>Host<input name="host" autocomplete="off" data-lpignore="true" data-1p-ignore="true"></label><label>Port<input name="port" autocomplete="off" data-lpignore="true" data-1p-ignore="true"></label><label>Username<input name="ssh-adv-user" autocomplete="off" data-lpignore="true" data-1p-ignore="true"></label><label>Password<span class="secret-field"><input name="ssh-adv-pass" type="password" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true">${secretToggleHtml()}</span></label><label>Pod id<input name="pod_id" autocomplete="off" data-lpignore="true" data-1p-ignore="true"></label><label>LoRA directory<input name="loras_dir" value="/workspace/ComfyUI/models/loras" autocomplete="off" data-lpignore="true" data-1p-ignore="true"></label></details><button type="submit">Save</button></form>`;
+}
+
+function secretToggleHtml() {
+  return `<button type="button" class="secret-toggle" data-secret-toggle aria-label="Show secret"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="2.4" fill="none" stroke="currentColor" stroke-width="1.7"/></svg></button>`;
+}
+
+function toggleSecretField(button) {
+  const field = button && button.parentElement && button.parentElement.querySelector("input, textarea");
+  if (!field) return;
+  const hidden = field.classList.contains("is-masked") || field.type === "password";
+  if (field.tagName === "TEXTAREA") field.classList.toggle("is-masked", !hidden);
+  else field.type = hidden ? "text" : "password";
+  button.setAttribute("aria-label", hidden ? "Hide secret" : "Show secret");
+}
+
+function loraIdentityOn(item) {
+  if (typeof item.inject_identity === "boolean") return item.inject_identity;
+  return Boolean(String(item.identity_prompt || "").trim());
+}
+
+function lorasHtml() {
+  state.loraIdentityDraft = state.loraIdentityDraft || {};
+  const open = state.loraIdentityOpen || "";
+  const rows = (state.loras || []).map((item) => {
+    const id = String(item.id || "");
+    const safeId = escapeHtml(id);
+    const draft = state.loraIdentityDraft[id];
+    const prompt = draft ? draft.identity_prompt : String(item.identity_prompt || "");
+    const inject = draft ? Boolean(draft.inject_identity) : loraIdentityOn(item);
+    const expanded = open === id;
+    const badge = loraIdentityOn(item) && String(item.identity_prompt || "").trim() ? `<span class="lora-identity-badge">Identity on</span>` : "";
+    const editor = expanded ? `<div class="lora-identity" data-lora-identity="${safeId}">
+        <label class="lora-inject"><input type="checkbox" data-lora-inject="${safeId}" ${inject ? "checked" : ""}> <span>Always inject identity prompt</span></label>
+        <label class="lora-identity-label">Identity prompt<textarea data-lora-prompt="${safeId}" rows="5" placeholder="e.g. young adult woman with fair skin and freckles, ...">${escapeHtml(prompt)}</textarea></label>
+        <div class="lora-identity-actions"><button type="button" class="lora-identity-save" data-lora-save="${safeId}">Save</button><span class="lora-identity-status" data-lora-status="${safeId}" role="status" aria-live="polite">${escapeHtml((state.loraIdentityStatus || {})[id] || "")}</span></div>
+      </div>` : "";
+    return `<div class="lora-card${expanded ? " is-open" : ""}"><div class="lib-row lora-row" data-lora-toggle="${safeId}" role="button" tabindex="0" aria-expanded="${expanded ? "true" : "false"}"><span class="skill-copy"><strong>${escapeHtml(item.name || item.id)}${badge}</strong><small>${escapeHtml(item.trigger || "")} · ${escapeHtml(item.base || "")} · ${escapeHtml(item.filename || "")} · ${escapeHtml(item.status || "pending")}</small></span><label class="lora-active"><input type="checkbox" data-lora-active="${safeId}" ${item.active ? "checked" : ""}> Active</label></div>${editor}</div>`;
+  }).join("");
+  return `<section class="info-card"><h3>LoRAs</h3>${rows || `<p class="hint">No LoRAs yet.</p>`}</section>
+    <form id="lora-add" class="info-card info-form"><h3>Add LoRA</h3><label>Name<input name="name" required></label><label>Trigger<input name="trigger"></label><label>Base<input name="base" placeholder="sdxl or z-image-turbo"></label><label>Civitai URN<input name="urn"></label><label>File<input name="file" type="file" accept=".safetensors"></label><button type="submit">Save</button></form>`;
+}
+
+function rerenderLoras() {
+  const body = $("info-body");
+  if (body && infoState.tab === "loras") body.innerHTML = lorasHtml();
+}
+
+function toggleLoraIdentity(id) {
+  state.loraIdentityOpen = state.loraIdentityOpen === id ? "" : id;
+  rerenderLoras();
+}
+
+function rememberLoraDraft(target) {
+  const promptId = target.dataset ? target.dataset.loraPrompt : "";
+  const injectId = target.dataset ? target.dataset.loraInject : "";
+  const id = promptId || injectId;
+  if (!id) return;
+  state.loraIdentityDraft = state.loraIdentityDraft || {};
+  const card = target.closest("[data-lora-identity]");
+  if (!card) return;
+  state.loraIdentityDraft[id] = {
+    identity_prompt: card.querySelector("[data-lora-prompt]").value,
+    inject_identity: card.querySelector("[data-lora-inject]").checked,
+  };
+}
+
+async function saveLoraIdentity(id) {
+  const body = $("info-body");
+  const card = body ? body.querySelector(`[data-lora-identity="${CSS.escape(id)}"]`) : null;
+  if (!card) return;
+  const prompt = card.querySelector("[data-lora-prompt]").value;
+  const inject = card.querySelector("[data-lora-inject]").checked;
+  const button = card.querySelector("[data-lora-save]");
+  const status = card.querySelector("[data-lora-status]");
+  if (button) button.disabled = true;
+  if (status) { status.textContent = "Saving…"; status.classList.remove("is-error"); }
+  try {
+    const data = await api(`/api/loras/${encodeURIComponent(id)}/identity`, { method: "POST", body: JSON.stringify({ identity_prompt: prompt, inject_identity: inject }) });
+    if (Array.isArray(data.loras)) state.loras = data.loras;
+    else if (data.lora) state.loras = (state.loras || []).map((item) => (String(item.id) === id ? { ...item, ...data.lora } : item));
+    if (state.loraIdentityDraft) delete state.loraIdentityDraft[id];
+    state.loraIdentityStatus = { ...(state.loraIdentityStatus || {}), [id]: "Saved" };
+    const fresh = $("info-body") && $("info-body").querySelector(`[data-lora-identity="${CSS.escape(id)}"]`);
+    const freshStatus = fresh && fresh.querySelector("[data-lora-status]");
+    if (freshStatus) { freshStatus.textContent = "Saved"; freshStatus.classList.remove("is-error"); }
+    else rerenderLoras();
+    const row = (state.loras || []).find((item) => String(item.id) === id);
+    const badgeHost = $("info-body") && $("info-body").querySelector(`[data-lora-toggle="${CSS.escape(id)}"] strong`);
+    if (badgeHost && row) {
+      const old = badgeHost.querySelector(".lora-identity-badge");
+      if (old) old.remove();
+      if (loraIdentityOn(row) && String(row.identity_prompt || "").trim()) badgeHost.insertAdjacentHTML("beforeend", `<span class="lora-identity-badge">Identity on</span>`);
+    }
+  } catch (error) {
+    const message = error && error.message ? error.message : "Could not save";
+    state.loraIdentityStatus = { ...(state.loraIdentityStatus || {}), [id]: message };
+    if (status) { status.textContent = message; status.classList.add("is-error"); }
+  } finally {
+    const freshButton = $("info-body") && $("info-body").querySelector(`[data-lora-save="${CSS.escape(id)}"]`);
+    if (freshButton) freshButton.disabled = false;
+  }
+}
+
+function officialMcpHtml() {
+  const data = state.connections;
+  if (!data) return `<section class="info-card"><h3>Official remote servers</h3><p class="hint">Loading servers…</p></section>`;
+  const agent = state.current;
+  const saved = data.connections || [];
+  const mcpRows = MCP_SERVERS.filter((id) => id !== "drive" && matchesQuery(id)).map((id) => {
+    const found = saved.find((row) => row.id === id || row.preset === id);
+    const on = Boolean(found && (found.agents || []).includes(agent));
+    const status = found && found.enabled ? (on ? "Connected" : "Available (off for this bot)") : "Not connected";
+    return appAccountRow(id, id.charAt(0).toUpperCase() + id.slice(1), status, on);
+  });
   const restart = data.restart_needed
     ? `<p class="hint">Restart needed. Profile tools changed. Restart the Hermes gateway before this agent can use them. This panel does not restart it. <button type="button" id="info-restart-ack">I restarted the gateway</button></p>`
     : "";
-  return `<section class="info-card"><h3>Accounts</h3><p class="hint">Saved once. The switch applies only to this agent.</p>${rows.join("") || `<p class="hint">No accounts yet.</p>`}${restart}</section>
-    <form id="apps-connect" class="info-card info-form"><h3>Connect an account</h3><label>Service<select name="service">${options}</select></label><button type="submit">Connect</button></form>`;
+  return `<section class="info-card mcp-sub"><h4>Official remote servers</h4><p class="hint">Check a server to turn it on for this bot.</p>${mcpRows.join("") || `<p class="hint">No official servers match the search.</p>`}${restart}</section>
+    <form id="mcp-official-connect" class="info-card info-form mcp-sub"><h4>Connect an official MCP server</h4><label>Server<select name="service">${MCP_SERVERS.filter((id) => id !== "drive").map((id) => `<option value="${escapeHtml(id)}">${escapeHtml(id)}</option>`).join("")}</select></label><button type="submit">Connect</button></form>`;
 }
 
 function mcpHtml(data) {
   const mcp = (data.mcp || []).filter((item) => matchesQuery(item.name)).map((item) => `
     <label class="lib-row"><input type="checkbox" data-mcp="${escapeHtml(item.name)}" checked> <span>${escapeHtml(item.name)}</span></label>`).join("");
-  return `<section class="info-card"><h3>Connected MCP servers</h3>${mcp || `<p class="hint">No MCP servers connected.</p>`}</section>
-    <form id="mcp-form" class="info-card info-form">
-      <h3>Add MCP server</h3>
+  return `<section class="info-card mcp-group"><h3>HERDZ connects to external services</h3><p class="hint">MCP servers HERDZ uses as a client.</p>${officialMcpHtml()}<section class="info-card mcp-sub"><h4>Connected MCP servers</h4>${mcp || `<p class="hint">No MCP servers connected.</p>`}</section>
+    <form id="mcp-form" class="info-card info-form mcp-sub">
+      <h4>Add MCP server</h4>
       <label>Name<input name="name" required></label>
       <label>URL<input name="url" type="url" placeholder="https://" required></label>
       <button type="submit">Add server</button>
       <span class="info-save-status" role="status"></span>
-    </form>`;
+    </form></section>
+    <section class="info-card mcp-group"><h3>External apps connect to HERDZ</h3><p class="hint">HERDZ MCP hub. External apps use a bearer token created in Settings.</p><p class="mcp-hub-url"><code>${escapeHtml(location.origin)}/mcp</code></p></section>`;
 }
 
 function skillsHtml(data) {
@@ -4762,11 +9268,13 @@ async function openSkills() {
   $("connections").hidden = true;
   $("settings").hidden = true;
   $("captains").hidden = true;
+  if ($("global-cmd")) $("global-cmd").hidden = true;
+  setGlobalTermActive(false);
   stopCaptains();
   $("skills-page").hidden = false;
   $("agent-name").textContent = "Skills";
   $("agent-desc").textContent = "Skills, plugins, and programs";
-  closeSidebar();
+  $("sidebar").classList.remove("is-open");
   try {
     const data = await api("/api/hermes-skills");
     $("skills-catalog").innerHTML = skillGroupsHtml(data, false);
@@ -4788,7 +9296,8 @@ async function loadSwarms() {
 
 function swarmLogColumn(row) {
   const text = [row.log, row.output].filter(Boolean).join("\n\n");
-  return `<article class="swarm-log-col"><header><span class="swarm-dot ${swarmDotClass(row.status)}"></span><strong>${escapeHtml(row.title || "")}</strong><small>${escapeHtml(swarmMeta(row))}</small></header><pre>${escapeHtml(text || "No log yet.")}</pre></article>`;
+  const skipped = row.status === "skipped" ? " is-skipped" : "";
+  return `<article class="swarm-log-col${skipped}"><header><span class="swarm-dot ${swarmDotClass(row.status)}"></span><strong>${escapeHtml(row.title || "")}</strong><small>${escapeHtml(swarmMeta(row))}</small></header><pre>${escapeHtml(text || "No log yet.")}</pre></article>`;
 }
 
 function swarmLogGrid(swarm) {
@@ -4818,6 +9327,7 @@ function runLogHtml(data) {
       const meta = [
         step.model ? escapeHtml(step.model) : "",
         step.ms ? `${step.ms}ms` : "",
+        step.started && step.ended ? `${escapeHtml(step.started)}–${escapeHtml(step.ended)}` : "",
         step.cost ? `$${escapeHtml(step.cost)}` : "",
         tokens,
         step.detail ? escapeHtml(step.detail) : "",
@@ -5001,6 +9511,7 @@ $("info-tabs").addEventListener("click", async (event) => {
   if (!tab) return;
   infoState.tab = normalizeInfoTab(tab.dataset.info || "");
   infoState.shown = 1;
+  if (infoState.tab === "media") infoState.mediaShown = 9;
   saveInfo();
   if (infoState.tab === "session") {
     try {
@@ -5019,10 +9530,85 @@ $("info-tabs").addEventListener("click", async (event) => {
   renderInfo();
 });
 $("info-body").addEventListener("click", async (event) => {
+  const loraSave = event.target.closest("[data-lora-save]");
+  if (loraSave) {
+    event.preventDefault();
+    saveLoraIdentity(loraSave.dataset.loraSave || "");
+    return;
+  }
+  const loraToggle = event.target.closest("[data-lora-toggle]");
+  if (loraToggle && !event.target.closest("label, input, textarea, button, select")) {
+    toggleLoraIdentity(loraToggle.dataset.loraToggle || "");
+    return;
+  }
+  if (event.target.closest(".media-dl")) {
+    event.stopPropagation();
+    return;
+  }
+  const mediaOpen = event.target.closest("[data-media-open]");
+  if (mediaOpen) {
+    event.preventDefault();
+    openLightbox(mediaOpen.dataset.mediaOpen || "", mediaOpen.dataset.mediaName || "");
+    return;
+  }
   try {
+  if (event.target.closest("#lane-add")) {
+    const name = window.prompt("Lane name");
+    if (!name) return;
+    const agent = state.current === "captain-first-mate" ? "" : state.current;
+    await api("/api/captain/lanes", { method: "POST", body: JSON.stringify({ name: name.trim(), project: name.trim(), agent }) });
+    terminalState.active = name.trim();
+    await refreshTerminal();
+    return;
+  }
+  if (event.target.closest("#task-toggle")) {
+    terminalState.taskOpen = !terminalState.taskOpen;
+    renderInfo();
+    return;
+  }
+  const modeBtn = event.target.closest("[data-captain-mode]");
+  if (modeBtn) {
+    terminalState.mode = modeBtn.dataset.captainMode;
+    renderInfo();
+    return;
+  }
+  const pickBtn = event.target.closest("[data-captain-pick]");
+  if (pickBtn) {
+    const ids = (state.agents || []).filter((agent) => agent.id !== "captain-first-mate").map((agent) => agent.id);
+    terminalState.picked = pickBtn.dataset.captainPick === "all" ? ids : [];
+    renderInfo();
+    return;
+  }
+  const agentBtn = event.target.closest("[data-captain-agent]");
+  if (agentBtn) {
+    const id = agentBtn.dataset.captainAgent;
+    terminalState.picked = terminalState.picked.includes(id) ? terminalState.picked.filter((item) => item !== id) : terminalState.picked.concat(id);
+    renderInfo();
+    return;
+  }
+  const stopAll = event.target.closest("[data-swarm-stop]");
+  if (stopAll) {
+    await api(`/api/captain/swarms/${encodeURIComponent(stopAll.dataset.swarmStop)}/stop`, { method: "POST", body: "{}" });
+    await refreshTerminal();
+    return;
+  }
+  const laneBtn = event.target.closest("[data-lane]");
+  if (laneBtn) {
+    terminalState.active = laneBtn.dataset.lane;
+    await refreshTerminal();
+    return;
+  }
+  const stopBtn = event.target.closest("[data-lane-stop]");
+  if (stopBtn) {
+    await api(`/api/captain/lanes/${encodeURIComponent(stopBtn.dataset.laneStop)}`, { method: "DELETE" });
+    if (terminalState.active === stopBtn.dataset.laneStop) terminalState.active = "";
+    await refreshTerminal();
+    return;
+  }
   const bucket = event.target.closest("button[data-media-bucket]");
   if (bucket) {
     infoState.mediaBucket = bucket.dataset.mediaBucket;
+    infoState.mediaShown = 9;
     renderInfo();
     return;
   }
@@ -5034,7 +9620,8 @@ $("info-body").addEventListener("click", async (event) => {
     return;
   }
   if (event.target.closest("[data-more]")) {
-    infoState.shown += 4;
+    if (infoState.tab === "media") infoState.mediaShown += 9;
+    else infoState.shown += 4;
     renderInfo();
     return;
   }
@@ -5088,7 +9675,21 @@ $("info-body").addEventListener("click", async (event) => {
     $("info-error").textContent = error.message;
   }
 });
+$("info-body").addEventListener("input", (event) => {
+  if (event.target && event.target.dataset && event.target.dataset.loraPrompt) rememberLoraDraft(event.target);
+});
+$("info-body").addEventListener("keydown", (event) => {
+  const row = event.target && event.target.closest ? event.target.closest("[data-lora-toggle]") : null;
+  if (row && event.target === row && (event.key === "Enter" || event.key === " ")) {
+    event.preventDefault();
+    toggleLoraIdentity(row.dataset.loraToggle || "");
+  }
+});
 $("info-body").addEventListener("change", async (event) => {
+  if (event.target && event.target.dataset && event.target.dataset.loraInject) {
+    rememberLoraDraft(event.target);
+    return;
+  }
   try {
   const mcp = event.target.dataset.mcp;
   if (mcp && !event.target.checked) {
@@ -5312,3 +9913,318 @@ if ("serviceWorker" in navigator) {
   });
   navigator.serviceWorker.register("/sw.js").then((registration) => registration.update()).catch(() => {});
 }
+
+
+function driveCard(preset, saved, data) {
+  const drive = data.drive || { state: "disconnected", email: "" };
+  const connected = drive.state === "connected";
+  const status = connected ? (drive.email ? "Connected as " + drive.email : "Connected") : "Not connected";
+  const button = connected ? "" : '<button type="button" class="is-primary" data-drive-connect>Connect Google Drive</button>';
+  const scopes = agentScopes(saved);
+  return '<article class="connection" data-connection="drive">'
+    + '<header><strong>Google Drive</strong><span class="status">' + escapeHtml(status) + '</span></header>'
+    + '<p>Uploads generated RunPod images and videos to RunPod/Assets. Sign in with the HERDZ Google account and allow Drive file access.</p>'
+    + '<div class="row">' + button + '</div>'
+    + (scopes ? '<fieldset><legend>Agents</legend><div class="scopes">' + scopes + '</div></fieldset>' : '')
+    + '</article>';
+}
+
+// ===== AN-80: conversation tabs, picker dismissal, per-tab composer isolation =====
+const CONV_TABS_KEY = "herdz-conv-tabs-v1";
+const CONV_TAB_LIMIT = 5;
+const convTabsSeeded = Object.create(null);
+const convTabStore = (() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CONV_TABS_KEY) || "{}");
+    return raw && typeof raw === "object" ? raw : {};
+  } catch (error) {
+    return {};
+  }
+})();
+// Conversations whose title/preview is an injected background context block, never a user chat.
+const INTERNAL_CONTEXT_RE = /^\s*(?:recent\s+)?herdz context from other agents\b|\(background only;\s*not new instructions\)|^\s*(?:contexto|context):\s*(?:hist[o\u00f3]rico recente desta conversa|conta gmail conectada|shared (?:swarm )?group|profile hint)/i;
+
+function isInternalContextConversation(item) {
+  if (!item || item.managed || item.canonical) return false;
+  const title = String(item.title || "");
+  const preview = String(item.preview || "");
+  if (INTERNAL_CONTEXT_RE.test(title) || INTERNAL_CONTEXT_RE.test(preview)) return true;
+  const source = String(item.source || "").toLowerCase();
+  return source === "subagent" || source === "oneshot";
+}
+
+function convTabIdOf(item, agent = state.current) {
+  if (!item) return "";
+  const owner = item.agent || agent;
+  if (item.canonical && owner === agent) return "";
+  return String(item.id || "");
+}
+
+function convTabsFor(agent = state.current) {
+  const id = String(agent || "");
+  if (!id) return [];
+  if (convTabStore["seeded:" + id]) convTabsSeeded[id] = true;
+  if (!Array.isArray(convTabStore[id])) convTabStore[id] = [];
+  convTabStore[id] = convTabStore[id].filter((tab) => tab && typeof tab.id === "string");
+  return convTabStore[id];
+}
+
+function saveConvTabs() {
+  for (const [agent, done] of Object.entries(convTabsSeeded)) if (done) convTabStore["seeded:" + agent] = true;
+  try { localStorage.setItem(CONV_TABS_KEY, JSON.stringify(convTabStore)); } catch (error) { /* ignore */ }
+}
+
+function convTabTitle(agent, id, fallback) {
+  if (!id) {
+    const stored = mainConversationTitles[agent];
+    return isGenericConvTitle(stored) ? "New chat" : stored;
+  }
+  const managed = managedConversations[id];
+  if (managed && managed.title) return isGenericConvTitle(managed.title) ? "New chat" : managed.title;
+  const tab = convTabsFor(agent).find((item) => item.id === id);
+  if (tab && tab.title) return tab.title;
+  return fallback || "Chat";
+}
+
+function addConvTab(agent, id, title, { activate = false } = {}) {
+  if (!agent) return;
+  const tabs = convTabsFor(agent);
+  const key = String(id || "");
+  let tab = tabs.find((item) => item.id === key);
+  if (!tab) {
+    tab = { id: key, title: title || "" };
+    tabs.push(tab);
+  } else if (title) {
+    tab.title = title;
+  }
+  tab.used = Date.now();
+  const currentId = String(state.conversation || "");
+  while (tabs.length > CONV_TAB_LIMIT) {
+    // Drop the least recently used tab that is not the active conversation and not the new one.
+    let victim = -1;
+    for (let i = 0; i < tabs.length; i += 1) {
+      const candidate = tabs[i];
+      if (candidate.id === key) continue;
+      if (agent === state.current && candidate.id === currentId) continue;
+      if (victim < 0 || (candidate.used || 0) < (tabs[victim].used || 0)) victim = i;
+    }
+    if (victim < 0) break;
+    tabs.splice(victim, 1);
+  }
+  if (activate) tab.used = Date.now();
+  saveConvTabs();
+}
+
+function seedConvTabs(agent, rows) {
+  const tabs = convTabsFor(agent);
+  if (convTabsSeeded[agent]) return;
+  convTabsSeeded[agent] = true;
+  const own = (rows || []).filter((item) => (item.agent || agent) === agent && !isInternalContextConversation(item));
+  const recent = own.slice().sort((a, b) => Number(b.last_activity || 0) - Number(a.last_activity || 0)).slice(0, CONV_TAB_LIMIT);
+  // Keep the list order stable: oldest of the recent ones first, like browser tabs.
+  recent.reverse().forEach((item) => {
+    const id = convTabIdOf(item, agent);
+    if (!tabs.some((tab) => tab.id === id)) tabs.push({ id, title: previewText(item.title || ""), used: Number(item.last_activity || 0) * 1000 });
+  });
+  while (tabs.length > CONV_TAB_LIMIT) tabs.shift();
+  const currentId = agent === state.current ? String(state.conversation || "") : "";
+  if (!tabs.some((tab) => tab.id === currentId)) addConvTab(agent, currentId, "");
+  saveConvTabs();
+}
+
+let convTabsSignature = "";
+function renderConvTabs(force = false) {
+  const strip = $("conv-tabs");
+  if (!strip) return;
+  const agent = state.current;
+  if (!agent || state.creating) {
+    if (strip.childElementCount) strip.innerHTML = "";
+    convTabsSignature = "";
+    return;
+  }
+  const tabs = convTabsFor(agent);
+  const currentId = String(state.conversation || "");
+  if (!tabs.some((tab) => tab.id === currentId)) addConvTab(agent, currentId, "");
+  const model = tabs.map((tab) => ({ id: tab.id, title: convTabTitle(agent, tab.id, tab.title), active: tab.id === currentId }));
+  const signature = agent + "|" + JSON.stringify(model) + "|" + (convLabelEditing ? "e" : "");
+  if (!force && signature === convTabsSignature) return;
+  convTabsSignature = signature;
+  const scrollLeft = strip.scrollLeft;
+  strip.innerHTML = "";
+  for (const tab of model) {
+    const el = document.createElement("div");
+    el.className = "conv-tab" + (tab.active ? " is-active" : "");
+    el.setAttribute("role", "tab");
+    el.setAttribute("aria-selected", tab.active ? "true" : "false");
+    el.dataset.convTab = tab.id;
+    el.tabIndex = 0;
+    el.title = tab.title;
+    const label = document.createElement("span");
+    label.className = "conv-tab-title";
+    label.textContent = tab.title;
+    el.appendChild(label);
+    if (tab.active && activeConvRenameTarget()) {
+      const pencil = document.createElement("button");
+      pencil.type = "button";
+      pencil.className = "conv-tab-rename";
+      pencil.title = "Rename conversation";
+      pencil.setAttribute("aria-label", "Rename conversation: " + tab.title);
+      pencil.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>';
+      pencil.addEventListener("click", (event) => {
+        event.stopPropagation();
+        beginConvLabelRename();
+      });
+      el.appendChild(pencil);
+    }
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "conv-tab-close";
+    close.title = "Close tab (the chat stays in Conversations)";
+    close.setAttribute("aria-label", "Close tab " + tab.title);
+    close.textContent = "\u00d7";
+    close.addEventListener("click", (event) => {
+      event.stopPropagation();
+      closeConvTab(tab.id);
+    });
+    el.appendChild(close);
+    const open = () => {
+      closeConvPanel();
+      if (tab.id === String(state.conversation || "")) return;
+      switchToConversation(tab.id, "").catch(() => {});
+    };
+    el.addEventListener("click", open);
+    el.addEventListener("dblclick", () => { if (tab.active) beginConvLabelRename(); });
+    el.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); }
+    });
+    strip.appendChild(el);
+  }
+  strip.scrollLeft = scrollLeft;
+  const activeEl = strip.querySelector(".conv-tab.is-active");
+  if (activeEl && typeof activeEl.scrollIntoView === "function") {
+    const left = activeEl.offsetLeft, right = left + activeEl.offsetWidth;
+    if (left < strip.scrollLeft) strip.scrollLeft = left;
+    else if (right > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = right - strip.clientWidth;
+  }
+}
+
+function closeConvTab(id) {
+  const agent = state.current;
+  const tabs = convTabsFor(agent);
+  const index = tabs.findIndex((tab) => tab.id === String(id || ""));
+  if (index < 0) return;
+  // Closing a tab never deletes the conversation; it stays in the Conversations list.
+  tabs.splice(index, 1);
+  saveConvTabs();
+  if (String(id || "") === String(state.conversation || "")) {
+    const next = tabs[index] || tabs[index - 1] || null;
+    if (next) {
+      switchToConversation(next.id, "").catch(() => {});
+    } else if (String(id || "") !== "") {
+      switchToConversation("", "").catch(() => {});
+    }
+  }
+  renderConvTabs(true);
+}
+
+function closeConvPanel() {
+  const panel = $("conv-panel");
+  if (panel && !panel.hidden) panel.hidden = true;
+  $("conv-toggle")?.setAttribute("aria-expanded", "false");
+}
+
+document.addEventListener("pointerdown", (event) => {
+  const panel = $("conv-panel");
+  if (!panel || panel.hidden) return;
+  const target = event.target;
+  if (!(target instanceof Node)) return;
+  if (panel.contains(target) || $("conv-toggle")?.contains(target)) return;
+  closeConvPanel();
+}, true);
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  const panel = $("conv-panel");
+  if (panel && !panel.hidden) closeConvPanel();
+});
+
+// ---- Per-tab composer state: draft text, attached files and selected saved ref ----
+const composerScopes = Object.create(null);
+let composerScopeOwner = "";
+function composerScopeOf(agent, conversation) {
+  return String(agent || "") + "::" + String(conversation || "");
+}
+function stashComposerScope(key) {
+  if (!key) return;
+  const box = $("message");
+  composerScopes[key] = {
+    draft: box ? box.value : "",
+    files: pendingFiles.slice(),
+    ref: selectedSavedRef || null,
+  };
+}
+function applyComposerScope(saved) {
+  const box = $("message");
+  const next = saved || { draft: "", files: [], ref: null };
+  if (box && box.value !== (next.draft || "")) box.value = next.draft || "";
+  pendingFiles.splice(0, pendingFiles.length, ...(next.files || []));
+  selectedSavedRef = next.ref || null;
+  if (box) growMessage();
+  drawPending();
+}
+// Called whenever the visible bot/conversation may have changed.
+function syncComposerScope() {
+  if (!state.current) return;
+  const key = composerScopeOf(state.current, state.conversation);
+  if (key === composerScopeOwner) return;
+  if (composerScopeOwner) stashComposerScope(composerScopeOwner);
+  composerScopeOwner = key;
+  savedRefsOpen = false;
+  applyComposerScope(composerScopes[key]);
+}
+function stashComposerScopeFor(agent, conversation, patch) {
+  const key = composerScopeOf(agent, conversation);
+  if (key === composerScopeOwner) return false;
+  composerScopes[key] = { ...(composerScopes[key] || { draft: "", files: [], ref: null }), ...patch };
+  return true;
+}
+
+// ---- Keep each open tab's rendered transcript so switching back is instant ----
+const scopeDom = Object.create(null);
+const SCOPE_DOM_LIMIT = 12;
+function stashScopeDom(key) {
+  const box = $("transcript");
+  if (!box || !key || transcriptDrawScope !== key) return;
+  if (box.querySelector("canvas")) return; // live synth canvas: rebuild instead
+  scopeDom[key] = { html: box.innerHTML, msgHtml: box.dataset.msgHtml || "", top: box.scrollTop, rows: Array.isArray(state.transcript) ? state.transcript : null };
+  const keys = Object.keys(scopeDom);
+  if (keys.length > SCOPE_DOM_LIMIT) delete scopeDom[keys[0]];
+}
+function restoreScopeDom(key) {
+  const box = $("transcript");
+  const saved = scopeDom[key];
+  if (!box || !saved || !saved.rows || !Array.isArray(state.transcript)) return false;
+  if (saved.rows.length !== state.transcript.length || saved.rows.some((row, i) => row !== state.transcript[i])) return false;
+  box.innerHTML = saved.html;
+  box.dataset.msgHtml = saved.msgHtml;
+  transcriptDrawScope = key;
+  box.scrollTop = saved.top;
+  return true;
+}
+function dropScopeDom(key) { delete scopeDom[key]; }
+
+function syncConvBusy() {
+  const chat = activeChats[state.current];
+  setComposerBusy(Boolean(chat && chatViewIsVisible(chat)));
+}
+
+// Background refresh of one agent's conversation list, throttled so tab switches stay cheap.
+const convRefreshAt = Object.create(null);
+function refreshConversationsThrottled(agent, minGapMs = 15000) {
+  const now = Date.now();
+  const panel = $("conv-panel");
+  if (panel && !panel.hidden) { loadConversations().catch(() => {}); return; }
+  if (now - (convRefreshAt[agent] || 0) < minGapMs) { renderConvTabs(); return; }
+  convRefreshAt[agent] = now;
+  refreshManagedConversations().then(() => renderConvTabs()).catch(() => {});
+}
+// ===== end AN-80 helpers =====

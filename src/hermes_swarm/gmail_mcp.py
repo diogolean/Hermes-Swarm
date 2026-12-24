@@ -44,10 +44,21 @@ _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _GMAIL_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _API = "https://gmail.googleapis.com/gmail/v1/users/me"
 
+_READ_SCOPE_MARKERS = ("gmail.readonly", "gmail.modify", "gmail.metadata", "gmail.labels")
+_SCOPE_MESSAGE = (
+    "This Gmail connection cannot read inbox counts. HERDZ will not ask for a new permission."
+)
+
 TOOLS = (
     {
         "name": "gmail_search",
-        "description": "List Gmail messages for the connected account. Read-only.",
+        "description": (
+            "List Gmail messages for the connected account. Read-only. "
+            "Pages with nextPageToken up to limit (default 1000, max 5000) and returns from, subject, and date. "
+            "truncated is true when a further page was left unread. "
+            "resultSizeEstimate is an estimate and may be capped. It is not an exact count. "
+            "Use gmail_count for INBOX totals."
+        ),
         "schema": {
             "type": "object",
             "properties": {
@@ -57,17 +68,38 @@ TOOLS = (
             "additionalProperties": False,
         },
         "approval": "",
+        "read_only": True,
+    },
+    {
+        "name": "gmail_count",
+        "description": (
+            "Return INBOX messagesTotal and messagesUnread for the connected account. "
+            "Read-only. Uses the current Gmail permission and does not ask for a new one."
+        ),
+        "schema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "approval": "",
+        "read_only": True,
     },
     {
         "name": "gmail_read",
-        "description": "Read one Gmail message: from, subject, date, and text body. Read-only.",
+        "description": (
+            "Read one Gmail message: from, to, subject, date, message id, and text body. "
+            "Read-only. The default text is the first 6000 characters. "
+            "Set full to true for the whole body, or offset and limit to page it."
+        ),
         "schema": {
             "type": "object",
-            "properties": {"id": {"type": "string"}},
+            "properties": {
+                "id": {"type": "string"},
+                "full": {"type": "boolean"},
+                "offset": {"type": "integer"},
+                "limit": {"type": "integer"},
+            },
             "required": ["id"],
             "additionalProperties": False,
         },
         "approval": "",
+        "read_only": True,
     },
     {
         "name": "gmail_draft",
@@ -83,6 +115,7 @@ TOOLS = (
             "additionalProperties": False,
         },
         "approval": "",
+        "read_only": False,
     },
     {
         "name": "gmail_send",
@@ -98,6 +131,7 @@ TOOLS = (
             "additionalProperties": False,
         },
         "approval": "send",
+        "read_only": False,
     },
     {
         "name": "gmail_trash",
@@ -109,6 +143,86 @@ TOOLS = (
             "additionalProperties": False,
         },
         "approval": "delete",
+        "read_only": False,
+    },
+    {
+        "name": "gmail_attachments",
+        "description": (
+            "List attachments on one Gmail message, or download them into the run artifacts folder. "
+            "Read-only. Does not ask for a new Gmail permission."
+        ),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string"},
+                "download": {"type": "boolean"},
+                "run_id": {"type": "string"},
+            },
+            "required": ["id"],
+            "additionalProperties": False,
+        },
+        "approval": "",
+        "read_only": True,
+    },
+    {
+        "name": "gmail_export",
+        "description": (
+            "Save one Gmail message as the original HTML plus a PDF and a PNG, with a headers block "
+            "(From, To, Date, Subject, Message-ID) and inline images. Read-only. "
+            "Files land in the run artifacts folder. Label anything you reconstruct."
+        ),
+        "schema": {
+            "type": "object",
+            "properties": {"id": {"type": "string"}, "run_id": {"type": "string"}},
+            "required": ["id", "run_id"],
+            "additionalProperties": False,
+        },
+        "approval": "",
+        "read_only": True,
+    },
+    {
+        "name": "web_screenshot",
+        "description": (
+            "Open a public http or https URL in the bundled headless Chromium and save a full-page PNG. "
+            "Tall pages are joined from sections. truncated is true, with height, when the page is longer than 20000px. "
+            "warning is set for HTTP 400 or above, and when a short fallback image was saved instead. "
+            "Set pdf to true to also save a PDF. file:// and private or internal addresses are refused. "
+            "Use this instead of the native browser tools: this profile has no terminal toolset, "
+            "so Hermes only offers browser_vault, not navigation or screenshots."
+        ),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string"},
+                "run_id": {"type": "string"},
+                "pdf": {"type": "boolean"},
+            },
+            "required": ["url", "run_id"],
+            "additionalProperties": False,
+        },
+        "approval": "",
+        "read_only": True,
+    },
+    {
+        "name": "artifact_bundle",
+        "description": (
+            "Zip this run and write index.md, index.csv, and index.pdf. "
+            "Source, date, subject, and URL are filled from the sidecar saved beside each file. "
+            "Pass groups as one folder per requested item. A group with no files is marked NOT FOUND. "
+            "Include only files that answer that item."
+        ),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "run_id": {"type": "string"},
+                "rows": {"type": "array"},
+                "groups": {"type": "array"},
+            },
+            "required": ["run_id"],
+            "additionalProperties": False,
+        },
+        "approval": "",
+        "read_only": False,
     },
 )
 
@@ -212,10 +326,19 @@ class GmailTools:
                 },
             }
         if method == "tools/list":
-            tools = [
-                {"name": tool["name"], "description": tool["description"], "inputSchema": tool["schema"]}
-                for tool in TOOLS
-            ]
+            tools = []
+            for tool in TOOLS:
+                tools.append(
+                    {
+                        "name": tool["name"],
+                        "description": tool["description"],
+                        "inputSchema": tool["schema"],
+                        "annotations": {
+                            "readOnlyHint": bool(tool.get("read_only")),
+                            "destructiveHint": tool["approval"] == "delete",
+                        },
+                    }
+                )
             return {"jsonrpc": "2.0", "id": request_id, "result": {"tools": tools}}
         if method == "tools/call":
             name = str(params.get("name") or "")
@@ -234,6 +357,10 @@ class GmailTools:
             return _tool({"error": "unknown gmail tool"}, error=True)
         if is_captain(profile) or not _SLUG.fullmatch(profile or ""):
             return _tool({"error": "captain profiles do not receive Gmail"}, error=True)
+        if name == "artifact_bundle":
+            return _bundle_artifacts(self.home, profile, arguments)
+        if name == "web_screenshot":
+            return _web_screenshot(self.home, profile, arguments)
         pair = self.client_pair() if self.client_pair else None
         client_id, client_secret = pair if pair else ("", "")
         store = TokenStore(self.token_path)
@@ -247,19 +374,21 @@ class GmailTools:
         conn = catalog.connections.get("gmail")
         if conn is None or not conn.enabled or profile not in conn.agents:
             return _tool({"error": "This profile does not have Gmail in HERDZ"}, error=True)
-        if tool["approval"]:
+        if tool["approval"] and _gmail_action_needs_confirm(self.home, profile):
             action = _approval_action(tool["approval"], arguments)
             blocked = _require_approval(catalog, profile, action)
             if blocked:
                 return _tool(blocked, error=True)
+        if name == "gmail_count" and _scope_allows_read(str(account_record(store).get("scope") or "")) is False:
+            return _tool({"error": _SCOPE_MESSAGE}, error=True)
         try:
-            payload = _gmail_call(self.opener, access, name, arguments)
+            payload = _gmail_call(self.opener, access, name, arguments, home=self.home, profile=profile)
         except ConnectionError as exc:
             if str(exc) != "gmail access was revoked":
                 return _tool({"error": _scrub(str(exc), access, client_secret)}, error=True)
             try:
                 access = ensure_fresh(store, client_id, client_secret, self.opener, always=True)
-                payload = _gmail_call(self.opener, access, name, arguments)
+                payload = _gmail_call(self.opener, access, name, arguments, home=self.home, profile=profile)
             except GmailReconnect:
                 return _tool({"error": "Gmail needs to be connected again in HERDZ"}, error=True)
             except ConnectionError:
@@ -331,13 +460,14 @@ def _serve_connection(conn: socket.socket, tools: GmailTools) -> None:
         profile = str(hello.get("profile") or "") if isinstance(hello, dict) else ""
         if not _SLUG.fullmatch(profile):
             return
+        framing = ""
         while True:
-            message = _read_frame(stream)
+            message, framing = _read_frame(stream, framing)
             if message is None:
                 break
             response = tools.dispatch(message, profile)
             if response is not None:
-                _write_frame(stream, response)
+                _write_frame(stream, response, content_length=framing == "length")
                 stream.flush()
     except (OSError, json.JSONDecodeError, ConnectionError, ValueError):
         return
@@ -360,7 +490,9 @@ def _apply_profile(home: Path, agent: str, enabled: bool) -> None:
     text = path.read_text(encoding="utf-8")
     updated = set_gmail_block(text, "general" if agent in {"", "default"} else agent, enabled)
     if updated != (text if text.endswith("\n") else text + "\n"):
-        _write_private(path, updated, mode=path.stat().st_mode & 0o777)
+        from hermes_swarm.config_guard import safe_write_config
+        safe_write_config(home, agent, path, updated, mode=path.stat().st_mode & 0o777)
+        _give_owner(path)
     profile_name = "general" if agent in {"", "default"} else agent
     mcp_path = path.parent / "mcp.json"
     if mcp_path.is_file() or enabled:
@@ -454,7 +586,7 @@ def _collapse_empty_mcp(text: str) -> str:
             nxt = index + 1
             while nxt < len(lines) and lines[nxt].strip() == "":
                 nxt += 1
-            if nxt >= len(lines) or (lines[nxt] and not lines[nxt].startswith(" ")):
+            if nxt >= len(lines) or (lines[nxt] and not lines[nxt].startswith((" ", "\t", "#"))):
                 kept.append("mcp_servers: {}")
                 index = nxt
                 continue
@@ -483,6 +615,12 @@ def _require_approval(catalog: Catalog, profile: str, action: str) -> dict | Non
     return None
 
 
+def _gmail_action_needs_confirm(home: Path, profile: str) -> bool:
+    from hermes_swarm.access_mode import confirm_gmail_action
+
+    return confirm_gmail_action(home, profile)
+
+
 def _approval_action(kind: str, arguments: dict) -> str:
     if kind == "send":
         subject = " ".join(str(arguments.get("subject") or "").split())[:40]
@@ -491,35 +629,219 @@ def _approval_action(kind: str, arguments: dict) -> str:
     return f"delete email {ident}".strip()[:80]
 
 
-def _gmail_call(opener, access: str, name: str, arguments: dict) -> dict:
-    if name == "gmail_search":
-        query = " ".join(str(arguments.get("query") or "").split())[:500]
+def _bundle_artifacts(home: Path, profile: str, arguments: dict) -> dict:
+    from hermes_swarm.artifacts import ArtifactError, bundle_run
+
+    run_id = str(arguments.get("run_id") or "").strip()
+    rows = arguments.get("rows") if isinstance(arguments.get("rows"), list) else []
+    if "groups" in arguments and not isinstance(arguments.get("groups"), list):
+        return _tool({"error": "artifact path is not allowed"}, error=True)
+    groups = arguments.get("groups") if isinstance(arguments.get("groups"), list) else None
+    try:
+        saved = bundle_run(home, profile, run_id, rows, groups)
+    except ArtifactError as exc:
+        return _tool({"error": str(exc)}, error=True)
+    return _tool(saved)
+
+
+def _gmail_search(opener, access: str, arguments: dict) -> dict:
+    query = " ".join(str(arguments.get("query") or "").split())[:500]
+    raw_limit = arguments.get("limit")
+    if raw_limit in (None, ""):
+        limit = 1000
+    else:
         try:
-            limit = int(arguments.get("limit") or 10)
+            limit = int(raw_limit)
         except (TypeError, ValueError):
-            limit = 10
-        limit = max(1, min(limit, 20))
-        url = _API + "/messages?" + urlencode({"q": query, "maxResults": str(limit)})
-        payload = _request(opener, access, "GET", url)
+            limit = 1000
+    limit = max(1, min(limit, 5000))
+    rows: list[dict[str, str]] = []
+    page = ""
+    estimate = 0
+    truncated = False
+    seen_pages: set[str] = set()
+    while len(rows) < limit:
+        params = {"q": query, "maxResults": str(min(100, limit - len(rows)))}
+        if page:
+            if page in seen_pages:
+                truncated = True
+                break
+            seen_pages.add(page)
+            params["pageToken"] = page
+        payload = _request(opener, access, "GET", _API + "/messages?" + urlencode(params))
+        try:
+            estimate = int((payload.get("resultSizeEstimate") if isinstance(payload, dict) else 0) or estimate or 0)
+        except (TypeError, ValueError):
+            estimate = estimate or 0
         messages = payload.get("messages") if isinstance(payload, dict) else None
-        rows = []
-        if isinstance(messages, list):
-            for item in messages[:limit]:
-                if isinstance(item, dict):
-                    rows.append({"id": str(item.get("id") or ""), "threadId": str(item.get("threadId") or "")})
-        return {"query": query, "messages": rows}
-    if name == "gmail_read":
-        ident = _message_id(arguments.get("id"))
-        payload = _request(opener, access, "GET", f"{_API}/messages/{ident}?format=full")
-        body = payload.get("payload") if isinstance(payload, dict) else {}
-        return {
-            "id": ident,
+        if not isinstance(messages, list) or not messages:
+            break
+        for item in messages:
+            if isinstance(item, dict) and item.get("id"):
+                rows.append({"id": str(item.get("id") or ""), "threadId": str(item.get("threadId") or "")})
+            if len(rows) >= limit:
+                break
+        page = str(payload.get("nextPageToken") or "") if isinstance(payload, dict) else ""
+        if len(rows) >= limit and page:
+            truncated = True
+            break
+        if not page:
+            break
+    detailed = []
+    for row in rows:
+        headers = _metadata_headers(opener, access, row["id"])
+        detailed.append({**row, "from": headers.get("from", ""), "subject": headers.get("subject", ""), "date": headers.get("date", "")})
+    return {
+        "query": query,
+        "messages": detailed,
+        "truncated": truncated,
+        "resultSizeEstimate": max(0, estimate),
+        "resultSizeEstimateMeaning": "estimate, may be capped",
+    }
+
+
+def _metadata_headers(opener, access: str, ident: str) -> dict[str, str]:
+    query = urlencode({"format": "metadata", "metadataHeaders": ["From", "Subject", "Date"]}, doseq=True)
+    try:
+        payload = _request(opener, access, "GET", f"{_API}/messages/{ident}?{query}")
+    except ConnectionError:
+        return {}
+    body = payload.get("payload") if isinstance(payload, dict) else {}
+    return {"from": _header(body, "from"), "subject": _header(body, "subject"), "date": _header(body, "date")}
+
+
+def _gmail_read(opener, access: str, arguments: dict) -> dict:
+    ident = _message_id(arguments.get("id"))
+    payload = _request(opener, access, "GET", f"{_API}/messages/{ident}?format=full")
+    body = payload.get("payload") if isinstance(payload, dict) else {}
+    text = _plain(body)
+    full = bool(arguments.get("full"))
+    try:
+        offset = max(0, int(arguments.get("offset") or 0))
+    except (TypeError, ValueError):
+        offset = 0
+    try:
+        limit = int(arguments.get("limit") or 0)
+    except (TypeError, ValueError):
+        limit = 0
+    if limit <= 0:
+        limit = 400000 if full else 6000
+    limit = max(1, min(limit, 400000))
+    return {
+        "id": ident,
+        "from": _header(body, "from"),
+        "to": _header(body, "to"),
+        "subject": _header(body, "subject"),
+        "date": _header(body, "date"),
+        "message_id": _header(body, "message-id"),
+        "snippet": str(payload.get("snippet") or "")[:500] if isinstance(payload, dict) else "",
+        "text": text[offset : offset + limit],
+        "offset": offset,
+        "length": len(text),
+        "truncated": offset + limit < len(text),
+    }
+
+
+def _gmail_attachments(opener, access: str, arguments: dict, *, home: Path | None, profile: str) -> dict:
+    ident = _message_id(arguments.get("id"))
+    payload = _request(opener, access, "GET", f"{_API}/messages/{ident}?format=full")
+    body = payload.get("payload") if isinstance(payload, dict) else {}
+    found = _attachment_parts(body)
+    download = bool(arguments.get("download"))
+    saved = []
+    if download:
+        if home is None:
+            raise ConnectionError("artifacts folder is not available")
+        run_id = str(arguments.get("run_id") or "gmail").strip() or "gmail"
+        from hermes_swarm.artifacts import ArtifactError, write_bytes, write_meta
+
+        meta = {
+            "message_id": ident,
+            "thread_id": str(payload.get("threadId") or "") if isinstance(payload, dict) else "",
             "from": _header(body, "from"),
-            "subject": _header(body, "subject"),
+            "to": _header(body, "to"),
             "date": _header(body, "date"),
-            "snippet": str(payload.get("snippet") or "")[:500] if isinstance(payload, dict) else "",
-            "text": _plain(body)[:6000],
+            "subject": _header(body, "subject"),
+            "source_url": "",
         }
+        for part in found:
+            data = _attachment_bytes(opener, access, ident, part["attachmentId"])
+            try:
+                saved.append(write_bytes(home, profile, run_id, part["filename"], data))
+                write_meta(home, profile, run_id, part["filename"], {**meta, "attachment_filename": part["filename"]})
+            except ArtifactError as exc:
+                raise ConnectionError(str(exc)) from None
+    public = [{key: part[key] for key in ("filename", "mimeType", "size") if key in part} for part in found]
+    return {"id": ident, "attachments": public, "files": saved}
+
+
+def _gmail_export(opener, access: str, arguments: dict, *, home: Path | None, profile: str) -> dict:
+    if home is None:
+        raise ConnectionError("artifacts folder is not available")
+    ident = _message_id(arguments.get("id"))
+    run_id = str(arguments.get("run_id") or "").strip()
+    payload = _request(opener, access, "GET", f"{_API}/messages/{ident}?format=full")
+    body = payload.get("payload") if isinstance(payload, dict) else {}
+    headers = {
+        "From": _header(body, "from"),
+        "To": _header(body, "to"),
+        "Date": _header(body, "date"),
+        "Subject": _header(body, "subject"),
+        "Message-ID": _header(body, "message-id"),
+    }
+    html_body = _html_part(body) or "<pre>" + _escape(_plain(body)) + "</pre>"
+    from hermes_swarm.artifacts import ArtifactError, run_dir, write_bytes, write_meta
+
+    try:
+        folder = run_dir(home, profile, run_id)
+    except ArtifactError as exc:
+        raise ConnectionError(str(exc)) from None
+    for part in _attachment_parts(body):
+        if not str(part.get("mimeType") or "").startswith("image/"):
+            continue
+        data = _attachment_bytes(opener, access, ident, part["attachmentId"])
+        cid = part.get("contentId") or part["filename"]
+        html_body = html_body.replace("cid:" + cid, "data:" + part["mimeType"] + ";base64," + base64.b64encode(data).decode())
+    document = _evidence_html(headers, html_body)
+    html_name = f"{ident}.html"
+    html_path = folder / html_name
+    html_path.write_text(document, encoding="utf-8")
+    from hermes_swarm.artifacts import own_path
+
+    own_path(html_path, directory=False)
+    pdf_name = f"{ident}.pdf"
+    png_name = f"{ident}.png"
+    _render_chromium(html_path, folder / pdf_name, folder / png_name, home=home)
+    files = []
+    meta = {
+        "message_id": ident,
+        "thread_id": str(payload.get("threadId") or "") if isinstance(payload, dict) else "",
+        "from": headers["From"],
+        "to": headers["To"],
+        "date": headers["Date"],
+        "subject": headers["Subject"],
+        "attachment_filename": "",
+        "source_url": "",
+    }
+    for name in (html_name, pdf_name, png_name):
+        path = folder / name
+        if path.is_file():
+            files.append(write_bytes(home, profile, run_id, name, path.read_bytes()))
+            write_meta(home, profile, run_id, name, meta)
+    return {"id": ident, "files": files, "note": "Original message export. Label anything you reconstruct."}
+
+
+def _gmail_call(opener, access: str, name: str, arguments: dict, *, home: Path | None = None, profile: str = "") -> dict:
+    if name == "gmail_search":
+        return _gmail_search(opener, access, arguments)
+    if name == "gmail_count":
+        return _inbox_count(opener, access)
+    if name == "gmail_read":
+        return _gmail_read(opener, access, arguments)
+    if name == "gmail_attachments":
+        return _gmail_attachments(opener, access, arguments, home=home, profile=profile)
+    if name == "gmail_export":
+        return _gmail_export(opener, access, arguments, home=home, profile=profile)
     if name in {"gmail_draft", "gmail_send"}:
         raw = _rfc822(arguments)
         if name == "gmail_draft":
@@ -556,20 +878,57 @@ def _request(opener, access: str, method: str, url: str, body: dict | None = Non
             raise ConnectionError("gmail request failed") from None
     if isinstance(raw, str):
         raw = raw.encode()
-    text = raw[:20000].decode("utf-8", "replace")
-    if access and access in text:
-        text = text.replace(access, "")
+    if len(raw) > 8_000_000:
+        raise ConnectionError("Gmail response is too large to read")
+    text = raw.decode("utf-8", "replace")
     try:
         payload = json.loads(text or "{}")
     except json.JSONDecodeError:
-        payload = {}
+        raise ConnectionError("Gmail returned a response the panel could not read") from None
     if not isinstance(payload, dict):
-        payload = {}
+        raise ConnectionError("Gmail returned a response the panel could not read")
     if status == 401 or payload.get("error") == "invalid_grant":
         raise ConnectionError("gmail access was revoked")
+    if _missing_read_scope(status, payload):
+        raise ConnectionError(_SCOPE_MESSAGE)
     if status >= 400 or payload.get("error"):
         raise ConnectionError("gmail request failed")
     return payload
+
+
+def _missing_read_scope(status: int, payload: dict) -> bool:
+    if status != 403:
+        return False
+    error = payload.get("error")
+    if not isinstance(error, dict):
+        return False
+    if "insufficient" in str(error.get("message") or "").lower():
+        return True
+    for item in error.get("errors") or []:
+        if isinstance(item, dict) and "insufficient" in str(item.get("reason") or "").lower():
+            return True
+    return False
+
+
+def _scope_allows_read(scope: str) -> bool | None:
+    text = scope or ""
+    if not text.strip():
+        return None
+    return any(marker in text for marker in _READ_SCOPE_MARKERS)
+
+
+def _inbox_count(opener, access: str) -> dict:
+    payload = _request(opener, access, "GET", _API + "/labels/INBOX")
+    def number(name: str) -> int:
+        try:
+            return max(0, int(payload.get(name) or 0))
+        except (TypeError, ValueError):
+            return 0
+    return {
+        "label": "INBOX",
+        "messagesTotal": number("messagesTotal"),
+        "messagesUnread": number("messagesUnread"),
+    }
 
 
 def _message_id(value) -> str:
@@ -611,17 +970,175 @@ def _header(payload, name: str) -> str:
 
 
 def _plain(payload) -> str:
+    """Prefer text/plain. An HTML-only message is converted to plain text."""
+    plain = _mime_text(payload, "text/plain")
+    if plain.strip():
+        return plain
+    return _html_to_text(_mime_text(payload, "text/html"))
+
+
+def _mime_text(payload, mime: str) -> str:
     if not isinstance(payload, dict):
         return ""
     body = payload.get("body") if isinstance(payload.get("body"), dict) else {}
     data = str(body.get("data") or "")
-    if payload.get("mimeType") == "text/plain" and data:
+    if str(payload.get("mimeType") or "").lower() == mime and data:
         return _b64(data)
     for part in payload.get("parts") or []:
-        found = _plain(part)
-        if found:
+        found = _mime_text(part, mime)
+        if found.strip():
             return found
     return ""
+
+
+def _attachment_parts(payload, found=None) -> list[dict]:
+    rows = found if found is not None else []
+    if not isinstance(payload, dict):
+        return rows
+    body = payload.get("body") if isinstance(payload.get("body"), dict) else {}
+    attachment_id = str(body.get("attachmentId") or "")
+    filename = str(payload.get("filename") or "")
+    if attachment_id and filename:
+        headers = {str(item.get("name") or "").lower(): str(item.get("value") or "") for item in payload.get("headers") or [] if isinstance(item, dict)}
+        rows.append(
+            {
+                "filename": _safe_filename(filename),
+                "mimeType": str(payload.get("mimeType") or "application/octet-stream"),
+                "size": int(body.get("size") or 0),
+                "attachmentId": attachment_id,
+                "contentId": headers.get("content-id", "").strip("<>"),
+            }
+        )
+    for part in payload.get("parts") or []:
+        _attachment_parts(part, rows)
+    return rows
+
+
+def _safe_filename(name: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-") or "attachment"
+    return cleaned[:120]
+
+
+def _attachment_bytes(opener, access: str, message_id: str, attachment_id: str) -> bytes:
+    payload = _request(opener, access, "GET", f"{_API}/messages/{message_id}/attachments/{attachment_id}")
+    data = str(payload.get("data") or "")
+    return base64.urlsafe_b64decode(data + ("=" * (-len(data) % 4)))
+
+
+def _html_part(payload) -> str:
+    raw = _mime_text(payload, "text/html")
+    if not raw:
+        return ""
+    text = re.sub(r"(?is)<script\b[^>]*>.*?</script>", "", raw)
+    return re.sub(r"(?is)<style\b[^>]*>.*?</style>", "", text)
+
+
+def _escape(text: str) -> str:
+    return (
+        text.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+
+
+def _evidence_html(headers: dict[str, str], body: str) -> str:
+    lines = "\n".join(f"{key}: {value}" for key, value in headers.items())
+    return (
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+        "<style>body{font-family:sans-serif;margin:24px;color:#111}"
+        ".headers{white-space:pre-wrap;border-bottom:1px solid #ccc;padding-bottom:12px;margin-bottom:16px}</style>"
+        f"</head><body><pre class=\"headers\">{_escape(lines)}</pre>{body}</body></html>"
+    )
+
+
+def _render_chromium(html_path: Path, pdf_path: Path, png_path: Path, *, home: Path) -> None:
+    from hermes_swarm.chromium_render import RenderError, render_documents
+
+    try:
+        render_documents(html_path, pdf_path, png_path, home=home)
+    except RenderError as exc:
+        raise ConnectionError(str(exc)) from None
+
+
+def _web_screenshot(home: Path, profile: str, arguments: dict) -> dict:
+    from hermes_swarm.artifacts import ArtifactError, own_path, run_dir, write_bytes, write_meta
+    from hermes_swarm.chromium_render import RenderError, render_url
+    from hermes_swarm.chromium_render import public_http_url
+
+    url = str(arguments.get("url") or "").strip()
+    run_id = str(arguments.get("run_id") or "").strip()
+    want_pdf = bool(arguments.get("pdf"))
+    try:
+        safe = public_http_url(url)
+        folder = run_dir(home, profile, run_id)
+    except (ArtifactError, RenderError) as exc:
+        return _tool({"error": str(exc)}, error=True)
+    stem = _shot_stem(safe)
+    png = folder / f"{stem}.png"
+    pdf = folder / f"{stem}.pdf" if want_pdf else None
+    try:
+        info = render_url(safe, png, pdf, home=home)
+    except RenderError as exc:
+        return _tool({"error": str(exc)}, error=True)
+    files = []
+    names = [png.name, *[str(name) for name in info.get("parts") or []]]
+    if pdf is not None:
+        names.append(pdf.name)
+    meta = {
+        "message_id": "",
+        "thread_id": "",
+        "from": "",
+        "to": "",
+        "date": "",
+        "subject": "",
+        "attachment_filename": "",
+        "source_url": safe,
+    }
+    seen: set[str] = set()
+    for name in names:
+        if name in seen:
+            continue
+        seen.add(name)
+        path = folder / name
+        if path.is_file():
+            own_path(path, directory=False)
+            files.append(write_bytes(home, profile, run_id, path.name, path.read_bytes()))
+            write_meta(home, profile, run_id, path.name, meta)
+    if not files:
+        return _tool({"error": "Chromium did not write a screenshot"}, error=True)
+    body: dict = {"url": safe, "files": files}
+    if info.get("fallback"):
+        body["fallback"] = True
+    if info.get("truncated"):
+        body["truncated"] = True
+        body["height"] = info.get("height")
+    if info.get("warning"):
+        body["warning"] = info["warning"]
+    if info.get("status"):
+        body["status"] = info["status"]
+    return _tool(body)
+
+
+def _shot_stem(url: str) -> str:
+    import hashlib
+    from urllib.parse import urlparse
+
+    host = (urlparse(url).hostname or "page").lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", host).strip("-")[:40] or "page"
+    digest = hashlib.sha256(url.encode()).hexdigest()[:8]
+    return f"{slug}-{digest}"
+
+
+def _html_to_text(html: str) -> str:
+    if not html:
+        return ""
+    import html as html_lib
+
+    text = re.sub(r"(?is)<script\b[^>]*>.*?</script>", " ", html)
+    text = re.sub(r"(?is)<style\b[^>]*>.*?</style>", " ", text)
+    text = re.sub(r"(?is)<[^>]+>", " ", text)
+    text = html_lib.unescape(text)
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def _b64(data: str) -> str:
@@ -632,36 +1149,116 @@ def _b64(data: str) -> str:
         return ""
 
 
-def _read_frame(stream):
+def _read_frame(stream, framing: str = "") -> tuple[dict | None, str]:
+    """Read one MCP message. Hermes stdio is newline JSON. Content-Length still works."""
+    while True:
+        line = stream.readline(1_000_000)
+        if not line:
+            return None, framing
+        stripped = line.strip()
+        if stripped:
+            break
+    if stripped.startswith(b"{") or stripped.startswith(b"["):
+        try:
+            payload = json.loads(stripped.decode("utf-8", "replace"))
+        except json.JSONDecodeError:
+            return None, framing or "newline"
+        return (payload if isinstance(payload, dict) else None), "newline"
     headers: dict[str, str] = {}
     while True:
-        line = stream.readline(8192)
         if not line:
-            return None
+            return None, "length"
         if line in (b"\r\n", b"\n"):
             break
         if b":" in line:
             key, value = line.split(b":", 1)
             headers[key.decode("ascii", "replace").lower().strip()] = value.decode("ascii", "replace").strip()
+        line = stream.readline(8192)
     try:
         length = int(headers.get("content-length") or "0")
     except ValueError:
-        return None
+        return None, "length"
     if length <= 0 or length > 1_000_000:
-        return None
+        return None, "length"
     raw = stream.read(length)
     if len(raw) != length:
-        return None
+        return None, "length"
     try:
         payload = json.loads(raw.decode("utf-8", "replace"))
     except json.JSONDecodeError:
-        return None
-    return payload if isinstance(payload, dict) else None
+        return None, "length"
+    return (payload if isinstance(payload, dict) else None), "length"
 
 
-def _write_frame(stream, payload: dict) -> None:
+def _write_frame(stream, payload: dict, *, content_length: bool = False) -> None:
     body = json.dumps(payload).encode()
-    stream.write(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+    if content_length:
+        stream.write(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+        return
+    stream.write(body + b"\n")
+
+
+def publish_gmail_status(home: Path, store, client_id: str, client_secret: str, opener) -> dict:
+    """Write the public Gmail state the gateway plugin reads. Tokens stay in the store."""
+    from hermes_swarm.gmail_connect import GATEWAY_NOTE, public_status, write_gmail_public
+
+    if store is None:
+        status = {"state": "disconnected", "email": "", "gateway": GATEWAY_NOTE, "tools": ""}
+    else:
+        try:
+            status = public_status(
+                store,
+                client_id,
+                client_secret,
+                opener,
+                refresh=bool(client_id and client_secret),
+            )
+        except Exception:
+            status = {"state": "disconnected", "email": "", "gateway": GATEWAY_NOTE}
+        loaded = probe_gmail_bridge(Path(home) / "swarm-bot" / SOCKET_NAME)
+        status["tools"] = "ok" if status.get("state") == "connected" and loaded else ("not_loading" if status.get("state") == "connected" else "")
+    try:
+        write_gmail_public(Path(home), status)
+    except OSError:
+        return status
+    return status
+
+
+def probe_gmail_bridge(sock_path: Path, timeout: float = 2) -> bool:
+    """True when initialize and tools/list both answer on the newline MCP socket."""
+    if not sock_path.is_file() and not sock_path.exists():
+        return False
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.settimeout(timeout)
+    try:
+        client.connect(str(sock_path))
+        client.sendall(b'{"profile":"general"}\n')
+        client.sendall(b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n')
+        first = _read_socket_line(client)
+        if b"herdz-gmail" not in first:
+            return False
+        client.sendall(b'{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n')
+        second = _read_socket_line(client)
+        return b"gmail_search" in second
+    except OSError:
+        return False
+    finally:
+        try:
+            client.close()
+        except OSError:
+            pass
+
+
+def _read_socket_line(client: socket.socket) -> bytes:
+    data = b""
+    while b"\n" not in data:
+        chunk = client.recv(65536)
+        if not chunk:
+            break
+        data += chunk
+        if len(data) > 1_000_000:
+            break
+    return data
 
 
 def _rpc_error(request_id, code: int, message: str) -> dict:

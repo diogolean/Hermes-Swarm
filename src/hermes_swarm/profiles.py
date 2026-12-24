@@ -20,7 +20,7 @@ REQUIRED_FILES = (
     "README.md",
     "routing.yaml",
 )
-PROFILE_NAMES = ("automation", "developer", "general", "media", "research", "ui-reverse")
+PROFILE_NAMES = ("automation", "civitai-expert", "developer", "general", "media", "research", "runpod-expert", "ui-reverse")
 _BIASES = frozenset({"", "economy", "strong", "specialist"})
 
 

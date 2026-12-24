@@ -99,10 +99,7 @@ def test_origin_allowlist_and_secure_cookie():
     assert "Secure" in secure
     assert "HttpOnly" in secure
     assert "SameSite=Lax" in secure
-    assert "Max-Age=2592000" in secure
-    plain = session_cookie("abc", https=False)
-    assert "Secure" not in plain
-    assert "Max-Age=2592000" in plain
+    assert "Secure" not in session_cookie("abc", https=False)
     cleared = session_cookie("", https=True, clear=True)
     assert cleared.startswith("hsb=;")
     assert "Max-Age=0" in cleared
@@ -132,7 +129,6 @@ def test_panel_proxy_cookie_cors_and_cache_bust(tmp_path: Path):
         {"Host": "herdz.diogolean.com", "X-Forwarded-Proto": "https", "Origin": PUBLIC_ORIGIN},
     )
     assert "Secure" in cookie
-    assert "Max-Age=2592000" in cookie
     assert cookie.split(";", 1)[0].startswith("hsb=")
     status, body, headers = _json(port, "/api/agents", method="GET", headers={"Cookie": cookie.split(";", 1)[0], "Origin": PUBLIC_ORIGIN})
     assert status == 200

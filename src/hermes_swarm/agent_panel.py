@@ -18,6 +18,7 @@ from hermes_swarm.bot_agents import Agent
 from hermes_swarm.hermes_transcript import read_transcript, resolve_chat_target, db_for_profile
 from hermes_swarm.native_settings import NativeSettingsError, profile_root, view
 from hermes_swarm.agent_models import public_agent_models
+from hermes_swarm.config_guard import recent_repairs
 from hermes_swarm.run_log import list_runs
 
 _CRON = re.compile(r"^(\S+\s+){4}\S+$")
@@ -67,33 +68,62 @@ def panel_view(home: Path, agent: Agent) -> dict:
         "library": library_files(home, agent.id, session_id),
         "jobs": [_public_job(job) for job in _jobs(home, agent.id)],
         "models": public_agent_models(home, agent.id),
+        "config_repairs": recent_repairs(home, agent.id, limit=5),
     }
 
 
 def library_files(home: Path, agent_id: str, session_id: str) -> list[dict]:
+    found: list[dict] = []
+    seen_paths: set[str] = set()
     root = home / "attachments"
-    if not root.is_dir():
-        return []
-    needles = {part for part in (agent_id, session_id, f"swarm-{agent_id}", f"panel-{agent_id}") if part}
-    found = []
-    for path in root.rglob("*"):
-        if not path.is_file():
-            continue
-        relative = path.relative_to(root).as_posix()
-        if not any(needle and needle in relative for needle in needles):
-            continue
-        stamp = int(path.stat().st_mtime)
-        found.append(
-            {
-                "name": path.name,
-                "kind": "media" if path.suffix.lower() in _MEDIA else "file",
-                "mtime": stamp,
-                "size": path.stat().st_size,
-                "path": relative,
-                "direction": _library_direction(relative),
-                "url": f"/api/agent-panel/file?agent={quote(agent_id)}&path={quote(relative, safe='')}",
-            }
-        )
+    if root.is_dir():
+        needles = {part for part in (agent_id, session_id, f"swarm-{agent_id}", f"panel-{agent_id}") if part}
+        for path in root.rglob("*"):
+            if not path.is_file():
+                continue
+            relative = path.relative_to(root).as_posix()
+            if not any(needle and needle in relative for needle in needles):
+                continue
+            stamp = int(path.stat().st_mtime)
+            seen_paths.add(f"att:{relative}")
+            found.append(
+                {
+                    "name": path.name,
+                    "kind": "media" if path.suffix.lower() in _MEDIA else "file",
+                    "mtime": stamp,
+                    "size": path.stat().st_size,
+                    "path": relative,
+                    "direction": _library_direction(relative),
+                    "url": f"/api/agent-panel/file?agent={quote(agent_id)}&path={quote(relative, safe='')}",
+                }
+            )
+    try:
+        from hermes_swarm.media_library import MediaError, list_images, resolve_media
+
+        for row in list_images(home, agent=agent_id):
+            relative = str(row.get("path") or "").strip()
+            if not relative or f"media:{relative}" in seen_paths:
+                continue
+            try:
+                target = resolve_media(home, relative)
+                stat = target.stat()
+            except (MediaError, OSError):
+                continue
+            seen_paths.add(f"media:{relative}")
+            found.append(
+                {
+                    "name": target.name,
+                    "kind": "media" if target.suffix.lower() in _MEDIA else "file",
+                    "mtime": int(stat.st_mtime),
+                    "size": stat.st_size,
+                    "path": relative,
+                    "batch": str(row.get("batch") or ""),
+                    "direction": "output",
+                    "url": f"/api/media/file?name={quote(relative, safe='/')}",
+                }
+            )
+    except Exception:
+        pass
     found.sort(key=lambda item: item["mtime"], reverse=True)
     return found[:240]
 

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -61,6 +63,271 @@ def account_record(store: TokenStore) -> dict:
     return record if isinstance(record, dict) else {}
 
 
+def _service_keys(service: str) -> tuple[str, str]:
+    svc = "drive" if str(service).strip().lower() == "drive" else "gmail"
+    return f"account:{svc}", f"accounts:{svc}"
+
+
+def _norm_account_id(email: str, fallback: str = "") -> str:
+    cleaned = str(email or "").strip().lower()
+    if cleaned:
+        return cleaned
+    return str(fallback or "").strip().lower() or "default"
+
+
+def _record_is_connected(service: str, record: dict) -> bool:
+    if not isinstance(record, dict):
+        return False
+    if record.get("needs_reconnect"):
+        return False
+    has_token = bool(record.get("refresh_token") or record.get("access_token"))
+    if not has_token:
+        return False
+    if service == "drive":
+        return "drive" in str(record.get("scope") or "")
+    return bool(record.get("refresh_token"))
+
+
+def _sync_legacy_account(store: TokenStore, service: str, bundle: dict) -> None:
+    single_key, _ = _service_keys(service)
+    items = [row for row in (bundle.get("items") or []) if isinstance(row, dict)]
+    default_id = str(bundle.get("default_id") or "").strip().lower()
+    chosen = None
+    for row in items:
+        if str(row.get("id") or "").strip().lower() == default_id and _record_is_connected(service, row):
+            chosen = row
+            break
+    if chosen is None:
+        for row in items:
+            if _record_is_connected(service, row):
+                chosen = row
+                break
+    if chosen is None and items:
+        chosen = items[0]
+    if chosen is not None:
+        legacy = {k: v for k, v in chosen.items() if k not in ("id", "agents", "added_at")}
+        store.put(single_key, legacy)
+    else:
+        store.delete(single_key)
+
+
+def load_google_accounts(
+    store: TokenStore,
+    service: str,
+    *,
+    fallback_agents: list[str] | None = None,
+) -> dict:
+    """Return migrated multi-account container {items: [...], default_id: str} for gmail or drive.
+
+    Automatically migrates legacy single-account entry (account:gmail / account:drive)
+    into accounts:<service> without losing existing tokens.
+    """
+    single_key, multi_key = _service_keys(service)
+    raw = store.get(multi_key)
+    items: list[dict] = []
+    default_id = ""
+    changed = False
+    if isinstance(raw, dict):
+        raw_items = raw.get("items")
+        if isinstance(raw_items, list):
+            for entry in raw_items:
+                if isinstance(entry, dict) and (entry.get("refresh_token") or entry.get("access_token") or entry.get("email")):
+                    row = dict(entry)
+                    row["id"] = _norm_account_id(str(row.get("email") or ""), str(row.get("id") or ""))
+                    if not isinstance(row.get("agents"), list):
+                        row["agents"] = list(fallback_agents or [])
+                    items.append(row)
+        default_id = str(raw.get("default_id") or "").strip().lower()
+
+    legacy = store.get(single_key)
+    if isinstance(legacy, dict) and (legacy.get("refresh_token") or legacy.get("access_token") or legacy.get("email")):
+        legacy_id = _norm_account_id(str(legacy.get("email") or ""), "primary")
+        found = None
+        for row in items:
+            if row["id"] == legacy_id or (
+                legacy.get("refresh_token")
+                and row.get("refresh_token") == legacy.get("refresh_token")
+            ):
+                found = row
+                break
+        if found is None:
+            migrated = dict(legacy)
+            migrated["id"] = legacy_id
+            migrated["email"] = str(legacy.get("email") or "")
+            migrated["agents"] = list(fallback_agents or [])
+            migrated.setdefault("added_at", int(legacy.get("refreshed_at") or time.time()))
+            items.append(migrated)
+            if not default_id:
+                default_id = legacy_id
+            changed = True
+        else:
+            # Keep newer token fields from legacy if refreshed externally (e.g. gmail_mcp)
+            if int(legacy.get("refreshed_at") or 0) > int(found.get("refreshed_at") or 0):
+                for field in ("access_token", "refresh_token", "expires_at", "refreshed_at", "needs_reconnect", "scope", "email"):
+                    if field in legacy:
+                        found[field] = legacy[field]
+                changed = True
+            if legacy.get("needs_reconnect") and not found.get("needs_reconnect"):
+                found["needs_reconnect"] = True
+                found.pop("access_token", None)
+                changed = True
+
+    if items and not any(row["id"] == default_id for row in items):
+        default_id = items[0]["id"]
+        changed = True
+    bundle = {"items": items, "default_id": default_id}
+    if changed and items:
+        store.put(multi_key, bundle)
+    return bundle
+
+
+def upsert_google_account(
+    store: TokenStore,
+    service: str,
+    record: dict,
+    *,
+    grant_agent: str = "",
+    fallback_agents: list[str] | None = None,
+) -> dict:
+    """Add or update one Google account without overwriting other saved accounts."""
+    _, multi_key = _service_keys(service)
+    bundle = load_google_accounts(store, service, fallback_agents=fallback_agents)
+    items: list[dict] = bundle["items"]
+    email = str(record.get("email") or "").strip()
+    acct_id = _norm_account_id(email, f"{service}-{int(time.time())}")
+    now = int(time.time())
+    existing = None
+    for row in items:
+        if row["id"] == acct_id:
+            existing = row
+            break
+    if existing is not None:
+        prev_refresh = str(existing.get("refresh_token") or "")
+        prev_agents = [str(a) for a in (existing.get("agents") or []) if str(a).strip()]
+        existing.update(record)
+        existing["id"] = acct_id
+        existing["email"] = email or str(existing.get("email") or "")
+        if not existing.get("refresh_token") and prev_refresh:
+            existing["refresh_token"] = prev_refresh
+        existing["needs_reconnect"] = False
+        if grant_agent and grant_agent not in prev_agents:
+            prev_agents.append(grant_agent)
+        existing["agents"] = prev_agents
+    else:
+        agents = [grant_agent] if grant_agent else list(fallback_agents or [])
+        row = dict(record)
+        row["id"] = acct_id
+        row["email"] = email
+        row["needs_reconnect"] = False
+        row["added_at"] = now
+        row["agents"] = agents
+        items.append(row)
+        if not bundle.get("default_id"):
+            bundle["default_id"] = acct_id
+    store.put(multi_key, bundle)
+    _sync_legacy_account(store, service, bundle)
+    return bundle
+
+
+def set_google_account_agent(
+    store: TokenStore,
+    service: str,
+    account_id: str,
+    agent: str,
+    enabled: bool,
+    *,
+    fallback_agents: list[str] | None = None,
+) -> tuple[dict, list[str]]:
+    """Enable or disable one specific Google account for one bot. Returns (bundle, union_agents)."""
+    _, multi_key = _service_keys(service)
+    bundle = load_google_accounts(store, service, fallback_agents=fallback_agents)
+    target = str(account_id or "").strip().lower()
+    found = False
+    for row in bundle["items"]:
+        if row["id"] == target:
+            agents = [str(a) for a in (row.get("agents") or []) if str(a).strip()]
+            if enabled and agent not in agents:
+                agents.append(agent)
+            elif not enabled and agent in agents:
+                agents = [a for a in agents if a != agent]
+            row["agents"] = agents
+            found = True
+            break
+    if not found:
+        raise ConnectionError("Google account not found")
+    store.put(multi_key, bundle)
+    union: list[str] = []
+    for row in bundle["items"]:
+        for a in row.get("agents") or []:
+            if a and a not in union:
+                union.append(a)
+    return bundle, union
+
+
+def disconnect_google_account(
+    store: TokenStore,
+    service: str,
+    account_id: str,
+    opener,
+    *,
+    fallback_agents: list[str] | None = None,
+) -> tuple[dict, list[str]]:
+    """Revoke and remove one specific Google account, preserving all other accounts."""
+    _, multi_key = _service_keys(service)
+    bundle = load_google_accounts(store, service, fallback_agents=fallback_agents)
+    target = str(account_id or "").strip().lower()
+    remaining: list[dict] = []
+    removed = None
+    for row in bundle["items"]:
+        if row["id"] == target and removed is None:
+            removed = row
+            continue
+        remaining.append(row)
+    if removed is not None:
+        token = str(removed.get("refresh_token") or removed.get("access_token") or "")
+        if token:
+            revoke_token(token, opener)
+    bundle["items"] = remaining
+    if bundle.get("default_id") == target:
+        bundle["default_id"] = remaining[0]["id"] if remaining else ""
+    if remaining:
+        store.put(multi_key, bundle)
+    else:
+        store.delete(multi_key)
+    _sync_legacy_account(store, service, bundle)
+    union: list[str] = []
+    for row in remaining:
+        for a in row.get("agents") or []:
+            if a and a not in union:
+                union.append(a)
+    return bundle, union
+
+
+def public_google_accounts(
+    store: TokenStore,
+    service: str,
+    *,
+    fallback_agents: list[str] | None = None,
+) -> list[dict]:
+    """Return safe public metadata (no tokens) for all saved accounts of a Google service."""
+    bundle = load_google_accounts(store, service, fallback_agents=fallback_agents)
+    default_id = str(bundle.get("default_id") or "").strip().lower()
+    rows: list[dict] = []
+    for row in bundle["items"]:
+        connected = _record_is_connected(service, row)
+        state = "connected" if connected else ("reconnect" if row.get("needs_reconnect") or row.get("email") else "disconnected")
+        rows.append(
+            {
+                "id": str(row.get("id") or ""),
+                "email": str(row.get("email") or ""),
+                "state": state,
+                "agents": [str(a) for a in (row.get("agents") or []) if str(a).strip()],
+                "is_default": str(row.get("id") or "").lower() == default_id,
+            }
+        )
+    return rows
+
+
 def consume_grant(store: TokenStore) -> tuple[str, bool]:
     """Return and clear a one-shot agent grant saved by the OAuth callback."""
     raw = store.get("gmail:grant") or {}
@@ -68,6 +335,42 @@ def consume_grant(store: TokenStore) -> tuple[str, bool]:
     if not isinstance(raw, dict):
         return "", False
     return str(raw.get("agent") or "").strip(), bool(raw.get("only"))
+
+
+def consume_return(store: TokenStore) -> dict:
+    """Return and clear the chat the operator should land in after Gmail connects."""
+    raw = store.get("gmail:return") or {}
+    store.delete("gmail:return")
+    return clean_return(raw)
+
+
+def clean_return(value: object) -> dict:
+    """Keep only a profile id and a session id. Nothing else rides in OAuth state."""
+    if not isinstance(value, dict):
+        return {}
+    agent = str(value.get("agent") or "").strip()
+    session = str(value.get("session") or "").strip()
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,40}", agent):
+        agent = ""
+    if not session or len(session) > 160 or not re.fullmatch(r"[A-Za-z0-9._:-]+", session):
+        session = ""
+    if not agent and not session:
+        return {}
+    return {"agent": agent, "session": session}
+
+
+def write_gmail_public(home: Path, status: dict) -> None:
+    """Publish connection state the gateway plugin can read. Tokens stay in the store."""
+    folder = Path(home) / "swarm-bot"
+    folder.mkdir(parents=True, exist_ok=True)
+    public = {
+        "state": str(status.get("state") or "disconnected"),
+        "email": str(status.get("email") or "")[:200],
+        "tools": str(status.get("tools") or ""),
+    }
+    path = folder / "gmail-status.json"
+    path.write_text(json.dumps(public) + "\n", encoding="utf-8")
+    os.chmod(path, 0o644)
 
 
 def account_is_connected(path: Path) -> bool:
@@ -90,6 +393,8 @@ def begin_gmail(
     *,
     grant_agent: str = "",
     grant_only: bool = False,
+    return_to: dict | None = None,
+    add_account: bool = False,
 ) -> str:
     """Store PKCE state and return the Google consent URL. The secret stays out of the URL."""
     client_id = (client_id or "").strip()
@@ -103,7 +408,7 @@ def begin_gmail(
         raise ConnectionError("Gmail connect failed")
     verifier, challenge = pkce_pair()
     state = "hg_" + _random_hex()
-    url = _authorize_url(client_id, redirect_uri, state, challenge)
+    url = _authorize_url(client_id, redirect_uri, state, challenge, add_account=add_account)
     if client_secret in url:
         raise ConnectionError("Gmail connect failed")
     store.delete_prefix(PENDING_PREFIX)
@@ -116,6 +421,7 @@ def begin_gmail(
             "connection": "gmail",
             "grant_agent": (grant_agent or "").strip(),
             "grant_only": bool(grant_only and grant_agent),
+            "return_to": clean_return(return_to),
         },
     )
     return url
@@ -172,12 +478,22 @@ def finish_gmail(
     if not refresh:
         raise ConnectionError("Gmail connect failed")
     now = int(time.time())
-    store.put(ACCOUNT_KEY, _record(access, refresh, payload, email, now))
+    upsert_google_account(
+        store,
+        "gmail",
+        _record(access, refresh, payload, email, now),
+        grant_agent=str(pending.get("grant_agent") or "").strip(),
+    )
     grant = str(pending.get("grant_agent") or "").strip()
     if grant:
         store.put("gmail:grant", {"agent": grant, "only": bool(pending.get("grant_only"))})
     else:
         store.delete("gmail:grant")
+    back = clean_return(pending.get("return_to"))
+    if back:
+        store.put("gmail:return", back)
+    else:
+        store.delete("gmail:return")
     if home is not None:
         remove_plaintext_google_token(home)
     return email
@@ -233,7 +549,10 @@ def _ensure_fresh(store: TokenStore, client_id: str, client_secret: str, opener,
         raise ConnectionError("gmail token request failed")
     refresh = str(payload.get("refresh_token") or record.get("refresh_token") or "")
     email = str(record.get("email") or "")
-    store.put(ACCOUNT_KEY, _record(access, refresh, payload, email, int(now)))
+    store.put(
+        ACCOUNT_KEY,
+        _record(access, refresh, payload, email, int(now), scope=str(record.get("scope") or "")),
+    )
     return access
 
 
@@ -264,11 +583,19 @@ def public_status(store: TokenStore, client_id: str, client_secret: str, opener,
 
 def disconnect_gmail(store: TokenStore, opener, home: Path | None = None) -> None:
     """Revoke at Google, then delete the local tokens. A revoke failure still deletes them."""
+    bundle = load_google_accounts(store, "gmail")
+    seen: set[str] = set()
+    for row in bundle["items"]:
+        tok = str(row.get("refresh_token") or row.get("access_token") or "")
+        if tok and tok not in seen:
+            seen.add(tok)
+            revoke_token(tok, opener)
     record = account_record(store)
     token = str(record.get("refresh_token") or record.get("access_token") or "")
-    if token:
+    if token and token not in seen:
         revoke_token(token, opener)
     store.delete(ACCOUNT_KEY)
+    store.delete("accounts:gmail")
     store.delete_prefix(PENDING_PREFIX)
     if home is not None:
         remove_plaintext_google_token(home)
@@ -312,13 +639,14 @@ def send_telegram_button(token: str, owner_id: str, opener) -> None:
     )
 
 
-def _record(access: str, refresh: str, payload: dict, email: str, now: int) -> dict:
+def _record(access: str, refresh: str, payload: dict, email: str, now: int, scope: str = "") -> dict:
     try:
         expires_in = int(payload.get("expires_in") or 3600)
     except (TypeError, ValueError):
         expires_in = 3600
     expires_in = max(60, min(expires_in, 86400))
-    return {
+    granted = str(payload.get("scope") or scope or "")
+    row = {
         "access_token": access,
         "refresh_token": refresh,
         "expires_at": now + expires_in,
@@ -326,9 +654,12 @@ def _record(access: str, refresh: str, payload: dict, email: str, now: int) -> d
         "email": email,
         "needs_reconnect": False,
     }
+    if granted:
+        row["scope"] = granted
+    return row
 
 
-def _authorize_url(client_id: str, redirect_uri: str, state: str, challenge: str) -> str:
+def _authorize_url(client_id: str, redirect_uri: str, state: str, challenge: str, *, add_account: bool = False) -> str:
     if not state.startswith("hg_") or not challenge:
         raise ConnectionError("Gmail connect failed")
     query = urlencode(
@@ -338,7 +669,7 @@ def _authorize_url(client_id: str, redirect_uri: str, state: str, challenge: str
             "response_type": "code",
             "scope": " ".join(GMAIL_SCOPES),
             "access_type": "offline",
-            "prompt": "consent",
+            "prompt": "select_account consent" if add_account else "consent",
             "state": state,
             "code_challenge": challenge,
             "code_challenge_method": "S256",

@@ -140,7 +140,9 @@ def _write_config(path: Path, ident: str, spec: dict[str, Any] | None) -> bool:
     text = _collapse_empty_mcp(text)
     if text == (original if original.endswith("\n") or not original else original + "\n"):
         return False
-    _write(path, text, 0o600)
+    from hermes_swarm.config_guard import infer_home_and_agent, safe_write_config
+    inferred_home, inferred_agent = infer_home_and_agent(path)
+    safe_write_config(inferred_home, inferred_agent, path, text, mode=0o600)
     return True
 
 

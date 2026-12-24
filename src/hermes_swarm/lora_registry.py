@@ -58,22 +58,77 @@ def load_loras(home: Path) -> list[dict]:
         except (OSError, json.JSONDecodeError):
             data = []
         if isinstance(data, list):
-            rows = [row for row in data if isinstance(row, dict)]
+            rows = [identity_view(row) for row in data if isinstance(row, dict)]
     if not rows:
-        rows = [dict(item) for item in DEFAULTS]
+        rows = [identity_view(item) for item in DEFAULTS]
         save_loras(home, rows)
     return rows
 
 
 def save_loras(home: Path, rows: list[dict]) -> None:
+    """Write loras.json atomically (temp file + rename) so readers never see a partial file."""
     path = registry_path(home)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
-    path.chmod(0o640)
+    tmp = path.with_name(path.name + f".tmp-{os.getpid()}")
+    tmp.write_text(json.dumps(rows, indent=2) + chr(10), encoding="utf-8")
+    tmp.chmod(0o640)
     try:
-        os.chown(path, 10000, 10000)
+        os.chown(tmp, 10000, 10000)
     except OSError:
         pass
+    os.replace(tmp, path)
+    try:
+        path.chmod(0o640)
+    except OSError:
+        pass
+
+
+def identity_view(row: dict) -> dict:
+    """Return a copy of a LoRA row with identity_prompt / inject_identity defaults filled in."""
+    out = dict(row)
+    prompt = str(out.get("identity_prompt") or "")
+    out["identity_prompt"] = prompt
+    if "inject_identity" in out and out.get("inject_identity") is not None:
+        out["inject_identity"] = bool(out.get("inject_identity"))
+    else:
+        out["inject_identity"] = bool(prompt.strip())
+    return out
+
+
+def _as_bool(value) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def update_lora_identity(
+    home: Path,
+    lora_id: str,
+    *,
+    identity_prompt: str | None = None,
+    inject_identity: bool | None = None,
+) -> dict:
+    """Update one LoRA's identity prompt / toggle in loras.json (atomic). Returns the updated row."""
+    needle = str(lora_id or "").strip().lower()
+    rows = load_loras(home)
+    index = next((i for i, item in enumerate(rows) if str(item.get("id") or "").lower() == needle), None)
+    if index is None:
+        raise LoraError("LoRA not found")
+    row = identity_view(rows[index])
+    if identity_prompt is not None:
+        if not isinstance(identity_prompt, str):
+            raise LoraError("identity_prompt must be text")
+        text = identity_prompt.strip()
+        if len(text) > 2000:
+            raise LoraError("identity_prompt is too long (max 2000 characters)")
+        row["identity_prompt"] = text
+    if inject_identity is not None:
+        row["inject_identity"] = _as_bool(inject_identity)
+    rows[index] = row
+    save_loras(home, rows)
+    return dict(row)
 
 
 def find_lora(home: Path, name: str) -> dict | None:

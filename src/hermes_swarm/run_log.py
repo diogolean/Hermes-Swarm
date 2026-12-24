@@ -127,6 +127,52 @@ def add_step(
     _touch_index(home, agent_id, run_id, payload)
 
 
+def close_tool_step(
+    home: Path,
+    agent_id: str,
+    run_id: str,
+    name: str,
+    status: str,
+    *,
+    started: float,
+    ended: float,
+    ms: float,
+    secrets: list[str] | None = None,
+) -> None:
+    """Fill the running step for this tool with its end time and duration."""
+    del secrets
+    if not _RUN_ID.fullmatch(run_id or ""):
+        return
+    path = _run_path(home, agent_id, run_id)
+    if not path.is_file():
+        return
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    if not isinstance(payload, dict):
+        return
+    steps = payload.get("steps")
+    if not isinstance(steps, list):
+        steps = []
+    target = None
+    for step in reversed(steps):
+        if isinstance(step, dict) and step.get("name") == name and step.get("status") == "running":
+            target = step
+            break
+    if target is None:
+        target = {"name": name, "detail": name}
+        steps.append(target)
+    target["status"] = status
+    target["started"] = datetime.fromtimestamp(started, timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    target["ended"] = datetime.fromtimestamp(ended, timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    target["at"] = target["ended"]
+    target["ms"] = round(max(0.0, ms), 1)
+    payload["steps"] = steps[-80:]
+    _write_run(home, agent_id, run_id, payload)
+    _touch_index(home, agent_id, run_id, payload)
+
+
 def finish_run(
     home: Path,
     agent_id: str,

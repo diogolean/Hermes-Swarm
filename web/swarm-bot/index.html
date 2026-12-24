@@ -12,7 +12,7 @@
   <link rel="icon" href="/icon-192.png" sizes="192x192">
   <link rel="icon" href="/icon-512.png" sizes="512x512">
   <link rel="apple-touch-icon" href="/icon-192.png">
-  <link rel="stylesheet" href="/app.css?v=20251224-tabs">
+  <link rel="stylesheet" href="/app.css?v=20261224-tabsfix">
 </head>
 <body>
   <div id="boot-loading" class="boot-loading" hidden aria-busy="true">
@@ -26,7 +26,7 @@
         <form id="login-form" class="login-form">
           <h1>Log in</h1>
           <label class="login-field-user">Username <input name="username" autocomplete="username" value="diogo" required></label>
-          <label class="login-field-pass">Password <input name="password" type="password" autocomplete="current-password" required></label>
+          <label class="login-field-pass">Password <span class="secret-field"><input name="password" type="password" autocomplete="current-password" required><button type="button" class="secret-toggle" data-secret-toggle aria-label="Show secret"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="2.4" fill="none" stroke="currentColor" stroke-width="1.7"/></svg></button></span></label>
           <button type="submit">Enter</button>
           <p id="login-error" class="error"></p>
           <a id="login-google" class="login-google" href="/oauth/google/start" hidden><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12.24 10.285V14.4h6.806c-.275 1.765-2.056 5.174-6.806 5.174-4.095 0-7.439-3.389-7.439-7.574s3.345-7.574 7.439-7.574c2.33 0 3.891.989 4.785 1.849l3.254-3.138C18.189 1.186 15.479 0 12.24 0 5.482 0 0 5.481 0 12.24s5.482 12.24 12.24 12.24c7.074 0 11.76-4.97 11.76-11.964 0-.803-.085-1.415-.19-2.031H12.24z"/></svg> Sign in with Google</a>
@@ -62,7 +62,10 @@
           <svg class="icon-to-dark" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 14.5A8.5 8.5 0 0 1 9.5 3 7 7 0 1 0 21 14.5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
         </button>
         <button id="open-captains" class="foot-btn" type="button" aria-label="Captains" title="Captains">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.4c-3.3 0-5.8 2.4-5.8 5.5 0 1.8.8 3.2 2 4.1v1.7c0 .6.5 1.1 1.1 1.1h5.4c.6 0 1.1-.5 1.1-1.1V13c1.2-.9 2-2.3 2-4.1 0-3.1-2.5-5.5-5.8-5.5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M9.4 8.6h.01M14.6 8.6h.01M10.3 11.4c.5.6 2.9.6 3.4 0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M9.6 15.8v1.8M12 15.8v2.1M14.4 15.8v1.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M4.6 19.2 8.2 16.8M19.4 19.2 15.8 16.8M4.8 16.6l3.6 2.8M19.2 16.6l-3.6 2.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        </button>
+        <button id="open-global-cmd" class="foot-btn" type="button" aria-label="Global Terminal" title="Global Terminal">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7.5 9.5 12 5 16.5M12 16.5h7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
         <button id="open-skills" class="foot-btn" type="button" aria-label="Skills" title="Skills">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5h7.5L19 9v10.5H7V4.5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M14.5 4.5V9H19M9.5 12.5h5M9.5 15.5h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
@@ -90,7 +93,6 @@
       </div>
       <div id="sidebar-resizer" class="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar"></div>
     </aside>
-    <button id="sidebar-scrim" class="sidebar-scrim" type="button" hidden aria-label="Close agents"></button>
     <input id="agent-icon" type="file" accept="image/png,image/webp,image/jpeg" hidden>
     <main class="chat">
       <header class="chat-bar">
@@ -98,9 +100,23 @@
         <button id="open-info" class="name-hit" type="button" aria-label="Open agent panel">
           <h2 id="agent-name">General</h2>
         </button>
+        <button id="top-global-term" class="mode-pill top-term-tab" type="button" title="Global Terminal" aria-expanded="false">&gt;_ Terminal</button>
         <p id="agent-desc" hidden></p>
         <div class="model-switch">
           <div class="model-active-wrap">
+            <div class="usage-wrap">
+              <button id="usage-today" class="usage-pill" type="button" aria-expanded="false" title="Tokens"><span class="usage-label">Tokens</span> <span class="usage-nums">$0.000 · 0</span></button>
+              <div id="usage-pop" class="usage-pop" hidden></div>
+            </div>
+            <button id="mode-obliterated" class="mode-pill" type="button" title="Inactive">Obliterated</button>
+            <button id="mode-advanced" class="mode-pill" type="button" title="Inactive">▲ Advanced</button>
+            <button id="runpod-keep" class="mode-pill runpod-keep" type="button" aria-pressed="false" aria-label="Cloud GPU off" title="Cloud GPU: OFF&#10;Automatic idle shutdown: enabled (3 hours).&#10;Click to toggle the automatic idle shutdown lock (does not stop the GPU)."><svg class="cloud-gpu-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg><span class="cloud-gpu-label">CLOUD GPU OFF</span></button>
+            <div id="runpod-confirm" class="runpod-confirm" hidden>
+              <span data-runpod-text>Turn on RunPod? US$0.24/hour</span>
+              <button type="button" data-runpod-yes>Yes</button>
+              <button type="button" data-runpod-no>No</button>
+            </div>
+            <div id="runpod-status" class="runpod-status" role="status" aria-live="polite" hidden></div>
             <button id="model-pill" class="model-pill model-pill--active" type="button" aria-haspopup="dialog" aria-expanded="false" title="Choose a model">DeepSeek V4 Flash</button>
             <div id="model-menu" class="model-menu" hidden>
               <div id="tier-pairs" class="tier-pairs"></div>
@@ -121,9 +137,11 @@
         </button>
       </header>
       <div id="conv-bar" class="conv-bar">
-        <div id="conv-tabs" class="conv-tabs" role="tablist" aria-label="Conversation tabs"></div>
         <button id="conv-toggle" type="button" aria-expanded="false" aria-controls="conv-panel">Conversations</button>
-        <p id="conv-label" class="conv-label" hidden>Main conversation</p>
+        <button id="conv-new" class="conv-new" type="button" title="Start a new chat with this bot">+ New chat</button>
+        <div id="conv-tabs" class="conv-tabs" role="tablist" aria-label="Open chats"></div>
+        <p id="conv-label" class="conv-label">New chat</p>
+        <button id="bot-term-toggle" class="bot-term-toggle" type="button" aria-expanded="false" aria-controls="bot-term-dock" title="Bot sandbox terminal">&gt;_ Terminal</button>
       </div>
       <div id="conv-panel" class="conv-panel" hidden>
         <div class="conv-filters" role="tablist">
@@ -139,16 +157,33 @@
       <p id="model-line" class="model-line" hidden>Active model: deepseek-flash</p>
       <div class="chat-body">
         <div id="transcript" class="transcript"></div>
+        <section id="bot-term-dock" class="bot-term-dock" hidden aria-label="Bot terminal">
+          <div class="bot-term-dock-head">
+            <span class="bot-term-dock-title" id="bot-term-dock-title">Sandbox Terminal</span>
+            <div class="bot-term-dock-actions">
+              <button type="button" id="bot-term-dock-close" class="term-pill" aria-label="Minimize terminal">Minimize</button>
+            </div>
+          </div>
+          <div id="bot-term-dock-body" class="bot-term-dock-body"></div>
+        </section>
         <div class="composer-stack">
           <div class="composer-fade" aria-hidden="true"></div>
           <div id="send-status" class="send-status" hidden>
             <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="grid-loader grid-loader--status" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
             <span id="send-status-text"></span>
             <button id="send-retry" type="button" class="send-retry" hidden>Retry</button>
             <button id="send-fix-now" type="button" class="send-fix" hidden>Fix Now</button>
           </div>
           <form id="composer" class="composer">
             <div class="input-shell">
+              <div id="saved-refs" class="saved-refs" hidden>
+                <button id="saved-refs-toggle" class="saved-refs-toggle" type="button" aria-expanded="false" aria-controls="saved-refs-panel" title="Saved reference photos">Refs <span id="saved-refs-count" class="saved-refs-count">0</span></button>
+                <div id="saved-refs-panel" class="saved-refs-panel" hidden>
+                  <p class="saved-refs-title">Saved Refs <span class="saved-refs-hint">· click to use in this chat</span></p>
+                  <div id="saved-refs-list" class="saved-refs-list"></div>
+                </div>
+              </div>
               <ul id="attach-list" class="attach-list"></ul>
               <div class="input-editor">
                 <textarea id="message" rows="2" placeholder="Message"></textarea>
@@ -157,7 +192,27 @@
                 <button id="attach-button" class="clip" type="button" aria-label="Attach file">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 8-6.5 6.5a2.5 2.5 0 0 1-3.5-3.5L13 4.5a4 4 0 0 1 5.7 5.7L11.5 17.5a5.5 5.5 0 0 1-7.8-7.8L11 2.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
                 </button>
-                <div class="input-row-end">
+                <div class="input-chips">
+                <div class="qa-arm-wrap">
+                  <button id="compact-arm" class="qa-arm" type="button" title="Compact this conversation">Compact</button>
+                  <button id="access-arm" class="qa-arm access-arm" type="button" aria-haspopup="menu" aria-expanded="false" title="Supervised — asks before running commands" aria-label="Supervised — asks before running commands">Supervised</button>
+                  <div id="access-menu" class="qa-menu access-menu" hidden>
+                    <p class="qa-menu-title">Access</p>
+                    <button type="button" class="access-choice" data-access-mode="supervised">
+                      <span class="access-check" aria-hidden="true"></span>
+                      <span>Supervised — asks before running commands</span>
+                    </button>
+                    <button type="button" class="access-choice" data-access-mode="full">
+                      <span class="access-check" aria-hidden="true"></span>
+                      <span>Full access — never asks</span>
+                    </button>
+                    <label class="access-confirm-row" for="access-confirm">
+                      <input id="access-confirm" type="checkbox" checked>
+                      <span>Confirm sends and deletes</span>
+                    </label>
+                    <p class="qa-menu-hint">Applies only to Gmail send and trash.</p>
+                  </div>
+                </div>
                 <button id="swarm-arm" class="qa-arm" type="button" aria-pressed="false" title="Next message starts a swarm">Swarm</button>
                 <div class="qa-arm-wrap">
                   <button id="council-arm" class="qa-arm" type="button" aria-pressed="false" aria-expanded="false" title="Next message asks several models">Council</button>
@@ -172,7 +227,7 @@
                   </div>
                 </div>
                 <div class="qa-arm-wrap">
-                  <button id="qa-arm" class="qa-arm" type="button" aria-haspopup="dialog" aria-expanded="false" aria-pressed="false" title="QA Judge — choose model">QA Judge</button>
+                  <button id="qa-arm" class="qa-arm" type="button" aria-haspopup="dialog" aria-expanded="false" aria-pressed="false" title="QA Judge — choose model" aria-label="QA Judge — choose model">QA Judge</button>
                   <div id="qa-menu" class="qa-menu" hidden>
                     <div class="qa-menu-head">
                       <span class="qa-menu-title">QA Judge</span>
@@ -187,7 +242,9 @@
                     <div id="qa-tier-pairs" class="tier-pairs qa-tier-pairs"></div>
                     <p id="qa-menu-error" class="qa-menu-error" hidden></p>
                   </div>
+                  </div>
                 </div>
+                <div class="input-actions">
                 <button id="mic" class="mic composer-circle-btn" type="button" aria-label="Record audio" aria-pressed="false" title="Record audio">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M6 11a6 6 0 0 0 12 0M12 17v3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
                 </button>
@@ -358,16 +415,17 @@
         </section>
         <p id="skills-error" class="error"></p>
       </section>
-      <section id="captains" class="connections" hidden>
-        <h2>Captains</h2>
-        <p class="hint">A captain connects outbound from its own machine. HERDZ does not open a port on that network.</p>
-        <form id="captain-dispatch" class="connection-form">
-          <label>Captain <select id="captain-target"></select></label>
-          <label>Task <textarea id="captain-prompt" rows="3" required></textarea></label>
-          <button class="is-primary" type="submit">Dispatch</button>
-        </form>
+      <section id="captains" class="cockpit-page" hidden>
+        <div id="captain-cockpit"></div>
         <p id="captain-error" class="error"></p>
-        <div id="captain-list"></div>
+      </section>
+      <section id="global-cmd" class="cockpit-page global-term-overlay" hidden aria-label="Global Terminal">
+        <div class="global-term-overlay-head">
+          <span class="global-term-overlay-title">&gt;_ Global Terminal</span>
+          <button type="button" id="global-cmd-close" class="term-pill" aria-label="Close global terminal">Close</button>
+        </div>
+        <div id="global-cmd-view"></div>
+        <p id="global-cmd-error" class="error"></p>
       </section>
     </main>
     <aside id="info-panel" class="info-panel" hidden>
@@ -397,8 +455,11 @@
         <button type="button" data-info="cron">Cron Jobs</button>
         <button type="button" data-info="mcp">MCP</button>
         <button type="button" data-info="apps">Apps</button>
+        <button type="button" data-info="apis">APIs & SSH</button>
+        <button type="button" data-info="loras">LoRAs</button>
         <button type="button" data-info="skills">Skills</button>
         <button type="button" data-info="runlog">Logs</button>
+        <button type="button" data-info="terminal">Terminal</button>
       </div>
       <div id="info-body" class="info-body"></div>
       <p id="info-error" class="error"></p>
@@ -460,6 +521,7 @@
       </div>
     </aside>
   </div>
-  <script src="/app.js?v=20251224-tabs"></script>
+  <script src="/intake.js?v=20251215-steer"></script>
+  <script src="/app.js?v=20261224-captain-swarm"></script>
 </body>
 </html>

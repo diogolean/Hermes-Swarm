@@ -139,6 +139,22 @@ def label_for(model: str, provider: str = "") -> str:
     return model
 
 
+def provider_lists_model(home: Path | None, provider: str, model: str) -> bool:
+    """True when this provider's own model list contains ``model``.
+
+    A cached list wins. Otherwise the known ids for that provider are used.
+    A key on its own is not a listing.
+    """
+    if provider not in PROVIDERS or not model:
+        return False
+    if home is not None:
+        cached = _load_model_list_cache(home).get("providers", {}).get(provider)
+        rows = cached.get("models") if isinstance(cached, dict) else None
+        if isinstance(rows, list) and rows:
+            return any(isinstance(row, dict) and str(row.get("id") or "") == model for row in rows)
+    return any(str(row.get("id") or "") == model for row in _known_chat_models(provider))
+
+
 def provider_for(model: str, owners: dict[str, str] | None = None) -> str:
     lowered = (model or "").lower()
     inferred = ""

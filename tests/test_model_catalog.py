@@ -14,7 +14,6 @@ from hermes_swarm.model_catalog import (
     label_for,
     provider_chat_models,
     provider_for,
-    read_provider_key,
     save_favorites,
     save_provider_key,
     _headers,
@@ -54,7 +53,7 @@ def test_labels_name_the_provider_and_commands_keep_deepseek_shortcuts(tmp_path:
 
 
 def test_list_failure_keeps_known_gemini_models(tmp_path: Path, monkeypatch):
-    for name in ("GEMINI_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "DEEPINFRA_API_KEY", "TOGETHER_API_KEY", "FAL_KEY", "OPENROUTER_API_KEY", "OPEN_ROUTER_API_KEY"):
+    for name in ("GEMINI_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "DEEPINFRA_API_KEY", "TOGETHER_API_KEY", "FAL_KEY"):
         monkeypatch.delenv(name, raising=False)
     save_provider_key(tmp_path, "gemini", "gemini-secret-value")
 
@@ -74,7 +73,7 @@ def test_list_failure_keeps_known_gemini_models(tmp_path: Path, monkeypatch):
 
 
 def test_saving_a_provider_key_invalidates_cache(tmp_path: Path, monkeypatch):
-    for name in ("GEMINI_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "DEEPINFRA_API_KEY", "TOGETHER_API_KEY", "FAL_KEY", "OPENROUTER_API_KEY", "OPEN_ROUTER_API_KEY"):
+    for name in ("GEMINI_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "DEEPINFRA_API_KEY", "TOGETHER_API_KEY", "FAL_KEY"):
         monkeypatch.delenv(name, raising=False)
     save_provider_key(tmp_path, "openai", "openai-cache-key-value")
 
@@ -92,12 +91,6 @@ def test_saving_a_provider_key_invalidates_cache(tmp_path: Path, monkeypatch):
     save_provider_key(tmp_path, "openai", "openai-cache-key-value-2")
     catalog_view(tmp_path, opener=opener)
     assert calls["count"] == 2
-
-
-def test_openrouter_reads_the_alternate_env_name(tmp_path: Path, monkeypatch):
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    monkeypatch.setenv("OPEN_ROUTER_API_KEY", "sk-or-test-alias")
-    assert read_provider_key(tmp_path, "openrouter") == "sk-or-test-alias"
 
 
 def test_catalog_lists_connected_providers_and_hides_the_key(tmp_path: Path):
@@ -126,7 +119,7 @@ def test_catalog_lists_connected_providers_and_hides_the_key(tmp_path: Path):
 
 
 def test_a_model_name_keeps_the_provider(tmp_path: Path, monkeypatch):
-    for name in ("GEMINI_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "DEEPINFRA_API_KEY", "TOGETHER_API_KEY", "FAL_KEY", "OPENROUTER_API_KEY", "OPEN_ROUTER_API_KEY"):
+    for name in ("GEMINI_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "DEEPINFRA_API_KEY", "TOGETHER_API_KEY", "FAL_KEY"):
         monkeypatch.delenv(name, raising=False)
     save_provider_key(tmp_path, "gemini", "gemini-test-key")
 

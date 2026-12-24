@@ -119,27 +119,74 @@ def attach_new_images(home: Path | None, agent: str, reply: str, *, since: float
     root = Path(home) / "media"
     if not root.is_dir():
         return text
-    fresh: list[str] = []
+    owners = _media_owners(Path(home))
+    found: list[tuple[float, str, str]] = []
     for path in root.rglob("*"):
         if not path.is_file() or path.suffix.lower() not in MEDIA_SUFFIXES:
             continue
-        if "batches" in path.parts or "live" in path.parts:
+        if "batches" in path.parts or "live" in path.parts or "inputs" in path.parts or "refs" in path.parts:
             continue
         try:
-            if path.stat().st_mtime + 1 < since:
+            mtime = path.stat().st_mtime
+            if mtime + 1 < since:
                 continue
             relative = path.resolve().relative_to(root.resolve()).as_posix()
         except (OSError, ValueError):
             continue
+        if not _owned_by(relative, agent, owners):
+            continue
         marker = "herdz-video" if path.suffix.lower() in {".mp4", ".webm"} else "herdz-image"
         if f"[[{marker}:{relative}]]" in text or f"[[herdz-image:{relative}]]" in text or f"[[civitai-image:{relative.split('/', 1)[-1]}]]" in text:
             continue
-        fresh.append(f"[[{marker}:{relative}]]")
-    if not fresh:
+        found.append((mtime, relative, f"[[{marker}:{relative}]]"))
+    if not found:
         return text
+    # No cap: every image/video saved during this turn is attached (batches of 40, 100, 250...).
+    found.sort(key=lambda item: (item[0], item[1]))
+    fresh: list[str] = []
+    for _mtime, _relative, line in found:
+        if line not in fresh:
+            fresh.append(line)
     lines = [text.rstrip(), ""]
-    lines.extend(fresh[:12])
+    lines.extend(fresh)
     return "\n".join(lines).strip()
+
+
+_AGENT_MEDIA_FOLDERS = {"civitai": "civitai-expert", "runpod": "runpod-expert"}
+
+
+def _media_owners(home: Path) -> dict[str, str]:
+    """Map each relative media path to the agent that saved it (from media/index.jsonl)."""
+    owners: dict[str, str] = {}
+    index = Path(home) / "media" / "index.jsonl"
+    if not index.is_file():
+        return owners
+    try:
+        rows = index.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return owners
+    for line in rows:
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(row, dict) and row.get("path") and row.get("agent"):
+            owners[str(row["path"]).replace("\\", "/").lstrip("/")] = str(row["agent"])
+    return owners
+
+
+def _owned_by(relative: str, agent: str, owners: dict[str, str]) -> bool:
+    """Only attach media saved by this agent, so RunPod images never leak into a Civitai reply (or vice versa)."""
+    owner = owners.get(relative)
+    if owner:
+        return owner == agent
+    top = relative.split("/", 1)[0]
+    folder_owner = _AGENT_MEDIA_FOLDERS.get(top)
+    if folder_owner:
+        return agent == folder_owner
+    return True
 
 
 def _import_generated(home: Path, agent: str, since: float, reply: str) -> None:
@@ -200,10 +247,78 @@ def read_batch(home: Path, batch_id: str) -> dict:
     }
 
 
+_LIVE_FINAL_STATUSES = {"done", "stopped", "error", "failed", "cancelled", "canceled"}
+
+
+def _stopped_path(home: Path) -> Path:
+    return Path(home) / "swarm-bot" / "media-stopped.json"
+
+
+def _read_stopped(home: Path) -> dict:
+    path = _stopped_path(home)
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8") or "{}")
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def mark_agent_stopped(home: Path, agent: str) -> None:
+    """Remember that the operator pressed Stop for this bot (late progress events are then dropped)."""
+    if not agent or not _token(agent):
+        return
+    data = _read_stopped(home)
+    data[agent] = time.time_ns()
+    path = _stopped_path(home)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(data), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        return
+
+
+def clear_agent_stopped(home: Path, agent: str) -> None:
+    data = _read_stopped(home)
+    if agent not in data:
+        return
+    data.pop(agent, None)
+    path = _stopped_path(home)
+    try:
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(data), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        return
+
+
+def publish_stopped(home: Path, agent: str) -> dict:
+    """Publish a final 'stopped' progress event and suppress later progress from the cancelled run."""
+    if _captain(agent) or not _token(agent):
+        return {}
+    event = publish_chat(
+        Path(home), agent, "", kind="progress",
+        fields={"status": "stopped", "label": "Stopped"},
+    )
+    mark_agent_stopped(Path(home), agent)
+    return event
+
+
 def publish_chat(home: Path, agent: str, text: str, *, kind: str, key: str = "", fields: dict | None = None) -> dict:
     """Record a live chat event. Persisted notes survive a reload. Captain is skipped."""
     if _captain(agent) or not _token(agent):
         return {}
+    stopped_at = int(_read_stopped(home).get(agent) or 0)
+    if stopped_at and kind == "progress":
+        status = str((fields or {}).get("status") or "").lower()
+        label = str((fields or {}).get("label") or "")
+        is_final = status in _LIVE_FINAL_STATUSES or bool(re.search(r"\b(done|stopped|failed)\b", label, re.IGNORECASE))
+        if not is_final:
+            # The cancelled generation is still winding down: do not revive the "Synthesizing" card.
+            return {}
     message_id = ""
     if key and text.strip():
         message_id = _save_note(Path(home), agent, text.strip(), key)
@@ -246,7 +361,55 @@ def read_live(home: Path, agent: str, since: int = 0, *, backlog: bool = True) -
             rows.append(row)
     if not backlog:
         return latest, []
+    rows = drop_deleted_events(Path(home), agent, rows)
     return latest, rows
+
+
+def drop_deleted_events(home: Path, agent: str, rows: list[dict]) -> list[dict]:
+    """Hide live chat events whose persisted message (or media) was deleted by the user."""
+    ids = [str(r.get("message_id") or "") for r in rows if str(r.get("message_id") or "").isdigit()]
+    if not ids:
+        return rows
+    try:
+        import sqlite3
+        from hermes_swarm.bot_agents import Agent, load_store
+        from hermes_swarm.hermes_transcript import db_for_profile, resolve_chat_target
+
+        store = Path(home) / "swarm-bot" / "agents.json"
+        found = load_store(store).get(agent) if store.is_file() else None
+        record = found or Agent(id=agent, name=agent, description="", instructions="")
+        profile, _session = resolve_chat_target(home, record)
+        db = Path(db_for_profile(home, profile))
+        if not db.is_file():
+            return rows
+        with sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10) as con:
+            cols = {r[1] for r in con.execute("pragma table_info(messages)")}
+            if "active" not in cols:
+                return rows
+            marks = ",".join("?" for _ in ids)
+            state = {
+                str(mid): (int(active if active is not None else 1), str(content or ""))
+                for mid, active, content in con.execute(
+                    f"select id, active, content from messages where id in ({marks})", tuple(int(i) for i in ids)
+                )
+            }
+    except Exception:
+        return rows
+    kept = []
+    for r in rows:
+        mid = str(r.get("message_id") or "")
+        if mid in state:
+            active, content = state[mid]
+            if active == 0:
+                continue
+            text = str(r.get("text") or "")
+            marker = next((ln.strip() for ln in text.splitlines() if ln.strip().startswith("[[herdz-")), "")
+            if marker and marker not in content and "](herdz-" not in content:
+                # media reference was removed from the stored message after the user deleted that media
+                if "[[herdz-" in text:
+                    continue
+        kept.append(r)
+    return kept
 
 
 def _save_note(home: Path, agent: str, text: str, key: str) -> str:

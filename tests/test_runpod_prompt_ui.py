@@ -138,7 +138,6 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(ev.get("stage"), "video")
 
 
-@unittest.skipUnless(hasattr(ht, "append_user_message") and hasattr(ht, "reorder_generation_notes"), "live transcript helpers are not on this branch")
 class OrderingTests(unittest.TestCase):
     def _db(self):
         d = Path(tempfile.mkdtemp()) / "state.db"
@@ -248,7 +247,6 @@ class CountAndExplicitTests(unittest.TestCase):
         self.assertNotIn("completely nude", out)
 
 
-@unittest.skipUnless(hasattr(ht, "append_assistant_note"), "live transcript helpers are not on this branch")
 class DeleteAndDedupeTests(unittest.TestCase):
     def _home(self):
         home = Path(tempfile.mkdtemp())

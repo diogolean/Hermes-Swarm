@@ -76,6 +76,18 @@ def log_inference(
             "skills_snapshot": skills_snapshot,
         },
     )
+    try:
+        from hermes_swarm.context_compact import append_usage
+
+        append_usage(
+            home,
+            agent=agent,
+            model=served_model or requested_model,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+        )
+    except Exception:
+        pass
 
 
 class UsageTimer:
