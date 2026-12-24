@@ -170,12 +170,14 @@ def test_defaults_and_toggle_revert_round_trip(tmp_path: Path):
     off = turn_preamble(home, "developer")
     assert "plugin:ponytail" not in off
     assert "Prefer the smallest change" not in off
-    assert "Follow this skill" in off
+    assert "spec-driven-development" in off
 
     turned = set_enabled(home, "developer", "plugin:ponytail", True, "diogo")
     on = turn_preamble(home, "developer")
-    assert "Prefer the smallest change" in on
-    assert "<enabled_skill name=\"ponytail\">" in on
+    assert "ponytail" in on
+    assert "Prefer the smallest change" not in on
+    assert "<enabled_skill name=\"ponytail\">" not in on
+    assert "Full skill text loads only when the operator names that skill." in on
 
     revert_change(home, turned["changes"][0]["id"], "diogo")
     assert "ponytail" in read_lists(config_path(home, "developer").read_text(encoding="utf-8"))["plugins.disabled"]
@@ -219,8 +221,21 @@ def test_next_turn_prompt_includes_the_enabled_skill(tmp_path: Path):
         complete=complete,
     )
     prompt = seen["messages"][-1]["content"]
-    assert "Prefer the smallest change" in prompt
-    assert "Write the spec first" in prompt
+    assert "ponytail" in prompt
+    assert "spec-driven-development" in prompt
+    assert "Prefer the smallest change" not in prompt
+    assert "<enabled_skill" not in prompt
+    answer_agent(
+        directory,
+        home,
+        agent,
+        "Use skill spec-driven-development.",
+        api_base="http://127.0.0.1:9",
+        api_key="",
+        opener=lambda *_args, **_kwargs: None,
+        complete=complete,
+    )
+    assert "Write the spec first" in seen["messages"][-1]["content"]
     set_enabled(home, "developer", "skill:spec-driven-development", False, "diogo")
     answer_agent(
         directory,
@@ -233,6 +248,7 @@ def test_next_turn_prompt_includes_the_enabled_skill(tmp_path: Path):
         complete=complete,
     )
     assert "Write the spec first" not in seen["messages"][-1]["content"]
+    assert "spec-driven-development" not in seen["messages"][-1]["content"] or "Disabled" in seen["messages"][-1]["content"]
     assert chat_turn_is_live(home) == (False, "")
 
 
@@ -358,7 +374,8 @@ def test_panel_requires_login_and_serves_the_skills_tab(tmp_path: Path):
         assert "Prefer the smallest change" not in preview["preamble"]
         turned = call("/api/hermes-skills", {"agent": "developer", "id": "plugin:ponytail", "enabled": True})
         preview = call("/api/hermes-skills/preview?agent=developer")
-        assert "Prefer the smallest change" in preview["preamble"]
+        assert "ponytail" in preview["preamble"]
+        assert "Prefer the smallest change" not in preview["preamble"]
         call("/api/hermes-skills", {"revert": turned["changes"][0]["id"]})
         preview = call("/api/hermes-skills/preview?agent=developer")
         assert "Prefer the smallest change" not in preview["preamble"]

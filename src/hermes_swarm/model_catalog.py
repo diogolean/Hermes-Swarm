@@ -799,10 +799,12 @@ def complete_direct(
     opener,
     images: list[tuple[str, str, bytes]] | None = None,
     runtime: dict | None = None,
+    on_delta=None,
 ) -> str:
     """One chat completion on a connected provider. fal.ai is not a chat provider.
 
     `images` are attached to the last user message when that model can see.
+    When `on_delta` is set, the provider stream is forwarded token by token.
     """
     spec = PROVIDERS.get(provider)
     if spec is None or spec["kind"] != "chat":
@@ -820,6 +822,10 @@ def complete_direct(
                     parts.append({"inlineData": {"mimeType": mime, "data": base64.b64encode(data).decode("ascii")}})
             contents.append({"role": role, "parts": parts})
         url = str(spec["chat_url"]).replace("{model}", model)
+        if on_delta is not None:
+            url = url.replace(":generateContent", ":streamGenerateContent")
+            if "alt=sse" not in url:
+                url += ("&" if "?" in url else "?") + "alt=sse"
         request = Request(
             url,
             data=json.dumps({"contents": contents}).encode(),
@@ -840,9 +846,13 @@ def complete_direct(
         if provider == "openrouter":
             headers["HTTP-Referer"] = "https://hermes-swarm.local"
             headers["X-Title"] = "Hermes Swarm Bot"
+        body = {"model": model, "messages": payload_messages}
+        if on_delta is not None:
+            body["stream"] = True
+            headers = {**headers, "Accept": "text/event-stream"}
         request = Request(
             str(spec["chat_url"]),
-            data=json.dumps({"model": model, "messages": payload_messages}).encode(),
+            data=json.dumps(body).encode(),
             headers=headers,
             method="POST",
         )
@@ -853,7 +863,26 @@ def complete_direct(
             timeout = 180
     try:
         with opener(request, timeout=timeout) as response:
+            if on_delta is not None:
+                from hermes_swarm.chat_stream import collect_stream_text, read_response_chunks
+
+                text = collect_stream_text(
+                    read_response_chunks(response),
+                    provider=provider,
+                    on_delta=on_delta,
+                    runtime=runtime,
+                    model=model,
+                )
+                if not text:
+                    raise CatalogError("provider reply had no text")
+                if runtime is not None:
+                    runtime["provider"] = provider
+                    runtime["model"] = str(runtime.get("model") or model)
+                    runtime["source"] = runtime.get("source") or "stream"
+                return text
             raw = response.read()
+    except CatalogError:
+        raise
     except Exception as exc:
         text = str(exc).replace(key, "")
         raise CatalogError(text[:160] or "provider request failed") from None

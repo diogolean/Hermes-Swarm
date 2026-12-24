@@ -965,8 +965,8 @@ def context_for(
     agent: Agent,
     *,
     budget_chars: int = 24000,
-    peer_budget_chars: int = 8000,
-    turn_limit: int = 40,
+    peer_budget_chars: int = 1500,
+    turn_limit: int = 14,
     agents: list[Agent] | None = None,
 ) -> dict[str, object]:
     """Canonical-thread turns plus a capped digest of other agents.
@@ -978,11 +978,14 @@ def context_for(
     profile, session_id = resolve_chat_target(home, agent)
     if agent.id in SKIP_PROFILES or profile in SKIP_PROFILES:
         return {"profile": profile, "session": session_id, "turns": [], "peer_digest": ""}
+    from hermes_swarm.prompt_budget import history_turns, peer_chars
+
+    limit = history_turns() if turn_limit == 14 else max(1, int(turn_limit))
     turns = _trim_turns(
-        read_transcript(db_for_profile(home, profile), session_id, limit=max(1, turn_limit)),
+        read_transcript(db_for_profile(home, profile), session_id, limit=limit),
         max(0, budget_chars),
     )
-    peer_budget = max(0, min(int(peer_budget_chars), 8000))
+    peer_budget = peer_chars(peer_budget_chars)
     digest = ""
     roster = [item for item in (agents or []) if item.id not in SKIP_PROFILES and not item.archived and item.id != agent.id]
     if peer_budget and roster:

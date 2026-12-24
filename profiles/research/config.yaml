@@ -56,4 +56,7 @@ approvals:
     - "reboot*"
     - "dd if=*"
 
+streaming:
+  enabled: true
+
 mcp_servers: {}

@@ -169,7 +169,8 @@ def _connect_hint(**kwargs):
     context = (
         "If the operator asks to connect or reconnect an account, include exactly one line "
         "[[herdz-connect:ID]] in the reply, where ID is the connection id (gmail for Gmail). "
-        "Do that only when they asked to connect something. Do not invent an OAuth URL."
+        "Do that only when they asked to connect something. Do not invent an OAuth URL. "
+        "A connect-card request or a direct question is one step: do not call delegate_task or start a swarm."
     )
     blob = str(kwargs.get("user_message") or kwargs.get("message") or "")
     messages = kwargs.get("messages") or []

@@ -30,4 +30,7 @@ First Hermes Swarm control-plane drop.
 - Conexões accepts the Desktop Google client JSON and the Telegram API id, hash, and phone from the panel. The files are mode 600 and the values are not returned.
 - Google, Telegram personal, and GitHub connect natively. Calendar and Drive can still use a Desktop OAuth client with the loopback redirect `http://127.0.0.1:53682/oauth/google/callback`. Gmail uses the panel Web client, the public callback, and the encrypted connection store. Notion, Slack, and Linear use OAuth dynamic registration and return to `/oauth/callback`. Pipedream is not used. The panel chat creates a Hermes session before it asks the model to reply.
 
+- Panel chat streams tokens by default over SSE. JSON callers stay on `/api/chat` without `stream`. History is 14 turns, peer context is gated and capped at 1,500 characters, and enabled skills inject an index until the operator names a skill.
+- A host watchdog timer writes `/srv/hermes/swarm-bot/health-status.json` with no model tokens when healthy. The allowlisted repair helper backs up, validates, and never restarts the panel or gateway without operator approval.
+
 Not in this version: a public URL, Open WebUI, or Tailscale Funnel.

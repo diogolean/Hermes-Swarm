@@ -34,7 +34,7 @@ def perform_ask(
     idempotency_key: str = "",
     record: bool = True,
     include_history: bool = True,
-    peer_chars: int = 8000,
+    peer_chars: int = 1500,
     complete=None,
 ) -> dict:
     from hermes_swarm.bot_ui import BotUIError, answer_agent
@@ -80,7 +80,7 @@ def perform_ask(
         principal_model=model,
         complete=complete,
         include_history=include_history,
-        peer_chars=max(0, min(int(peer_chars), 8000)),
+        peer_chars=max(0, min(int(peer_chars), 1500)),
         platform_message_id=platform_key if record else "",
         record=record,
     )

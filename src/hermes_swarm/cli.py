@@ -141,7 +141,7 @@ def main(argv: list[str] | None = None) -> int:
     ask.add_argument("--idempotency-key", default="")
     ask.add_argument("--no-record", action="store_true")
     ask.add_argument("--no-history", action="store_true")
-    ask.add_argument("--peer-chars", type=int, default=8000)
+    ask.add_argument("--peer-chars", type=int, default=1500)
     ask.add_argument("--url", default="", help="POST /api/ask on this panel origin instead of opening state.db")
     ask.add_argument("--json", action="store_true", dest="as_json")
 
@@ -240,7 +240,7 @@ def _ask_http(args: argparse.Namespace, message: str) -> dict:
         "idempotency_key": args.idempotency_key,
         "record": not args.no_record,
         "history": not args.no_history,
-        "peer_chars": args.peer_chars,
+        "peer_chars": min(int(args.peer_chars), 1500),
     }
     request = urllib.request.Request(
         args.url.rstrip("/") + "/api/ask",
@@ -289,7 +289,7 @@ def _ask_local(args: argparse.Namespace, message: str) -> dict:
         idempotency_key=args.idempotency_key,
         record=not args.no_record,
         include_history=not args.no_history,
-        peer_chars=args.peer_chars,
+        peer_chars=min(int(args.peer_chars), 1500),
     )
 
 

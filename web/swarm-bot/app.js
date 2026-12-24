@@ -273,6 +273,113 @@ async function api(path, options = {}) {
   return data;
 }
 
+function patchStreamingAssistant(text) {
+  const items = chatHistory();
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    if (items[i].role === "assistant" && items[i].pending) {
+      items[i] = { ...items[i], text, pending: true, streaming: true };
+      syncTranscriptCache();
+      drawTranscript({ preserveScroll: true });
+      scrollTranscriptToEnd();
+      return;
+    }
+  }
+}
+
+async function apiChat(payload, { signal } = {}) {
+  let response;
+  try {
+    response = await fetch("/api/chat", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+      body: JSON.stringify({ ...payload, stream: true }),
+      signal,
+    });
+  } catch (error) {
+    const hint = error && error.message ? `: ${error.message}` : "";
+    throw new Error(`Request failed: connection lost${hint}`);
+  }
+  const ctype = (response.headers.get("Content-Type") || "").toLowerCase();
+  if (!ctype.includes("text/event-stream")) {
+    const text = await response.text();
+    let data = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch (error) {
+      data = {};
+    }
+    if (!response.ok) {
+      const err = new Error(errorFromResponse(response.status, text, data));
+      err.status = response.status;
+      err.data = data;
+      throw err;
+    }
+    return data;
+  }
+  const reader = response.body && response.body.getReader ? response.body.getReader() : null;
+  if (!reader) {
+    throw new Error("Streaming is not available in this browser");
+  }
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let assembled = "";
+  let donePayload = null;
+  const consume = (block) => {
+    let event = "message";
+    const dataLines = [];
+    for (const line of block.split("\n")) {
+      if (line.startsWith("event:")) event = line.slice(6).trim();
+      if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+    }
+    if (!dataLines.length) return;
+    let data = {};
+    try {
+      data = JSON.parse(dataLines.join("\n"));
+    } catch (error) {
+      data = {};
+    }
+    if (event === "delta" && data.text) {
+      assembled += data.text;
+      patchStreamingAssistant(assembled);
+      setStatus("Writing…");
+    } else if (event === "done") {
+      donePayload = data;
+    } else if (event === "error") {
+      const err = new Error(data.error || data.reason || "Message was not sent");
+      err.status = data.status || 400;
+      err.data = data;
+      throw err;
+    }
+  };
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let split = buffer.indexOf("\n\n");
+    while (split >= 0) {
+      consume(buffer.slice(0, split));
+      buffer = buffer.slice(split + 2);
+      split = buffer.indexOf("\n\n");
+    }
+  }
+  if (buffer.trim()) consume(buffer);
+  if (!response.ok && !donePayload) {
+    throw new Error("Message was not sent");
+  }
+  if (!donePayload) {
+    if (assembled) return { reply: assembled };
+    throw new Error("Message was not sent");
+  }
+  if (donePayload.error && !donePayload.reply) {
+    const err = new Error(donePayload.error);
+    err.status = donePayload.status || 400;
+    err.data = donePayload;
+    throw err;
+  }
+  return donePayload;
+}
+
 
 function currentAgent() {
   return state.agents.find((agent) => agent.id === state.current) || state.agents[0];
@@ -513,11 +620,9 @@ function mergeTranscriptRows(fetched, local) {
     if (!row || row.id) continue;
     if (row.role === "user") {
       const head = String(row.text || "").split("\n")[0].trim();
-      const exists = ordered.some((item) => {
-        if (item.role !== "user") return false;
-        const saved = String(item.text || "").trim();
-        return saved === row.text || saved === head || String(row.text || "").startsWith(saved);
-      });
+      const lastUser = [...ordered].reverse().find((item) => item.role === "user");
+      const saved = String(lastUser && lastUser.text || "").trim();
+      const exists = Boolean(lastUser) && (saved === row.text || saved === head || String(row.text || "").startsWith(saved));
       if (!exists) ordered.push(row);
       continue;
     }
@@ -527,6 +632,7 @@ function mergeTranscriptRows(fetched, local) {
         if (item.role !== "assistant") return false;
         if (row.run_id && item.run_id === row.run_id) return true;
         if (row.pending && item.pending && row.run_id === item.run_id) return true;
+        if (row.run_id && item.run_id && row.run_id !== item.run_id) return false;
         if (stamp && assistantStampKey(item.text) === stamp) return true;
         return false;
       });
@@ -575,7 +681,6 @@ function ensureTranscriptTurn(
   };
   if (!replyText) return next;
   if (runId) {
-    dropPending();
     for (let i = next.length - 1; i >= 0; i--) {
       if (next[i].role !== "assistant") continue;
       if (next[i].run_id === runId) {
@@ -584,6 +689,7 @@ function ensureTranscriptTurn(
           text: replyText,
           ...metaPatch,
           pending: false,
+          streaming: false,
           run_id: runId,
           export: exportMeta || next[i].export || null,
         };
@@ -591,22 +697,42 @@ function ensureTranscriptTurn(
       }
     }
   }
-  if (transcriptHasReply(next, replyText)) {
-    dropPending();
-    for (let i = next.length - 1; i >= 0; i--) {
-      if (next[i].role !== "assistant") continue;
-      if (assistantStampKey(next[i].text) === assistantStampKey(replyText)) {
-        next[i] = {
-          ...next[i],
-          ...metaPatch,
-          pending: false,
-          run_id: next[i].run_id || runId,
-          export: next[i].export || exportMeta || null,
-        };
-        break;
-      }
+  for (let i = next.length - 1; i >= 0; i--) {
+    if (next[i].role === "assistant" && next[i].pending) {
+      next[i] = {
+        ...next[i],
+        text: replyText,
+        ...metaPatch,
+        pending: false,
+        streaming: false,
+        run_id: runId || next[i].run_id || "",
+        export: exportMeta || next[i].export || null,
+      };
+      return next;
     }
-    return next;
+  }
+  if (transcriptHasReply(next, replyText)) {
+    const sameRun = runId
+      ? next.some((item) => item.role === "assistant" && item.run_id === runId)
+      : false;
+    if (sameRun || !runId) {
+      for (let i = next.length - 1; i >= 0; i--) {
+        if (next[i].role !== "assistant") continue;
+        if (runId && next[i].run_id && next[i].run_id !== runId) continue;
+        if (assistantStampKey(next[i].text) === assistantStampKey(replyText)) {
+          next[i] = {
+            ...next[i],
+            ...metaPatch,
+            pending: false,
+            streaming: false,
+            run_id: next[i].run_id || runId,
+            export: next[i].export || exportMeta || null,
+          };
+          break;
+        }
+      }
+      return next;
+    }
   }
   dropPending();
   const hasUser = next.some((item) => item.role === "user" && item.text === shown);
@@ -1290,6 +1416,11 @@ function bubbleHtml(item, index, userItem = null) {
       const hint = item.statusHint ? `<p class="pending-hint">${escapeHtml(item.statusHint)}</p>` : "";
       const body = `<div class="bubble-body"><p class="transcript-loading" aria-live="polite"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span></p>${hint}</div>`;
       return `<div class="bubble-body-wrap">${bubbleTopActions(item, index)}${body}</div>` + turnMetaHtml(item, split.meta, userItem, copyKey);
+    }
+    if (item.pending && item.streaming && split.body.trim()) {
+      const rendered = `<div class="bubble-body-wrap">${bubbleTopActions(item, index)}<div class="bubble-body is-streaming">${renderMarkdown(split.body)}</div></div>`;
+      const cards = marked.ids.map((id) => connectCardHtml(id)).join("");
+      return rendered + cards;
     }
     const rendered = `<div class="bubble-body-wrap">${bubbleTopActions(item, index)}<div class="bubble-body">${renderMarkdown(split.body)}</div></div>`;
     const cards = marked.ids.map((id) => connectCardHtml(id)).join("");
@@ -2566,21 +2697,17 @@ async function sendComposerMessage(text, files) {
       setStatus(images ? `Preparing ${images} ${images === 1 ? "image" : "images"}…` : "Reading files…");
     }
     const chatModel = state.model;
-    const data = await api("/api/chat", {
-      method: "POST",
-      signal: abort.signal,
-      body: JSON.stringify({
-        agent: state.current,
-        message: trimmed,
-        session: sessionKey(),
-        model: chatModel,
-        staged,
-        progress,
-        qa: Boolean(state.agentModels.qa_enabled),
-        council: councilPick,
-        swarm: swarmPick,
-      }),
-    });
+    const data = await apiChat({
+      agent: state.current,
+      message: trimmed,
+      session: sessionKey(),
+      model: chatModel,
+      staged,
+      progress,
+      qa: Boolean(state.agentModels.qa_enabled),
+      council: councilPick,
+      swarm: swarmPick,
+    }, { signal: abort.signal });
     stop.done = true;
     setStatus("");
     const runId = data.run_id || progress || "";
@@ -2605,7 +2732,9 @@ async function sendComposerMessage(text, files) {
     drawPending();
     showModel(data.model || chatModel || state.model);
     async function refreshTranscriptFromServer() {
+      if (activeChat && activeChat.progress && activeChat.progress !== runId) return;
       await loadTranscript({ preserveLocal: true });
+      if (activeChat && activeChat.progress && activeChat.progress !== runId) return;
       if (runId) {
         const row = chatHistory().find((item) => item.role === "assistant" && item.run_id === runId);
         if (row?.id && (row.text || "").trim()) {

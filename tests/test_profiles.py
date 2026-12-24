@@ -54,6 +54,7 @@ def test_profile_configs_do_not_pin_models_or_enable_mcp():
         config = yaml.safe_load((profile.root / "config.yaml").read_text(encoding="utf-8"))
         assert "model" not in config
         assert config["mcp_servers"] == {}
+        assert config["streaming"]["enabled"] is True
         assert config["approvals"]["mode"] == "manual"
         assert config["approvals"]["unattended_mode"] == "deny"
         assert config["memory"]["memory_enabled"] is True

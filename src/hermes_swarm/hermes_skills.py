@@ -852,20 +852,10 @@ def turn_preamble(home: Path, agent_id: str) -> str:
     if disabled_installed:
         lines.append("Disabled for this agent, do not follow them: " + ", ".join(disabled_installed) + ".")
     lines.append("OmniRoute is off and is not wired, so this turn cannot call it.")
+    lines.append("Full skill text loads only when the operator names that skill.")
+    lines.append("Do not start a swarm or call delegate_task unless the operator sent /swarm.")
     lines.append("</hermes_skills>")
-    excerpts: list[str] = []
-    for row in view["installed"]:
-        if not row.get("enabled") or row["kind"] == "program":
-            continue
-        path = home / str(row.get("path") or "")
-        body = ""
-        if row["kind"] == "skill" and path.is_file():
-            body = _excerpt_file(path)
-        elif row["kind"] == "plugin":
-            body = _plugin_excerpt(home / str(row.get("path") or ""))
-        if body:
-            excerpts.append(f"<enabled_skill name=\"{row['name']}\">\n{body}\n</enabled_skill>")
-    return "\n".join(lines + [""] + excerpts).strip()
+    return "\n".join(lines).strip()
 
 
 def compare_skill(home: Path, agent_id: str, item_id: str) -> dict[str, Any]:

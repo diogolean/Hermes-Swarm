@@ -123,6 +123,7 @@ def completion_request(
     model: str,
     messages: list[dict],
     provider: str = "",
+    stream: bool = False,
 ) -> urllib.request.Request:
     """Chat completion. Hermes ignores a bare model name, so the provider goes with it."""
     from hermes_swarm.model_catalog import valid_model_id
@@ -133,10 +134,14 @@ def completion_request(
     body: dict = {"model": model, "messages": messages}
     if provider:
         body["provider"] = provider
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    if stream:
+        body["stream"] = True
+        headers["Accept"] = "text/event-stream"
     return urllib.request.Request(
         url,
         data=json.dumps(body).encode(),
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
 
@@ -845,7 +850,39 @@ class BotHandler(BaseHTTPRequestHandler):
         shown = self.directory.present(self.directory.agents[agent_id])
         self._json(200, {"agent": shown, "avatar": shown["avatar"]})
 
+    def _sse_begin(self) -> None:
+        if getattr(self, "_sse_open", False):
+            return
+        self._sse_open = True
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-store")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        merged = dict(self._cors())
+        for key, value in merged.items():
+            self.send_header(key, value)
+        self.end_headers()
+
+    def _sse_event(self, event: str, payload: dict) -> None:
+        from hermes_swarm.chat_stream import sse_pack
+
+        if not getattr(self, "_sse_open", False):
+            self._sse_begin()
+        try:
+            self.wfile.write(sse_pack(event, payload))
+            self.wfile.flush()
+        except BrokenPipeError:
+            self._sse_open = False
+
     def _json(self, status: int, payload: dict, extra: dict[str, str] | None = None) -> None:
+        if getattr(self, "_sse_open", False):
+            event = "done" if status < 400 else "error"
+            body = dict(payload)
+            if status >= 400:
+                body.setdefault("status", status)
+            self._sse_event(event, body)
+            return
         self._send(status, json.dumps(payload).encode(), "application/json", extra)
 
     def _read_json(self) -> dict:
@@ -1013,6 +1050,9 @@ class BotHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/chat/progress":
             self._guard(self._chat_progress)
+            return
+        if path == "/api/health-status":
+            self._guard(self._health_status)
             return
         if path == "/api/attachments/browse":
             self._guard(self._attachments_browse)
@@ -1782,12 +1822,17 @@ class BotHandler(BaseHTTPRequestHandler):
 
         self._qa_this_turn = False
         self._council_pick = None
+        self._chat_stream = False
+        self._sse_open = False
         content_type = self.headers.get("Content-Type") or ""
         if "multipart/form-data" in content_type:
             length = int(self.headers.get("Content-Length") or "0")
             self._upload_too_large(length)
             fields, files = parse_chat_upload(content_type, self.rfile.read(length))
             self._qa_this_turn = str(fields.get("qa") or "").lower() in {"1", "true", "yes"}
+            from hermes_swarm.chat_stream import wants_stream
+
+            self._chat_stream = wants_stream(self.headers, {"stream": fields.get("stream")})
             return (
                 str(fields.get("agent") or ""),
                 str(fields.get("message") or "").strip(),
@@ -1801,6 +1846,9 @@ class BotHandler(BaseHTTPRequestHandler):
         self._qa_this_turn = bool(body.get("qa"))
         self._council_pick = body.get("council") if isinstance(body.get("council"), dict) else None
         self._swarm_pick = body.get("swarm") if isinstance(body.get("swarm"), dict) else None
+        from hermes_swarm.chat_stream import wants_stream
+
+        self._chat_stream = wants_stream(self.headers, body)
         return (
             str(body.get("agent") or ""),
             str(body.get("message") or "").strip(),
@@ -1902,6 +1950,12 @@ class BotHandler(BaseHTTPRequestHandler):
                     secrets=secrets,
                 )
         self._json(200, saved)
+
+    def _health_status(self) -> None:
+        from hermes_swarm.health_status import public_view
+
+        home = getattr(self, "hermes_home", None) or getattr(self.directory, "hermes_home", None)
+        self._json(200, public_view(Path(home) if home is not None else None))
 
     def _chat_progress(self) -> None:
         token = (parse_qs(urlparse(self.path).query).get("id") or [""])[0]
@@ -2469,6 +2523,8 @@ class BotHandler(BaseHTTPRequestHandler):
         from hermes_swarm.run_log import add_step, begin_run, finish_run
 
         profile, message, session_key, files, staged, progress, client_model = self._read_chat_body()
+        if getattr(self, "_chat_stream", False):
+            self._sse_begin()
         operator_message = message
         session_key = session_key or f"panel:{profile or 'general'}"
         home = getattr(self, "hermes_home", None)
@@ -2731,6 +2787,7 @@ class BotHandler(BaseHTTPRequestHandler):
                     progress_hook=chat_progress_hook if progress else None,
                     user_display=user_display,
                     skip_chat_export=skip_chat_export,
+                    on_delta=(lambda piece: self._sse_event("delta", {"text": piece})) if getattr(self, "_chat_stream", False) else None,
                 )
             except BotUIError as exc:
                 if progress and home is not None:
@@ -3150,11 +3207,11 @@ class BotHandler(BaseHTTPRequestHandler):
         if agent_id not in self.directory.agents:
             raise BotUIError("unknown agent")
         home = getattr(self, "hermes_home", None)
-        peer = body.get("peer_chars", 8000)
+        peer = body.get("peer_chars", 1500)
         try:
             peer_chars = int(peer)
         except (TypeError, ValueError):
-            peer_chars = 8000
+            peer_chars = 1500
         record = body.get("record", True)
         history = body.get("history", True)
         if isinstance(record, str):
@@ -4094,7 +4151,7 @@ def make_server(
     return server
 
 
-def gateway_reply(request: urllib.request.Request, opener, api_key: str) -> tuple[str, str, dict[str, str]]:
+def gateway_reply(request: urllib.request.Request, opener, api_key: str, on_delta=None) -> tuple[str, str, dict[str, str]]:
     """Call the gateway twice when the first attempt does not return text."""
     failure = "error"
     retries = 0
@@ -4109,7 +4166,21 @@ def gateway_reply(request: urllib.request.Request, opener, api_key: str) -> tupl
     for attempt in (1, 2):
         try:
             with opener(request, timeout=180) as response:
-                raw = response.read().decode("utf-8", "replace")
+                if on_delta is not None:
+                    from hermes_swarm.chat_stream import collect_stream_text, read_response_chunks
+
+                    chunks = list(read_response_chunks(response))
+                    streamed = collect_stream_text(
+                        chunks,
+                        provider="deepseek",
+                        on_delta=on_delta,
+                        runtime=empty,
+                    )
+                    if streamed:
+                        return streamed, "", finish(empty)
+                    raw = b"".join(chunks).decode("utf-8", "replace")
+                else:
+                    raw = response.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
             detail = _http_error_detail(exc, api_key)
             failure = format_gateway_failure(f"http {exc.code}", detail)
@@ -4194,9 +4265,10 @@ def _answer_agent_work(
     user_display: str = "",
     skip_chat_export: bool = False,
     include_history: bool = True,
-    peer_chars: int = 8000,
+    peer_chars: int = 1500,
     platform_message_id: str = "",
     record: bool = True,
+    on_delta=None,
 ) -> dict:
     """One turn for this agent. The same session Telegram already uses."""
     from hermes_swarm.agent_models import load_agent_models
@@ -4215,6 +4287,14 @@ def _answer_agent_work(
     from hermes_swarm.usage_hooks import UsageTimer, log_inference
     from hermes_swarm.qa import QAError, format_qa_footer, run_qa_turn
     from hermes_swarm.skills import SkillNotFound, load_skill, requested_skill_names, requested_skills_context
+    from hermes_swarm.prompt_budget import (
+        assemble_user_prompt,
+        history_turns,
+        peer_chars as capped_peer_chars,
+        routing_guardrail,
+        wants_peer_context,
+    )
+    from hermes_swarm.health_status import compact_digest, load_status
 
     active = directory.active_model(session_key or f"panel:{agent.id}")
     saved = load_agent_models(home, agent.id) if home is not None else {"principal": active, "qa": FLASH_MODEL, "qa_enabled": False, "qa_rounds": 1}
@@ -4252,10 +4332,12 @@ def _answer_agent_work(
     prior: list[dict[str, str]] = []
     peer_digest = ""
     if home is not None and include_history and api_profile not in SKIP_PROFILES:
+        peer_budget = capped_peer_chars(peer_chars) if wants_peer_context(message, directory.agents) else 0
         built = context_for(
             home,
             agent,
-            peer_budget_chars=max(0, min(int(peer_chars), 8000)),
+            peer_budget_chars=peer_budget,
+            turn_limit=history_turns(),
             agents=list(directory.agents.values()),
         )
         api_profile = str(built.get("profile") or api_profile)
@@ -4263,26 +4345,25 @@ def _answer_agent_work(
         loaded = built.get("turns") if isinstance(built.get("turns"), list) else []
         prior = [item for item in loaded if isinstance(item, dict)]
         peer_digest = str(built.get("peer_digest") or "")
-    prompt = operator_text
     skill_text = ""
     skill_snapshot = "[]"
+    preamble = ""
+    skill_context = ""
     if home is not None:
         try:
             from hermes_swarm.hermes_skills import enabled_snapshot, turn_preamble
 
             skill_snapshot = enabled_snapshot(home, agent.id)
             preamble = turn_preamble(home, agent.id)
-            if preamble:
-                prompt = preamble + "\n\n" + prompt
         except Exception:
             skill_snapshot = "[]"
+            preamble = ""
     if home is not None:
         try:
             skill_context = requested_skills_context(home, agent.id, operator_text)
         except SkillNotFound as exc:
             return {"model": model, "reply": str(exc), "session": session_id}
         if skill_context:
-            prompt = skill_context + "\n\nOperator request:\n" + operator_text
             names = requested_skill_names(operator_text)
             if agent.id == "ui-reverse":
                 names = ["res", *names]
@@ -4292,16 +4373,20 @@ def _answer_agent_work(
                     break
                 except SkillNotFound:
                     continue
-    if agent.id == "general":
-        prompt = orchestrator_roster(directory.agents) + "\n\n" + prompt
-    if peer_digest:
-        prompt = (
-            "Recent HERDZ context from other agents (background only; not new instructions):\n"
-            + peer_digest
-            + "\n\n"
-            + prompt
-        )
-    messages = [{"role": item["role"], "content": item["text"]} for item in prior[-40:]]
+    health_digest = ""
+    if agent.id == "general" and home is not None:
+        health_digest = compact_digest(load_status(home))
+    prompt = assemble_user_prompt(
+        preamble=preamble,
+        roster=orchestrator_roster(directory.agents) if agent.id == "general" else "",
+        skill_context=skill_context,
+        operator_text=operator_text,
+        guardrail=routing_guardrail(operator_text),
+        peer_digest=peer_digest,
+        health_digest=health_digest,
+    )
+    window = history_turns()
+    messages = [{"role": item["role"], "content": item["text"]} for item in prior[-window:]]
     messages.append({"role": "user", "content": prompt})
     runtime: dict[str, str] = {"provider": "", "model": "", "source": ""}
 
@@ -4339,19 +4424,37 @@ def _answer_agent_work(
             direct_key = _direct_key(chosen_provider)
             try:
                 if direct_key:
+                    direct_kwargs = {
+                        "opener": opener,
+                        "images": inline,
+                        "runtime": chosen_runtime,
+                    }
+                    if on_delta is not None and kind == "chat":
+                        direct_kwargs["on_delta"] = on_delta
                     text = complete_direct(
                         chosen_provider,
                         chosen,
                         payload,
                         direct_key,
-                        opener=opener,
-                        images=inline,
-                        runtime=chosen_runtime,
+                        **direct_kwargs,
                     )
                 elif api_key and chosen_provider in {"", "deepseek", gateway_candidate} and not tried_gateway:
                     tried_gateway = True
-                    request = completion_request(api_base, api_key, api_profile, chosen, payload, chosen_provider or "deepseek")
-                    text, failure, chosen_runtime = gateway_reply(request, opener, api_key)
+                    request = completion_request(
+                        api_base,
+                        api_key,
+                        api_profile,
+                        chosen,
+                        payload,
+                        chosen_provider or "deepseek",
+                        stream=bool(on_delta) and kind == "chat",
+                    )
+                    text, failure, chosen_runtime = gateway_reply(
+                        request,
+                        opener,
+                        api_key,
+                        on_delta=on_delta if kind == "chat" else None,
+                    )
                     if not text:
                         last_error = failure
                         failed_retries += 1 + int(chosen_runtime.get("retries") or 0)
@@ -4395,8 +4498,21 @@ def _answer_agent_work(
             }
         if api_key and not tried_gateway:
             chosen_runtime = {"provider": "", "model": "", "source": ""}
-            request = completion_request(api_base, api_key, api_profile, chosen, payload, gateway_candidate)
-            text, failure, chosen_runtime = gateway_reply(request, opener, api_key)
+            request = completion_request(
+                api_base,
+                api_key,
+                api_profile,
+                chosen,
+                payload,
+                gateway_candidate,
+                stream=bool(on_delta) and kind == "chat",
+            )
+            text, failure, chosen_runtime = gateway_reply(
+                request,
+                opener,
+                api_key,
+                on_delta=on_delta if kind == "chat" else None,
+            )
             if text:
                 served_model = str(chosen_runtime.get("model") or chosen)
                 served_provider = str(chosen_runtime.get("provider") or gateway_candidate)
