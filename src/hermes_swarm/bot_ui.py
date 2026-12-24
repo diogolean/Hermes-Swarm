@@ -1075,6 +1075,30 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/usage":
             self._guard(self._usage_view)
             return
+        if path == "/api/costs/summary":
+            self._guard(self._costs_summary)
+            return
+        if path == "/api/costs/logs":
+            self._guard(self._costs_logs)
+            return
+        if path == "/api/captain/status":
+            self._guard(self._captain_status)
+            return
+        if path == "/api/captain/terminal":
+            self._guard(self._captain_terminal)
+            return
+        if path == "/api/captain/events":
+            self._guard(self._captain_events)
+            return
+        if path == "/api/captain/queue":
+            self._guard(self._captain_queue)
+            return
+        if path == "/api/captain/skills":
+            self._guard(self._captain_skills)
+            return
+        if path == "/api/captain/lane":
+            self._guard(self._captain_lane)
+            return
         if path == "/api/ui-reverse":
             self._guard(lambda: self._json(200, self._study_view()))
             return
@@ -1169,6 +1193,36 @@ class BotHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/usage/settings":
                 self._save_usage_settings()
+                return
+            if path == "/api/captain/pause":
+                self._captain_pause()
+                return
+            if path == "/api/captain/resume":
+                self._captain_resume()
+                return
+            if path == "/api/captain/stop":
+                self._captain_stop()
+                return
+            if path == "/api/captain/refresh":
+                self._captain_refresh()
+                return
+            if path == "/api/captain/sync":
+                self._captain_sync()
+                return
+            if path == "/api/captain/compact":
+                self._captain_compact()
+                return
+            if path == "/api/captain/skills/reload":
+                self._captain_skills_reload()
+                return
+            if path == "/api/captain/failover":
+                self._captain_failover()
+                return
+            if path == "/api/captain/probe":
+                self._captain_probe()
+                return
+            if path == "/api/captain/terminal":
+                self._captain_terminal_input()
                 return
             if path == "/api/media/generate":
                 self._media_generate()
@@ -1705,6 +1759,154 @@ class BotHandler(BaseHTTPRequestHandler):
         body = self._read_json()
         saved = save_usage_settings(self._study_home(), **body)
         self._json(200, {"settings": saved})
+
+    def _costs_summary(self) -> None:
+        from hermes_swarm.costs import summarize
+
+        try:
+            self._json(200, summarize(self._study_home()))
+        except BotUIError:
+            raise
+        except Exception as exc:
+            self._json(400, {"error": str(exc)})
+
+    def _costs_logs(self) -> None:
+        from hermes_swarm.costs import filter_logs, logs_csv
+
+        query = parse_qs(urlparse(self.path).query)
+        try:
+            payload = filter_logs(
+                self._study_home(),
+                start=(query.get("from") or [""])[0],
+                end=(query.get("to") or [""])[0],
+                source=(query.get("source") or ["all"])[0],
+                agent=(query.get("agent") or [""])[0],
+            )
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
+            return
+        fmt = ((query.get("format") or ["json"])[0] or "json").strip().lower()
+        if fmt == "csv":
+            body = logs_csv(payload).encode("utf-8")
+            self._send(
+                200,
+                body,
+                "text/csv; charset=utf-8",
+                extra={"Content-Disposition": 'attachment; filename="herdz-costs.csv"'},
+                cache="no-store",
+            )
+            return
+        if fmt not in {"json", ""}:
+            self._json(400, {"error": "format must be json or csv"})
+            return
+        self._json(200, payload)
+
+    def _captain_home(self) -> Path:
+        return self._study_home()
+
+    def _captain_status(self) -> None:
+        from hermes_swarm.captain import status
+
+        self._json(200, status(self._captain_home()))
+
+    def _captain_terminal(self) -> None:
+        from hermes_swarm.captain import terminal_snapshot
+
+        self._json(200, terminal_snapshot(self._captain_home()))
+
+    def _captain_events(self) -> None:
+        from hermes_swarm.captain import list_events
+
+        self._json(200, {"events": list_events(self._captain_home())})
+
+    def _captain_queue(self) -> None:
+        from hermes_swarm.captain import queue_view
+
+        self._json(200, queue_view(self._captain_home()))
+
+    def _captain_skills(self) -> None:
+        from hermes_swarm.captain import list_skills
+
+        self._json(200, list_skills(self._captain_home()))
+
+    def _captain_lane(self) -> None:
+        from hermes_swarm.captain import lane_log
+
+        query = parse_qs(urlparse(self.path).query)
+        lane_id = (query.get("id") or [""])[0]
+        try:
+            self._json(200, lane_log(self._captain_home(), lane_id))
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
+
+    def _captain_pause(self) -> None:
+        from hermes_swarm.captain import pause
+
+        self._json(200, pause(self._captain_home()))
+
+    def _captain_resume(self) -> None:
+        from hermes_swarm.captain import resume
+
+        self._json(200, resume(self._captain_home()))
+
+    def _captain_stop(self) -> None:
+        from hermes_swarm.captain import stop
+
+        body = self._read_json()
+        try:
+            self._json(200, stop(self._captain_home(), confirm=bool(body.get("confirm"))))
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
+
+    def _captain_refresh(self) -> None:
+        from hermes_swarm.captain import refresh
+
+        self._json(200, refresh(self._captain_home()))
+
+    def _captain_sync(self) -> None:
+        from hermes_swarm.captain import sync
+
+        self._json(200, sync(self._captain_home()))
+
+    def _captain_compact(self) -> None:
+        from hermes_swarm.captain import compact
+
+        body = {}
+        try:
+            body = self._read_json()
+        except Exception:
+            body = {}
+        self._json(200, compact(self._captain_home(), reason=str(body.get("reason") or "manual")))
+
+    def _captain_skills_reload(self) -> None:
+        from hermes_swarm.captain import reload_skills
+
+        self._json(200, reload_skills(self._captain_home()))
+
+    def _captain_failover(self) -> None:
+        from hermes_swarm.captain import note_stall
+
+        body = {}
+        try:
+            body = self._read_json()
+        except Exception:
+            body = {}
+        self._json(200, note_stall(self._captain_home(), reason=str(body.get("reason") or "stall")))
+
+    def _captain_probe(self) -> None:
+        from hermes_swarm.captain import probe_recovery
+
+        self._json(200, probe_recovery(self._captain_home()))
+
+    def _captain_terminal_input(self) -> None:
+        from hermes_swarm.captain import send_terminal
+
+        body = self._read_json()
+        text = str(body.get("text") or "")
+        if not text.strip():
+            self._json(400, {"error": "terminal input is empty"})
+            return
+        self._json(200, send_terminal(self._captain_home(), text))
 
     def _save_force_provider(self) -> None:
         from hermes_swarm.model_catalog import PROVIDERS, valid_model_id

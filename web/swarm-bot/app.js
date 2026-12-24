@@ -24,6 +24,10 @@ let lastFix = null;
 let activeChat = null;
 let runLogPollTimer = 0;
 let captainTimer = 0;
+let captainPollTimer = 0;
+let captainTab = "cockpit";
+const GPU_OFF = "CLOUD GPU OFF";
+const GPU_ON = "CLOUD GPU ON";
 const KNOWN_MODELS = {
   "deepseek-flash": "DeepSeek V4 Flash",
   "deepseek-v4-pro": "DeepSeek V4 Pro",
@@ -1035,12 +1039,27 @@ function recentIds() {
   }
 }
 
+function captainAgent() {
+  return {
+    id: "captain",
+    name: "Captain",
+    description: "Cockpit, lanes, costs, and the live omp terminal",
+    preview: "Cockpit, lanes, and live terminal",
+    avatar: '<img class="agent-icon" src="/assets/herdz-logo.webp" alt="">',
+  };
+}
+
 function orderedAgents() {
   const query = ($("agent-filter") && $("agent-filter").value || "").trim().toLowerCase();
   const rank = new Map(recentIds().map((id, index) => [id, index]));
-  return [...state.agents]
-    .sort((a, b) => (rank.has(a.id) ? rank.get(a.id) : 1000) - (rank.has(b.id) ? rank.get(b.id) : 1000))
+  const rows = [captainAgent(), ...state.agents]
+    .sort((a, b) => {
+      if (a.id === "captain") return -1;
+      if (b.id === "captain") return 1;
+      return (rank.has(a.id) ? rank.get(a.id) : 1000) - (rank.has(b.id) ? rank.get(b.id) : 1000);
+    })
     .filter((agent) => !query || `${agent.name} ${agent.preview || ""}`.toLowerCase().includes(query));
+  return rows;
 }
 
 function bumpAgent(id) {
@@ -1794,11 +1813,21 @@ function showChatChrome(visible) {
   }
 }
 
+function hideCaptainCockpit() {
+  const cockpit = $("captain-cockpit");
+  if (cockpit) cockpit.hidden = true;
+  if (captainPollTimer) {
+    window.clearInterval(captainPollTimer);
+    captainPollTimer = 0;
+  }
+}
+
 function showChat() {
   $("connections").hidden = true;
   $("settings").hidden = true;
   $("skills-page").hidden = true;
   $("captains").hidden = true;
+  hideCaptainCockpit();
   stopCaptains();
   showChatChrome(true);
 }
@@ -2365,6 +2394,10 @@ function paintSwitchIdentity(agent, id) {
 }
 
 async function selectAgent(id) {
+  if (id === "captain") {
+    await openCaptainCockpit();
+    return;
+  }
   const epoch = ++switchEpoch;
   saveActiveTabState();
   unmountTranscriptDom();
@@ -2543,6 +2576,7 @@ async function boot({ fromLogin = false } = {}) {
   if (!$("info-panel").hidden) loadInfo().catch(() => {});
   loadConnectionGrants().catch(() => {});
   startAgentStatus();
+  refreshCostReadouts().catch(() => {});
 }
 
 function setLoginBusy(busy) {
@@ -3703,6 +3737,7 @@ async function loadUsageTelemetry() {
 async function openSettings() {
   document.body.dataset.agent = state.current;
   showChatChrome(false);
+  hideCaptainCockpit();
   $("connections").hidden = true;
   $("captains").hidden = true;
   $("skills-page").hidden = true;
@@ -3728,6 +3763,7 @@ async function openSettings() {
     const pending = [...(tasks.approvals || []), ...(tasks.tasks || [])];
     $("tasks").innerHTML = approvalList(pending);
     $("cfg-error").textContent = "";
+    await refreshCostReadouts();
     const usageHost = $("usage-host");
     if (usageHost) {
       usageHost.innerHTML = usageOverviewHtml(usage);
@@ -3986,6 +4022,7 @@ $("skills-compare").addEventListener("submit", async (event) => {
 $("open-captains").addEventListener("click", async () => {
   document.body.dataset.agent = "";
   showChatChrome(false);
+  hideCaptainCockpit();
   $("settings").hidden = true;
   $("connections").hidden = true;
   $("skills-page").hidden = true;
@@ -4025,6 +4062,7 @@ $("captain-dispatch").addEventListener("submit", async (event) => {
 async function showConnections() {
   document.body.dataset.agent = "";
   showChatChrome(false);
+  hideCaptainCockpit();
   $("settings").hidden = true;
   $("captains").hidden = true;
   $("skills-page").hidden = true;
@@ -4412,7 +4450,8 @@ function applyInfo() {
   document.documentElement.style.setProperty("--info-width", `${width}px`);
   const storedTab = normalizeInfoTab(saved.tab || "");
   infoState.tab = INFO_TABS.has(storedTab) ? storedTab : "dash";
-  const open = saved.collapsed !== true;
+  const narrow = window.matchMedia("(max-width: 960px)").matches;
+  const open = saved.collapsed !== true && !narrow;
   $("app").classList.toggle("has-info", open);
   $("info-panel").hidden = !open;
   $("info-toggle").setAttribute("aria-pressed", open ? "true" : "false");
@@ -4759,6 +4798,7 @@ async function loadHermesSkills(agentId) {
 async function openSkills() {
   document.body.dataset.agent = state.current || "";
   showChatChrome(false);
+  hideCaptainCockpit();
   $("connections").hidden = true;
   $("settings").hidden = true;
   $("captains").hidden = true;
@@ -5297,6 +5337,283 @@ function bindInfoNameEditor() {
 }
 
 bindInfoNameEditor();
+
+function money(value) {
+  return `$${Number(value || 0).toFixed(2)}`;
+}
+
+function costReadoutText(compact) {
+  const row = compact || {};
+  return `Today ${money(row.today)} · 7D ${money(row.last_7_days)} · 30D ${money(row.last_30_days)} · Total ${money(row.all_time)}`;
+}
+
+function paintCostReadouts(compact) {
+  const text = costReadoutText(compact);
+  for (const id of ["cost-readout", "captain-cost-readout", "captain-diag-costs", "settings-cost-readout"]) {
+    if ($(id)) $(id).textContent = text;
+  }
+}
+
+async function refreshCostReadouts() {
+  const data = await api("/api/costs/summary");
+  paintCostReadouts(data.compact || {});
+  return data;
+}
+
+function setCaptainTab(name) {
+  captainTab = name || "cockpit";
+  for (const button of document.querySelectorAll("[data-captain-tab]")) {
+    button.classList.toggle("is-active", button.dataset.captainTab === captainTab);
+  }
+  for (const pane of document.querySelectorAll(".captain-pane")) {
+    pane.hidden = pane.id !== `captain-pane-${captainTab}`;
+  }
+  if (captainTab === "costs") loadCostsView().catch((error) => {
+    if ($("captain-error")) $("captain-error").textContent = error.message;
+  });
+  if (captainTab === "queue") loadCaptainQueue().catch(() => {});
+  if (captainTab === "events") loadCaptainEvents().catch(() => {});
+}
+
+function laneBadge(status) {
+  return `<span class="badge">${escapeHtml(status || "standing by")}</span>`;
+}
+
+function renderCaptainLanes(status) {
+  const host = $("captain-lane-list");
+  if (!host) return;
+  const groups = status.groups || {};
+  const order = ["workspace", "swarm", "captain"];
+  const keys = [...order.filter((key) => groups[key]), ...Object.keys(groups).filter((key) => !order.includes(key))];
+  host.innerHTML = keys.map((key) => {
+    const lanes = groups[key] || [];
+    const items = lanes.map((lane) => {
+      const open = lane.app_url ? `<a href="${escapeHtml(lane.app_url)}" target="_blank" rel="noopener">Open App</a>` : "";
+      return `<button type="button" class="captain-lane" data-lane="${escapeHtml(lane.id)}"><span class="captain-lane-top"><strong>${escapeHtml(lane.name)}</strong>${laneBadge(lane.status)}</span><span class="hint">${escapeHtml(lane.group || "")}</span>${open}</button>`;
+    }).join("");
+    return `<section><h4>${escapeHtml(key)}</h4>${items || "<p class='hint'>None</p>"}</section>`;
+  }).join("") || "<p class='hint'>No lanes yet.</p>";
+  for (const button of host.querySelectorAll("[data-lane]")) {
+    button.addEventListener("click", () => loadLaneLog(button.dataset.lane));
+  }
+}
+
+async function loadLaneLog(id) {
+  const data = await api(`/api/captain/lane?id=${encodeURIComponent(id)}`);
+  if ($("captain-lane-log")) $("captain-lane-log").textContent = data.log || "No lane log yet.";
+}
+
+function renderCaptainStatus(status) {
+  if ($("captain-run-label")) $("captain-run-label").textContent = `Captain · ${status.label || "Standing by"}`;
+  if ($("agent-name") && state.current === "captain") $("agent-name").textContent = "Captain";
+  paintCostReadouts(status.costs || {});
+  renderCaptainLanes(status);
+  const routing = status.routing || {};
+  const probe = routing.recovery_probe || {};
+  if ($("captain-routing")) {
+    $("captain-routing").textContent = `Route ${routing.active || status.active_model || ""} · failover ${(routing.failover || []).join(", ")} · probe ${probe.healthy ? "healthy" : "recovering"}`;
+  }
+  const context = status.context || {};
+  if ($("captain-context")) {
+    $("captain-context").textContent = `Context ${context.used_tokens || 0}/${context.limit_tokens || 0} · ${Math.round((context.ratio || 0) * 100)}%${context.compact_suggested ? " · compact suggested" : ""}`;
+  }
+  const skills = (status.skills && status.skills.skills) || [];
+  if ($("captain-skills")) {
+    $("captain-skills").innerHTML = skills.map((skill) => `<li>${escapeHtml(skill.title || skill.id)}</li>`).join("") || "<li>No skills in .agents/skills/</li>";
+  }
+  if ($("gpu-pill")) $("gpu-pill").textContent = GPU_OFF;
+}
+
+async function refreshCaptainCockpit() {
+  const [status, terminal] = await Promise.all([
+    api("/api/captain/status"),
+    api("/api/captain/terminal"),
+  ]);
+  renderCaptainStatus(status);
+  if ($("captain-terminal")) $("captain-terminal").textContent = terminal.text || "Captain terminal standing by.";
+  if (captainTab === "queue") await loadCaptainQueue();
+  if (captainTab === "events") await loadCaptainEvents();
+  if ($("captain-error")) $("captain-error").textContent = "";
+}
+
+async function openCaptainCockpit() {
+  state.current = "captain";
+  document.body.dataset.agent = "captain";
+  $("connections").hidden = true;
+  $("settings").hidden = true;
+  $("skills-page").hidden = true;
+  $("captains").hidden = true;
+  stopCaptains();
+  showChatChrome(false);
+  $("captain-cockpit").hidden = false;
+  $("info-panel").hidden = true;
+  $("app").classList.remove("has-info");
+  $("info-toggle")?.setAttribute("aria-pressed", "false");
+  $("agent-name").textContent = "Captain";
+  $("agent-desc").textContent = "Cockpit, lanes, costs, and the live omp terminal";
+  drawAgents();
+  closeSidebar();
+  setCaptainTab(captainTab || "cockpit");
+  await refreshCaptainCockpit();
+  if (captainPollTimer) window.clearInterval(captainPollTimer);
+  captainPollTimer = window.setInterval(() => {
+    refreshCaptainCockpit().catch((error) => {
+      if ($("captain-error")) $("captain-error").textContent = error.message;
+    });
+  }, 2500);
+}
+
+async function loadCaptainQueue() {
+  const data = await api("/api/captain/queue");
+  const rows = (data.queue || []).map((lane) => `<li><strong>${escapeHtml(lane.name)}</strong> ${laneBadge(lane.status)}</li>`).join("");
+  if ($("captain-queue")) $("captain-queue").innerHTML = `<ul>${rows || "<li>Queue is empty.</li>"}</ul>`;
+}
+
+async function loadCaptainEvents() {
+  const data = await api("/api/captain/events");
+  const rows = (data.events || []).map((event) => `<li><strong>${escapeHtml(event.kind || "")}</strong> ${escapeHtml(event.ts || "")} · ${escapeHtml(event.detail || "")}</li>`).join("");
+  if ($("captain-events")) $("captain-events").innerHTML = `<ul>${rows || "<li>No events yet.</li>"}</ul>`;
+}
+
+function costPresetRange(preset) {
+  const today = new Date();
+  const iso = (value) => value.toISOString().slice(0, 10);
+  if (preset === "today") return { from: iso(today), to: iso(today) };
+  if (preset === "7d") {
+    const start = new Date(today);
+    start.setUTCDate(start.getUTCDate() - 6);
+    return { from: iso(start), to: iso(today) };
+  }
+  if (preset === "30d") {
+    const start = new Date(today);
+    start.setUTCDate(start.getUTCDate() - 29);
+    return { from: iso(start), to: iso(today) };
+  }
+  return { from: "", to: "" };
+}
+
+function costsQuery() {
+  const params = new URLSearchParams();
+  if ($("costs-from") && $("costs-from").value) params.set("from", $("costs-from").value);
+  if ($("costs-to") && $("costs-to").value) params.set("to", $("costs-to").value);
+  params.set("source", ($("costs-source") && $("costs-source").value) || "all");
+  if ($("costs-agent") && $("costs-agent").value.trim()) params.set("agent", $("costs-agent").value.trim());
+  return params;
+}
+
+function breakdownTable(title, rows) {
+  const body = Object.entries(rows || {}).map(([name, slot]) => {
+    const item = slot && typeof slot === "object" ? slot : { cost_usd: slot };
+    return `<tr><td>${escapeHtml(name)}</td><td>${money(item.cost_usd)}</td><td>${item.input_tokens || 0}</td><td>${item.output_tokens || 0}</td><td>${item.cache_read_tokens || 0}/${item.cache_write_tokens || 0}</td></tr>`;
+  }).join("");
+  return `<div class="costs-table-wrap"><h4>${escapeHtml(title)}</h4><table><thead><tr><th>Name</th><th>USD</th><th>In</th><th>Out</th><th>Cache</th></tr></thead><tbody>${body || "<tr><td colspan='5'>None</td></tr>"}</tbody></table></div>`;
+}
+
+async function loadCostsView() {
+  const summary = await refreshCostReadouts();
+  const cards = [
+    ["Today", summary.today],
+    ["7-Day", summary.last_7_days],
+    ["30-Day", summary.last_30_days],
+    ["All-Time Total", summary.all_time],
+  ].map(([label, block]) => `<article class="costs-card"><h4>${label}</h4><p>${money(block && block.cost_usd)}</p><p class="hint">in ${block?.input_tokens || 0} · out ${block?.output_tokens || 0} · cache ${block?.cache_read_tokens || 0}/${block?.cache_write_tokens || 0}</p></article>`).join("");
+  if ($("costs-summary-cards")) $("costs-summary-cards").innerHTML = cards;
+  const params = costsQuery();
+  const logs = await api(`/api/costs/logs?${params.toString()}&format=json`);
+  const totals = logs.totals || {};
+  if ($("costs-breakdown")) {
+    $("costs-breakdown").innerHTML = breakdownTable("By agent / project", totals.by_agent) + breakdownTable("By model", totals.by_model);
+  }
+  const rows = (logs.logs || []).map((row) => `<tr>
+    <td>${escapeHtml(row.ts || "")}</td>
+    <td>${escapeHtml(row.source || "")}</td>
+    <td>${escapeHtml(row.project || row.agent || "")}</td>
+    <td>${escapeHtml(row.model || "")}</td>
+    <td>${escapeHtml(row.provider || "")}</td>
+    <td>${row.input_tokens || 0}/${row.output_tokens || 0}</td>
+    <td>${money(row.cost_usd)}</td>
+  </tr>`).join("");
+  if ($("costs-log")) {
+    $("costs-log").innerHTML = `<p class="hint">Range total ${money(totals.cost_usd)} · ${logs.count || 0} events</p>
+      <table><thead><tr><th>Time</th><th>Source</th><th>Agent</th><th>Model</th><th>Provider</th><th>Tokens</th><th>Cost</th></tr></thead>
+      <tbody>${rows || "<tr><td colspan='7'>No spend in this range.</td></tr>"}</tbody></table>`;
+  }
+}
+
+function bindCaptainCockpit() {
+  if (!$("captain-cockpit") || $("captain-cockpit").dataset.bound) return;
+  $("captain-cockpit").dataset.bound = "1";
+  if ($("gpu-pill")) $("gpu-pill").textContent = GPU_OFF;
+  for (const button of document.querySelectorAll("[data-captain-tab]")) {
+    button.addEventListener("click", () => setCaptainTab(button.dataset.captainTab));
+  }
+  $("captain-pause")?.addEventListener("click", async () => {
+    await api("/api/captain/pause", { method: "POST", body: "{}" });
+    await refreshCaptainCockpit();
+  });
+  $("captain-resume")?.addEventListener("click", async () => {
+    await api("/api/captain/resume", { method: "POST", body: "{}" });
+    await refreshCaptainCockpit();
+  });
+  $("captain-stop")?.addEventListener("click", async () => {
+    if (!window.confirm("Stop Captain? This pauses every lane.")) return;
+    await api("/api/captain/stop", { method: "POST", body: JSON.stringify({ confirm: true }) });
+    await refreshCaptainCockpit();
+  });
+  $("captain-refresh")?.addEventListener("click", async () => {
+    await api("/api/captain/refresh", { method: "POST", body: "{}" });
+    await refreshCaptainCockpit();
+  });
+  $("captain-sync")?.addEventListener("click", async () => {
+    await api("/api/captain/sync", { method: "POST", body: "{}" });
+    await refreshCaptainCockpit();
+  });
+  $("captain-compact")?.addEventListener("click", async () => {
+    await api("/api/captain/compact", { method: "POST", body: JSON.stringify({ reason: "manual" }) });
+    await refreshCaptainCockpit();
+  });
+  $("captain-lanes-refresh")?.addEventListener("click", () => refreshCaptainCockpit());
+  $("captain-skills-reload")?.addEventListener("click", async () => {
+    await api("/api/captain/skills/reload", { method: "POST", body: "{}" });
+    await refreshCaptainCockpit();
+  });
+  $("captain-terminal-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const input = $("captain-terminal-input");
+    const text = (input && input.value || "").trim();
+    if (!text) return;
+    await api("/api/captain/terminal", { method: "POST", body: JSON.stringify({ text }) });
+    if (input) input.value = "";
+    await refreshCaptainCockpit();
+  });
+  for (const button of document.querySelectorAll("[data-cost-preset]")) {
+    button.addEventListener("click", () => {
+      const range = costPresetRange(button.dataset.costPreset);
+      if ($("costs-from")) $("costs-from").value = range.from;
+      if ($("costs-to")) $("costs-to").value = range.to;
+      loadCostsView().catch((error) => {
+        if ($("captain-error")) $("captain-error").textContent = error.message;
+      });
+    });
+  }
+  $("costs-apply")?.addEventListener("click", () => loadCostsView());
+  $("costs-export")?.addEventListener("click", () => {
+    const params = costsQuery();
+    params.set("format", "csv");
+    window.open(`/api/costs/logs?${params.toString()}`, "_blank", "noopener");
+  });
+  $("captain-open-chat")?.addEventListener("click", () => selectAgent("general"));
+  $("captain-open-swarm")?.addEventListener("click", async () => {
+    await selectAgent("general");
+    $("swarm-arm")?.click();
+  });
+  $("captain-open-council")?.addEventListener("click", async () => {
+    await selectAgent("general");
+    $("council-arm")?.click();
+  });
+}
+
+bindCaptainCockpit();
 
 if ("serviceWorker" in navigator) {
   const build = (document.querySelector('meta[name="swarm-build"]') || {}).content || "0";

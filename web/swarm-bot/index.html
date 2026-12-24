@@ -116,6 +116,8 @@
             </div>
           </div>
         </div>
+        <p id="cost-readout" class="cost-readout" title="Today · 7D · 30D · Total">Today $0.00 · 7D $0.00 · 30D $0.00 · Total $0.00</p>
+        <span id="gpu-pill" class="gpu-pill">CLOUD GPU OFF</span>
         <button id="info-toggle" class="round-btn" type="button" aria-label="Agent panel" aria-pressed="false">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M13 4v16" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
         </button>
@@ -286,6 +288,10 @@
           <p id="mcp-token-error" class="error"></p>
         </section>
         <div id="usage-host"></div>
+        <section class="connection" id="diag-costs">
+          <h3>Diagnostics</h3>
+          <p id="settings-cost-readout" class="cost-readout">Today $0.00 · 7D $0.00 · 30D $0.00 · Total $0.00</p>
+        </section>
         <section class="connection">
           <h3>Telemetry</h3>
           <div id="usage-telemetry" class="usage-telemetry"></div>
@@ -357,6 +363,98 @@
           <div id="skills-compare-out"></div>
         </section>
         <p id="skills-error" class="error"></p>
+      </section>
+      <section id="captain-cockpit" class="captain-cockpit" hidden>
+        <div class="captain-head">
+          <p id="captain-run-label" class="captain-run-label">Captain · Standing by</p>
+          <div id="captain-control" class="captain-control" role="toolbar" aria-label="CONTROL">
+            <span class="captain-control-label">CONTROL</span>
+            <button id="captain-pause" type="button">Pause</button>
+            <button id="captain-resume" type="button">Resume</button>
+            <button id="captain-stop" type="button">Stop</button>
+            <button id="captain-refresh" type="button">Refresh</button>
+            <button id="captain-sync" type="button">Sync</button>
+            <button id="captain-compact" type="button">Compact</button>
+            <p id="captain-cost-readout" class="cost-readout">Today $0.00 · 7D $0.00 · 30D $0.00 · Total $0.00</p>
+          </div>
+        </div>
+        <div class="captain-tabs" role="tablist" aria-label="Cockpit tabs">
+          <button type="button" class="captain-tab is-active" data-captain-tab="cockpit">Cockpit</button>
+          <button type="button" class="captain-tab" data-captain-tab="queue">Queue</button>
+          <button type="button" class="captain-tab" data-captain-tab="events">Events</button>
+          <button type="button" class="captain-tab" data-captain-tab="costs">Costs</button>
+          <button type="button" class="captain-tab" data-captain-tab="chat">Chat</button>
+          <button type="button" class="captain-tab" data-captain-tab="swarm">Swarm</button>
+          <button type="button" class="captain-tab" data-captain-tab="council">Council</button>
+        </div>
+        <div id="captain-pane-cockpit" class="captain-pane">
+          <aside class="captain-lanes">
+            <header>
+              <h3>Spaces &amp; Lanes</h3>
+              <button id="captain-lanes-refresh" type="button">Refresh</button>
+            </header>
+            <div id="captain-lane-list"></div>
+            <pre id="captain-lane-log" class="captain-lane-log">Select a lane to view its live tail log.</pre>
+          </aside>
+          <div class="captain-terminal-wrap">
+            <pre id="captain-terminal" class="captain-terminal" aria-live="polite">Captain terminal standing by.</pre>
+            <form id="captain-terminal-form" class="captain-terminal-form">
+              <input id="captain-terminal-input" type="text" placeholder="Type command, swarm emission, or council question…" autocomplete="off">
+              <button type="submit">Send</button>
+            </form>
+          </div>
+          <aside class="captain-side">
+            <h3>Diagnostics</h3>
+            <p id="captain-diag-costs" class="cost-readout">Today $0.00 · 7D $0.00 · 30D $0.00 · Total $0.00</p>
+            <p id="captain-routing" class="hint"></p>
+            <p id="captain-context" class="hint"></p>
+            <h3>Skills</h3>
+            <ul id="captain-skills"></ul>
+            <button id="captain-skills-reload" type="button">Reload skills</button>
+          </aside>
+        </div>
+        <div id="captain-pane-queue" class="captain-pane" hidden>
+          <div id="captain-queue"></div>
+        </div>
+        <div id="captain-pane-events" class="captain-pane" hidden>
+          <div id="captain-events"></div>
+        </div>
+        <div id="captain-pane-costs" class="captain-pane" hidden>
+          <div class="costs-toolbar">
+            <button type="button" data-cost-preset="today">Today</button>
+            <button type="button" data-cost-preset="7d">7D</button>
+            <button type="button" data-cost-preset="30d">30D</button>
+            <button type="button" data-cost-preset="all">All</button>
+            <label>From <input id="costs-from" type="date"></label>
+            <label>To <input id="costs-to" type="date"></label>
+            <label>Source
+              <select id="costs-source">
+                <option value="all">All</option>
+                <option value="agent">Agent</option>
+                <option value="captain">Captain</option>
+              </select>
+            </label>
+            <label>Agent <input id="costs-agent" type="search" placeholder="Agent or project"></label>
+            <button id="costs-apply" type="button">Apply</button>
+            <button id="costs-export" type="button">Export CSV</button>
+          </div>
+          <div id="costs-summary-cards" class="costs-summary-cards"></div>
+          <div id="costs-breakdown" class="costs-breakdown"></div>
+          <div id="costs-log" class="costs-log"></div>
+        </div>
+        <div id="captain-pane-chat" class="captain-pane" hidden>
+          <p class="hint">Captain chat stays on the HERDZ conversation pane. Open Chat to talk with HERDZ, or keep the live omp terminal in Cockpit.</p>
+          <button id="captain-open-chat" type="button">Open Chat</button>
+        </div>
+        <div id="captain-pane-swarm" class="captain-pane" hidden>
+          <p class="hint">Swarm runs stay available from the composer Swarm control.</p>
+          <button id="captain-open-swarm" type="button">Open Swarm</button>
+        </div>
+        <div id="captain-pane-council" class="captain-pane" hidden>
+          <p class="hint">Council stays available from the composer Council control.</p>
+          <button id="captain-open-council" type="button">Open Council</button>
+        </div>
+        <p id="captain-error" class="error"></p>
       </section>
       <section id="captains" class="connections" hidden>
         <h2>Captains</h2>
