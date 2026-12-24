@@ -416,7 +416,55 @@
         <p id="skills-error" class="error"></p>
       </section>
       <section id="captains" class="cockpit-page" hidden>
-        <div id="captain-cockpit"></div>
+        <div class="captain-head">
+          <p id="captain-run-label" class="captain-run-label">Captain · Stopped</p>
+          <div id="captain-control" class="captain-control" role="toolbar" aria-label="CONTROL">
+            <span class="captain-control-label">CONTROL</span>
+            <button id="captain-pause" type="button">Pause</button>
+            <button id="captain-resume" type="button">Resume</button>
+            <button id="captain-stop" type="button">Stop</button>
+            <button id="captain-refresh" type="button">Refresh</button>
+            <button id="captain-sync" type="button">Sync</button>
+            <button id="captain-compact" type="button">Compact</button>
+            <p id="captain-cost-readout" class="cost-readout">Today $0.00 · 7D $0.00 · 30D $0.00 · Total $0.00</p>
+          </div>
+        </div>
+        <div class="captain-tabs" role="tablist" aria-label="Cockpit tabs">
+          <button type="button" class="captain-tab is-active" data-captain-tab="cockpit">Cockpit</button>
+          <button type="button" class="captain-tab" data-captain-tab="queue">Queue</button>
+          <button type="button" class="captain-tab" data-captain-tab="events">Events</button>
+          <button type="button" class="captain-tab" data-captain-tab="costs">Costs</button>
+        </div>
+        <div id="captain-pane-costs" class="captain-pane" hidden>
+          <div class="costs-toolbar">
+            <button type="button" data-cost-preset="today">Today</button>
+            <button type="button" data-cost-preset="7d">7D</button>
+            <button type="button" data-cost-preset="30d">30D</button>
+            <button type="button" data-cost-preset="all">All</button>
+            <label>From <input id="costs-from" type="date"></label>
+            <label>To <input id="costs-to" type="date"></label>
+            <label>Source
+              <select id="costs-source">
+                <option value="all">All</option>
+                <option value="agent">Agent</option>
+                <option value="captain">Captain</option>
+              </select>
+            </label>
+            <label>Agent <input id="costs-agent" type="search" placeholder="Agent or project"></label>
+            <button id="costs-apply" type="button">Apply</button>
+            <button id="costs-export" type="button">Export CSV</button>
+          </div>
+          <div id="costs-summary-cards" class="costs-summary-cards"></div>
+          <div id="costs-breakdown" class="costs-breakdown"></div>
+          <div id="costs-log" class="costs-log"></div>
+        </div>
+        <div id="captain-pane-queue" class="captain-pane" hidden>
+          <div id="captain-queue"></div>
+        </div>
+        <div id="captain-pane-events" class="captain-pane" hidden>
+          <div id="captain-events"></div>
+        </div>
+        <div id="captain-cockpit"><h3 class="sr-only">Spaces &amp; Lanes</h3></div>
         <p id="captain-error" class="error"></p>
       </section>
       <section id="global-cmd" class="cockpit-page global-term-overlay" hidden aria-label="Global Terminal">

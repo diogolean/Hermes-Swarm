@@ -1264,6 +1264,24 @@ class BotHandler(BaseHTTPRequestHandler):
 
             self._guard(lambda: panel_captains_view(self))
             return
+        if path == "/api/costs/summary":
+            self._guard(self._costs_summary)
+            return
+        if path == "/api/costs/logs":
+            self._guard(self._costs_logs)
+            return
+        if path == "/api/captain/queue":
+            self._captain_cockpit_get("queue")
+            return
+        if path == "/api/captain/skills":
+            self._captain_cockpit_get("skills")
+            return
+        if path == "/api/captain/events":
+            self._captain_cockpit_get("events")
+            return
+        if path == "/api/captain/lane":
+            self._captain_cockpit_get("lane")
+            return
         if path == "/api/captain/lanes" or path.startswith("/api/captain/"):
             self._captain_get(path)
             return
@@ -1422,6 +1440,16 @@ class BotHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/ask":
                 self._ask()
+                return
+            if path in {
+                "/api/captain/pause",
+                "/api/captain/resume",
+                "/api/captain/refresh",
+                "/api/captain/sync",
+                "/api/captain/compact",
+                "/api/captain/skills/reload",
+            }:
+                self._captain_post(path)
                 return
             if path == "/api/captain/lanes" or path.startswith("/api/captain/"):
                 self._captain_post(path)
@@ -4703,6 +4731,8 @@ class BotHandler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
                 payload["spaces"] = spaces
+                if path == "/api/captain/status":
+                    payload = self._merge_cockpit_status(payload)
                 self._json(200, payload)
                 return
             if path == "/api/captain/global-terminal":
@@ -4771,11 +4801,47 @@ class BotHandler(BaseHTTPRequestHandler):
 
         try:
             body = self._read_json()
+            if path == "/api/captain/pause":
+                self._json(200, self._cockpit_call("pause"))
+                return
+            if path == "/api/captain/resume":
+                self._json(200, self._cockpit_call("resume"))
+                return
+            if path == "/api/captain/refresh":
+                self._json(200, self._cockpit_call("refresh"))
+                return
+            if path == "/api/captain/sync":
+                self._json(200, self._cockpit_call("sync"))
+                return
+            if path == "/api/captain/compact":
+                from hermes_swarm.captain_cockpit import compact
+
+                self._json(200, compact(self._study_home(), reason=str(body.get("reason") or "manual")))
+                return
+            if path == "/api/captain/skills/reload":
+                from hermes_swarm.captain_cockpit import reload_skills
+
+                self._json(200, reload_skills(self._study_home()))
+                return
             if path == "/api/captain/start":
-                self._json(200, captain.start_captain())
+                started = captain.start_captain()
+                try:
+                    from hermes_swarm.captain_cockpit import resume
+
+                    resume(self._study_home())
+                except Exception:
+                    pass
+                self._json(200, self._merge_cockpit_status(started))
                 return
             if path == "/api/captain/stop":
-                self._json(200, captain.stop_captain())
+                stopped = captain.stop_captain()
+                try:
+                    from hermes_swarm.captain_cockpit import mark_stopped
+
+                    mark_stopped(self._study_home())
+                except Exception:
+                    pass
+                self._json(200, self._merge_cockpit_status(stopped))
                 return
             if path == "/api/captain/global-terminal/send":
                 self._json(200, captain.send_terminal("global-cmd", str(body.get("text") or "")))
@@ -4843,6 +4909,121 @@ class BotHandler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not found"})
         except Exception as exc:
             self._captain_fail(exc)
+
+    def _merge_cockpit_status(self, payload: dict) -> dict:
+        try:
+            from hermes_swarm.captain_cockpit import status as cockpit_status
+
+            extra = cockpit_status(self._study_home())
+        except Exception:
+            return payload
+        merged = dict(payload)
+        for key in (
+            "status",
+            "label",
+            "lanes_paused",
+            "stopped",
+            "active_model",
+            "routing",
+            "context",
+            "last_compact_at",
+            "last_handoff",
+            "cockpit_lanes",
+            "groups",
+            "skills",
+            "costs",
+            "updated_at",
+        ):
+            if key in extra:
+                merged[key] = extra[key]
+        if extra.get("lanes_paused") and isinstance(merged.get("lanes"), list):
+            merged["lanes"] = [
+                {**row, "status": "paused" if str(row.get("status") or "") in {"running", "working"} else row.get("status")}
+                for row in merged["lanes"]
+            ]
+        return merged
+
+    def _cockpit_call(self, name: str) -> dict:
+        from hermes_swarm import captain_cockpit
+
+        home = self._study_home()
+        payload = getattr(captain_cockpit, name)(home)
+        if isinstance(payload, dict) and "container_running" in payload:
+            return self._merge_cockpit_status(payload)
+        return payload
+
+    def _captain_cockpit_get(self, kind: str) -> None:
+        if not self._captain_auth():
+            self._json(401, {"error": "sign in required"})
+            return
+        try:
+            home = self._study_home()
+            if kind == "queue":
+                from hermes_swarm.captain_cockpit import queue_view
+
+                self._json(200, queue_view(home))
+                return
+            if kind == "skills":
+                from hermes_swarm.captain_cockpit import list_skills
+
+                self._json(200, list_skills(home))
+                return
+            if kind == "events":
+                from hermes_swarm.captain_cockpit import list_events
+
+                self._json(200, {"events": list_events(home)})
+                return
+            if kind == "lane":
+                from hermes_swarm.captain_cockpit import lane_log
+
+                query = parse_qs(urlparse(self.path).query)
+                lane_id = (query.get("id") or [""])[0]
+                self._json(200, lane_log(home, lane_id))
+                return
+            self._json(404, {"error": "not found"})
+        except Exception as exc:
+            self._captain_fail(exc)
+
+    def _costs_summary(self) -> None:
+        from hermes_swarm.costs import summarize
+
+        try:
+            self._json(200, summarize(self._study_home()))
+        except BotUIError:
+            raise
+        except Exception as exc:
+            self._json(400, {"error": str(exc)})
+
+    def _costs_logs(self) -> None:
+        from hermes_swarm.costs import filter_logs, logs_csv
+
+        query = parse_qs(urlparse(self.path).query)
+        try:
+            payload = filter_logs(
+                self._study_home(),
+                start=(query.get("from") or [""])[0],
+                end=(query.get("to") or [""])[0],
+                source=(query.get("source") or ["all"])[0],
+                agent=(query.get("agent") or [""])[0],
+            )
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
+            return
+        fmt = ((query.get("format") or ["json"])[0] or "json").strip().lower()
+        if fmt == "csv":
+            body = logs_csv(payload).encode("utf-8")
+            self._send(
+                200,
+                body,
+                "text/csv; charset=utf-8",
+                extra={"Content-Disposition": 'attachment; filename="herdz-costs.csv"'},
+                cache="no-store",
+            )
+            return
+        if fmt not in {"json", ""}:
+            self._json(400, {"error": "format must be json or csv"})
+            return
+        self._json(200, payload)
 
     def _captain_delete(self, path: str) -> None:
         if not self._captain_auth():

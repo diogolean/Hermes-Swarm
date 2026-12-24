@@ -7175,6 +7175,8 @@ async function loadHubTokens() {
 
 const CLOUD_CAPTAIN_ID = "cloud-sandbox";
 let captainsSnapshot = { captains: [], tasks: [] };
+let captainTab = "cockpit";
+let cockpitTermLine = "";
 let cockpitState = {
   view: "cockpit",
   split: true,
@@ -7183,8 +7185,12 @@ let cockpitState = {
   command: "",
   chat: [],
   mainOutput: "",
+  ompOutput: "",
   spaces: [],
   captainRunning: false,
+  lanesPaused: false,
+  costs: {},
+  cockpitLanes: [],
 };
 
 function previewHref(url) {
@@ -7215,9 +7221,121 @@ function swarmBoardHtml(swarms) {
 
 function captainLanesHtml(lanes) {
   return (lanes || []).map((lane) => {
-    const tone = lane.stalled ? "stalled" : (lane.status || "idle");
-    return `<div class="lane-row"><button type="button" class="term-pill${lane.name === terminalState.active ? " is-active" : ""}" data-lane="${escapeHtml(lane.name)}"><span class="term-dot is-${escapeHtml(tone)}"></span> ${escapeHtml(lane.name)}</button><span class="hint">${lane.turn || 0}/${lane.max_turns || 0}</span>${openAppHtml(lane.preview_url)}<button type="button" class="term-pill" data-lane-stop="${escapeHtml(lane.name)}">Stop</button></div>`;
+    const paused = cockpitState.lanesPaused && ["running", "working"].includes(String(lane.status || ""));
+    const status = paused ? "paused" : (lane.status || "idle");
+    const tone = lane.stalled ? "stalled" : status;
+    const preview = lane.preview_url || lane.app_url || "";
+    return `<div class="lane-row"><button type="button" class="term-pill${lane.name === terminalState.active ? " is-active" : ""}" data-lane="${escapeHtml(lane.name)}"><span class="term-dot is-${escapeHtml(tone)}"></span> ${escapeHtml(lane.name)}</button><span class="term-pill">${escapeHtml(status)}</span><span class="hint">${lane.turn || 0}/${lane.max_turns || 0}</span>${openAppHtml(preview)}<button type="button" class="term-pill" data-lane-stop="${escapeHtml(lane.name)}">Stop</button></div>`;
   }).join("") || `<p class="hint">No lanes.</p>`;
+}
+
+function money(value) {
+  return `$${Number(value || 0).toFixed(2)}`;
+}
+
+function costReadoutText(compact) {
+  const row = compact || {};
+  return `Today ${money(row.today)} · 7D ${money(row.last_7_days)} · 30D ${money(row.last_30_days)} · Total ${money(row.all_time)}`;
+}
+
+function paintCostReadouts(compact) {
+  const text = costReadoutText(compact);
+  if ($("captain-cost-readout")) $("captain-cost-readout").textContent = text;
+}
+
+function setCaptainTab(name) {
+  captainTab = name || "cockpit";
+  for (const button of document.querySelectorAll("[data-captain-tab]")) {
+    button.classList.toggle("is-active", button.dataset.captainTab === captainTab);
+  }
+  const cockpitPane = $("captain-cockpit");
+  if (cockpitPane) cockpitPane.hidden = captainTab !== "cockpit";
+  if ($("captain-pane-costs")) $("captain-pane-costs").hidden = captainTab !== "costs";
+  if ($("captain-pane-queue")) $("captain-pane-queue").hidden = captainTab !== "queue";
+  if ($("captain-pane-events")) $("captain-pane-events").hidden = captainTab !== "events";
+  if (captainTab === "costs") loadCostsView().catch((error) => {
+    if ($("captain-error")) $("captain-error").textContent = error.message;
+  });
+  if (captainTab === "queue") loadCaptainQueue().catch(() => {});
+  if (captainTab === "events") loadCaptainEvents().catch(() => {});
+}
+
+function costPresetRange(preset) {
+  const today = new Date();
+  const iso = (value) => value.toISOString().slice(0, 10);
+  if (preset === "today") return { from: iso(today), to: iso(today) };
+  if (preset === "7d") {
+    const start = new Date(today);
+    start.setUTCDate(start.getUTCDate() - 6);
+    return { from: iso(start), to: iso(today) };
+  }
+  if (preset === "30d") {
+    const start = new Date(today);
+    start.setUTCDate(start.getUTCDate() - 29);
+    return { from: iso(start), to: iso(today) };
+  }
+  return { from: "", to: "" };
+}
+
+function costsQuery() {
+  const params = new URLSearchParams();
+  if ($("costs-from") && $("costs-from").value) params.set("from", $("costs-from").value);
+  if ($("costs-to") && $("costs-to").value) params.set("to", $("costs-to").value);
+  params.set("source", ($("costs-source") && $("costs-source").value) || "all");
+  if ($("costs-agent") && $("costs-agent").value.trim()) params.set("agent", $("costs-agent").value.trim());
+  return params;
+}
+
+function breakdownTable(title, rows) {
+  const body = Object.entries(rows || {}).map(([name, slot]) => {
+    const item = slot && typeof slot === "object" ? slot : { cost_usd: slot };
+    return `<tr><td>${escapeHtml(name)}</td><td>${money(item.cost_usd)}</td><td>${item.input_tokens || 0}</td><td>${item.output_tokens || 0}</td><td>${item.cache_read_tokens || 0}/${item.cache_write_tokens || 0}</td></tr>`;
+  }).join("");
+  return `<div class="costs-table-wrap"><h4>${escapeHtml(title)}</h4><table><thead><tr><th>Name</th><th>USD</th><th>In</th><th>Out</th><th>Cache</th></tr></thead><tbody>${body || "<tr><td colspan='5'>None</td></tr>"}</tbody></table></div>`;
+}
+
+async function loadCostsView() {
+  const summary = await api("/api/costs/summary");
+  paintCostReadouts(summary.compact || {});
+  const cards = [
+    ["Today", summary.today],
+    ["7-Day", summary.last_7_days],
+    ["30-Day", summary.last_30_days],
+    ["All-Time Total", summary.all_time],
+  ].map(([label, block]) => `<article class="costs-card"><h4>${label}</h4><p>${money(block && block.cost_usd)}</p><p class="hint">in ${block?.input_tokens || 0} · out ${block?.output_tokens || 0} · cache ${block?.cache_read_tokens || 0}/${block?.cache_write_tokens || 0}</p></article>`).join("");
+  if ($("costs-summary-cards")) $("costs-summary-cards").innerHTML = cards;
+  const params = costsQuery();
+  const logs = await api(`/api/costs/logs?${params.toString()}&format=json`);
+  const totals = logs.totals || {};
+  if ($("costs-breakdown")) {
+    $("costs-breakdown").innerHTML = breakdownTable("By agent / project", totals.by_agent) + breakdownTable("By model", totals.by_model);
+  }
+  const rows = (logs.logs || []).map((row) => `<tr>
+    <td>${escapeHtml(row.ts || "")}</td>
+    <td>${escapeHtml(row.source || "")}</td>
+    <td>${escapeHtml(row.project || row.agent || "")}</td>
+    <td>${escapeHtml(row.model || "")}</td>
+    <td>${escapeHtml(row.provider || "")}</td>
+    <td>${row.input_tokens || 0}/${row.output_tokens || 0}</td>
+    <td>${money(row.cost_usd)}</td>
+  </tr>`).join("");
+  if ($("costs-log")) {
+    $("costs-log").innerHTML = `<p class="hint">Range total ${money(totals.cost_usd)} · ${logs.count || 0} events</p>
+      <table><thead><tr><th>Time</th><th>Source</th><th>Agent</th><th>Model</th><th>Provider</th><th>Tokens</th><th>Cost</th></tr></thead>
+      <tbody>${rows || "<tr><td colspan='7'>No spend in this range.</td></tr>"}</tbody></table>`;
+  }
+}
+
+async function loadCaptainQueue() {
+  const data = await api("/api/captain/queue");
+  const rows = (data.queue || []).map((lane) => `<li><strong>${escapeHtml(lane.name || lane.id || "")}</strong> <span class="term-pill">${escapeHtml(lane.status || "")}</span> ${openAppHtml(lane.preview_url || lane.app_url)}</li>`).join("");
+  if ($("captain-queue")) $("captain-queue").innerHTML = `<ul>${rows || "<li>Queue is empty.</li>"}</ul>`;
+}
+
+async function loadCaptainEvents() {
+  const data = await api("/api/captain/events");
+  const rows = (data.events || []).map((event) => `<li><strong>${escapeHtml(event.kind || "")}</strong> ${escapeHtml(event.ts || "")} · ${escapeHtml(event.detail || "")}</li>`).join("");
+  if ($("captain-events")) $("captain-events").innerHTML = `<ul>${rows || "<li>No events yet.</li>"}</ul>`;
 }
 
 function cockpitPickerHtml() {
@@ -7246,11 +7364,11 @@ function cockpitMainHtml() {
     }).join("");
     return `<div class="term-head"><button type="button" class="term-pill${cockpitState.split ? " is-active" : ""}" data-split="1">Split View</button><button type="button" class="term-pill" data-split="0">Single</button><button type="button" class="term-pill" data-swarm-stop="${escapeHtml(liveSwarm.swarm_id)}">Stop Swarm</button></div><div class="cockpit-split">${panes}</div>`;
   }
-  if (!cockpitState.captainRunning && !terminalState.active) {
-    return `<div class="cockpit-standby"><p>Captain · Stopped</p><button type="button" class="term-pill" data-captain-start>Start Captain</button><p class="hint">Existing lanes and previews stay available.</p></div>`;
+  if (terminalState.active) {
+    return `<pre id="cockpit-term" class="term-view">${escapeHtml(terminalState.output || "")}</pre>`;
   }
-  const output = terminalState.active ? (terminalState.output || "") : (cockpitState.mainOutput || "");
-  return `<pre id="cockpit-term" class="term-view">${escapeHtml(output)}</pre>`;
+  const start = cockpitState.captainRunning ? "" : `<div class="cockpit-standby"><p>Captain · Stopped</p><button type="button" class="term-pill" data-captain-start>Start Captain</button><p class="hint">Existing lanes and previews stay available. The live omp terminal stays attached below.</p></div>`;
+  return `${start}<div class="cockpit-omp term-shell"><pre id="cockpit-term-view" class="term-view is-live" tabindex="0" aria-label="Live omp terminal">${escapeHtml(cockpitState.ompOutput || "")}</pre><div class="term-prompt-bar" data-term-focus="cockpit"><span class="term-prompt-prefix">builder@sandbox:/workspace $</span><span id="cockpit-term-typed" class="term-prompt-typed">${escapeHtml(cockpitTermLine)}</span><span class="term-cursor" aria-hidden="true"></span></div><input id="cockpit-term-keys" class="term-keys" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Captain terminal input"></div>`;
 }
 
 function drawCaptains(data) {
@@ -7261,11 +7379,16 @@ function drawCaptains(data) {
   const draft = keep && (keep.tagName === "INPUT" || keep.tagName === "TEXTAREA") ? keep.value : "";
   const keepName = keep ? (keep.name || keep.id) : "";
   const running = Boolean(cockpitState.captainRunning);
+  const paused = Boolean(cockpitState.lanesPaused);
+  const label = paused ? "Captain · Paused" : (running ? "Captain · Running" : "Captain · Stopped");
+  if ($("captain-run-label")) $("captain-run-label").textContent = label;
+  paintCostReadouts(cockpitState.costs || {});
   const spaces = (cockpitState.spaces || []).map((space) => `<div class="lane-row"><span class="term-dot${space.online ? " is-on" : ""}"></span><strong>${escapeHtml(space.kind === "local" ? "local" : "cloud")}</strong><span class="hint">${escapeHtml(space.name || "")}</span></div>`).join("");
+  const lanes = (cockpitState.cockpitLanes && cockpitState.cockpitLanes.length) ? cockpitState.cockpitLanes : terminalState.lanes;
   host.innerHTML = `<div class="cockpit">
     <div class="cockpit-bar">
-      <span class="term-dot${running ? " is-on" : ""}"></span>
-      <strong>${running ? "Captain · Running" : "Captain · Stopped"}</strong>
+      <span class="term-dot${running && !paused ? " is-on" : ""}"></span>
+      <strong>${label}</strong>
       <button type="button" class="term-pill" data-captain-${running ? "stop" : "start"}>${running ? "Stop Captain" : "Start Captain"}</button>
       <button type="button" class="term-pill${cockpitState.view === "cockpit" ? " is-active" : ""}" data-cockpit-view="cockpit">Cockpit</button>
       <button type="button" class="term-pill${cockpitState.view === "chat" ? " is-active" : ""}" data-cockpit-view="chat">Chat</button>
@@ -7273,7 +7396,7 @@ function drawCaptains(data) {
       <button type="button" class="term-pill" data-cockpit-picker="council">Council</button>
     </div>
     <div class="cockpit-body">
-      <aside class="cockpit-spaces"><div class="term-head"><strong>Spaces & Lanes</strong><button type="button" class="term-pill" id="lane-add">+ Lane</button></div>${spaces}${captainLanesHtml(terminalState.lanes)}</aside>
+      <aside class="cockpit-spaces"><div class="term-head"><strong>Spaces &amp; Lanes</strong><button type="button" class="term-pill" id="lane-add">+ Lane</button></div>${spaces}${captainLanesHtml(lanes)}</aside>
       <div class="cockpit-main">${cockpitPickerHtml()}${cockpitMainHtml()}<form id="cockpit-send" class="term-input"><input name="text" value="${escapeHtml(cockpitState.command)}" placeholder="$ Type command, /swarm <mission>, or /council <question>..." autocomplete="off"><button type="submit">Send</button></form></div>
     </div>
   </div>`;
@@ -7290,12 +7413,28 @@ async function refreshCaptainState() {
     terminalState.lanes = cloud.lanes || [];
     cockpitState.captainRunning = Boolean(cloud.captain_running);
     cockpitState.spaces = cloud.spaces || [];
+    cockpitState.lanesPaused = Boolean(cloud.lanes_paused);
+    cockpitState.costs = cloud.costs || cockpitState.costs || {};
+    cockpitState.cockpitLanes = cloud.cockpit_lanes || cloud.lanes || [];
   } catch (error) {
     const lanes = await api("/api/captain/lanes");
     terminalState.online = Boolean(lanes.container_running);
     terminalState.lanes = lanes.lanes || [];
     cockpitState.captainRunning = Boolean(lanes.captain_running);
     cockpitState.spaces = lanes.spaces || [];
+  }
+  try {
+    const costs = await api("/api/costs/summary");
+    cockpitState.costs = costs.compact || cockpitState.costs || {};
+    paintCostReadouts(cockpitState.costs);
+  } catch (error) {
+    paintCostReadouts(cockpitState.costs || {});
+  }
+  try {
+    const omp = await api("/api/captain/global-terminal");
+    cockpitState.ompOutput = omp.output || "";
+  } catch (error) {
+    cockpitState.ompOutput = cockpitState.ompOutput || "";
   }
   try {
     const groups = await api("/api/captain/swarms");
@@ -7349,6 +7488,7 @@ async function openCaptainCockpit() {
   $("captains").hidden = false;
   $("agent-name").textContent = "Captain";
   $("agent-desc").textContent = "Cockpit";
+  setCaptainTab(captainTab || "cockpit");
   $("sidebar").classList.remove("is-open");
   markOpened("captain");
   if ($("top-global-term")) $("top-global-term").classList.remove("is-active");
@@ -7357,6 +7497,10 @@ async function openCaptainCockpit() {
     $("app")?.classList.add("has-info");
     $("info-toggle")?.setAttribute("aria-pressed", "true");
     loadInfo().catch(() => {});
+  } else if ($("info-panel")) {
+    $("info-panel").hidden = true;
+    $("app")?.classList.remove("has-info");
+    $("info-toggle")?.setAttribute("aria-pressed", "false");
   }
   drawAgents("captain");
   stopCaptains();
@@ -7535,14 +7679,68 @@ async function handleCockpitCommand(text) {
   if (terminalState.active) {
     await api(`/api/captain/lanes/${encodeURIComponent(terminalState.active)}/input`, { method: "POST", body: JSON.stringify({ text: raw, enter: true }) });
   } else {
-    const sent = await api("/api/captain/main/send", { method: "POST", body: JSON.stringify({ text: raw }) });
-    if (sent.output) cockpitState.mainOutput = sent.output;
+    const sent = await api("/api/captain/global-terminal/send", { method: "POST", body: JSON.stringify({ text: raw }) });
+    if (sent.output) cockpitState.ompOutput = sent.output;
   }
   cockpitState.chat = (cockpitState.chat || []).concat(raw);
 }
 
 $("captains").addEventListener("click", async (event) => {
   try {
+    const tabBtn = event.target.closest("[data-captain-tab]");
+    if (tabBtn) {
+      setCaptainTab(tabBtn.dataset.captainTab);
+      return;
+    }
+    if (event.target.closest("#captain-pause")) {
+      await api("/api/captain/pause", { method: "POST", body: "{}" });
+      await refreshCaptains();
+      return;
+    }
+    if (event.target.closest("#captain-resume")) {
+      await api("/api/captain/resume", { method: "POST", body: "{}" });
+      await refreshCaptains();
+      return;
+    }
+    if (event.target.closest("#captain-stop")) {
+      await api("/api/captain/stop", { method: "POST", body: "{}" });
+      terminalState.active = "";
+      await refreshCaptains();
+      return;
+    }
+    if (event.target.closest("#captain-refresh")) {
+      await api("/api/captain/refresh", { method: "POST", body: "{}" });
+      await refreshCaptains();
+      return;
+    }
+    if (event.target.closest("#captain-sync")) {
+      await api("/api/captain/sync", { method: "POST", body: "{}" });
+      await refreshCaptains();
+      return;
+    }
+    if (event.target.closest("#captain-compact")) {
+      await api("/api/captain/compact", { method: "POST", body: JSON.stringify({ reason: "manual" }) });
+      await refreshCaptains();
+      return;
+    }
+    const presetBtn = event.target.closest("[data-cost-preset]");
+    if (presetBtn) {
+      const range = costPresetRange(presetBtn.dataset.costPreset);
+      if ($("costs-from")) $("costs-from").value = range.from;
+      if ($("costs-to")) $("costs-to").value = range.to;
+      await loadCostsView();
+      return;
+    }
+    if (event.target.closest("#costs-apply")) {
+      await loadCostsView();
+      return;
+    }
+    if (event.target.closest("#costs-export")) {
+      const params = costsQuery();
+      params.set("format", "csv");
+      window.open(`/api/costs/logs?${params.toString()}`, "_blank", "noopener");
+      return;
+    }
     if (event.target.closest("[data-captain-start]")) {
       await api("/api/captain/start", { method: "POST", body: "{}" });
       await refreshCaptains();
@@ -7663,7 +7861,7 @@ function startGlobalTermPoll() {
 }
 
 async function sendTerminalKeys(scope, payload) {
-  if (scope === "global") {
+  if (scope === "global" || scope === "cockpit") {
     await api("/api/captain/global-terminal/keys", { method: "POST", body: JSON.stringify(payload) });
     return;
   }
@@ -7683,9 +7881,11 @@ async function handleTerminalKey(event, scope) {
     if (["C-c", "C-d", "C-l", "C-u", "C-a", "C-e", "C-k", "C-w"].includes(mapped)) {
       event.preventDefault();
       if (scope === "global") globalTermLine = "";
+      else if (scope === "cockpit") cockpitTermLine = "";
       else agentTermLine = "";
       await sendTerminalKeys(scope, { key: mapped });
       if (scope === "global") await refreshGlobalCmd();
+      else if (scope === "cockpit") await refreshCaptains();
       else await refreshTerminal();
     }
     return;
@@ -7693,34 +7893,40 @@ async function handleTerminalKey(event, scope) {
   const special = { Enter: "Enter", Backspace: "BSpace", Tab: "Tab", Escape: "Escape", ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right", Home: "Home", End: "End", PageUp: "PPage", PageDown: "NPage", Delete: "DC" };
   if (special[key]) {
     event.preventDefault();
-    if (scope === "global" && key === "Enter") {
-      const command = globalTermLine.trim();
-      globalTermLine = "";
+    if ((scope === "global" || scope === "cockpit") && key === "Enter") {
+      const command = (scope === "cockpit" ? cockpitTermLine : globalTermLine).trim();
+      if (scope === "cockpit") cockpitTermLine = "";
+      else globalTermLine = "";
       if (["captain start", "captain stop", "captain status", "captain lanes"].includes(command)) {
         await sendTerminalKeys(scope, { key: "C-u" });
         await api("/api/captain/global-terminal/send", { method: "POST", body: JSON.stringify({ text: command }) });
       } else {
         await sendTerminalKeys(scope, { key: "Enter" });
       }
-      await refreshGlobalCmd();
+      if (scope === "cockpit") await refreshCaptains();
+      else await refreshGlobalCmd();
       return;
     }
     if (scope === "global" && key === "Backspace") globalTermLine = globalTermLine.slice(0, -1);
-    if (scope !== "global" && key === "Backspace") agentTermLine = agentTermLine.slice(0, -1);
-    if (scope !== "global" && key === "Enter") agentTermLine = "";
+    if (scope === "cockpit" && key === "Backspace") cockpitTermLine = cockpitTermLine.slice(0, -1);
+    if (scope !== "global" && scope !== "cockpit" && key === "Backspace") agentTermLine = agentTermLine.slice(0, -1);
+    if (scope !== "global" && scope !== "cockpit" && key === "Enter") agentTermLine = "";
     await sendTerminalKeys(scope, { key: special[key] });
     if (scope === "global") await refreshGlobalCmd();
+    else if (scope === "cockpit") await refreshCaptains();
     else await refreshTerminal();
     return;
   }
   if (key.length === 1 && !event.metaKey && !event.altKey) {
     event.preventDefault();
     if (scope === "global") globalTermLine += key;
+    else if (scope === "cockpit") cockpitTermLine += key;
     else agentTermLine += key;
-    const typedEl = scope === "global" ? $("global-term-typed") : $("agent-term-typed");
-    if (typedEl) typedEl.textContent = scope === "global" ? globalTermLine : agentTermLine;
+    const typedEl = scope === "global" ? $("global-term-typed") : (scope === "cockpit" ? $("cockpit-term-typed") : $("agent-term-typed"));
+    if (typedEl) typedEl.textContent = scope === "global" ? globalTermLine : (scope === "cockpit" ? cockpitTermLine : agentTermLine);
     await sendTerminalKeys(scope, { text: key });
     if (scope === "global") await refreshGlobalCmd();
+    else if (scope === "cockpit") await refreshCaptains();
     else await refreshTerminal();
   }
 }
@@ -7734,11 +7940,15 @@ document.addEventListener("keydown", (event) => {
   if (target.id === "global-term-keys" || target.id === "global-term-view") {
     handleTerminalKey(event, "global").catch((error) => { $("global-cmd-error").textContent = error.message; });
   }
+  if (target.id === "cockpit-term-keys" || target.id === "cockpit-term-view") {
+    handleTerminalKey(event, "cockpit").catch((error) => { $("captain-error").textContent = error.message; });
+  }
 });
 
 document.addEventListener("click", (event) => {
   if ((event.target.closest("#term-view") || event.target.closest('[data-term-focus="agent"]')) && $("term-keys")) $("term-keys").focus();
   if ((event.target.closest("#global-term-view") || event.target.closest('[data-term-focus="global"]')) && $("global-term-keys")) $("global-term-keys").focus();
+  if ((event.target.closest("#cockpit-term-view") || event.target.closest('[data-term-focus="cockpit"]')) && $("cockpit-term-keys")) $("cockpit-term-keys").focus();
 });
 
 $("global-cmd-close")?.addEventListener("click", () => {

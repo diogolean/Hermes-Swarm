@@ -2704,3 +2704,34 @@ img.chat-image.is-img-failed { opacity: 0.35; min-height: 48px; }
   .sidebar { z-index: 12; }
   .chat { isolation: isolate; }
 }
+
+.captain-head, .captain-control, .captain-tabs, .costs-toolbar {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-width: 0; max-width: 100%;
+}
+.captain-head { padding: 0 0 4px; }
+.captain-run-label { margin: 0; font-weight: 650; }
+.captain-control { margin-left: auto; }
+.captain-control-label { color: var(--muted); font-size: 11px; letter-spacing: 0.08em; }
+.captain-control button, .captain-tabs button, .costs-toolbar button {
+  border: 1px solid #2a2a2a; background: #121212; color: #f4f7f8; border-radius: 10px; padding: 6px 10px;
+}
+.captain-tab.is-active { border-color: #4a4a4a; color: #9ff6fb; }
+.cost-readout { margin: 0; color: #e8b85c; font-size: 12px; max-width: 100%; overflow-wrap: anywhere; }
+.captain-pane { min-width: 0; max-width: 100%; }
+.costs-toolbar { padding: 4px 0 8px; }
+.costs-toolbar label { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 12px; min-width: 0; }
+.costs-toolbar input, .costs-toolbar select { width: auto; min-width: 0; max-width: 100%; padding: 6px 8px; }
+.costs-summary-cards, .costs-breakdown { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; padding: 0 0 10px; }
+.costs-card, .costs-table-wrap { background: #101417; border: 1px solid #243036; border-radius: 12px; padding: 10px; min-width: 0; }
+.costs-log, .costs-table-wrap { overflow-x: auto; max-width: 100%; }
+.costs-log table, .costs-breakdown table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.costs-log th, .costs-log td, .costs-breakdown th, .costs-breakdown td { border-bottom: 1px solid #243036; padding: 6px; text-align: left; }
+.cockpit-omp { display: grid; grid-template-rows: 1fr auto; gap: 8px; min-height: 0; min-width: 0; }
+.cockpit-omp .term-view { max-height: min(52dvh, 640px); }
+#captains, #captain-cockpit, .cockpit, .cockpit-body, .cockpit-main, .cockpit-spaces { min-width: 0; max-width: 100%; }
+@media (max-width: 960px) {
+  .captain-control { margin-left: 0; width: 100%; }
+  .costs-toolbar label { flex: 1 1 140px; }
+  .costs-summary-cards, .costs-breakdown { grid-template-columns: 1fr; }
+  .cockpit-omp .term-view { max-height: 42dvh; }
+}
