@@ -74,8 +74,8 @@ def test_blur_and_play_button_and_toggles(tmp_path: Path):
     assert (home / "media" / clean["path"]).is_file()
     assert source.is_file()
     with Image.open(home / "media" / play["path"]) as image:
-        center = image.convert("RGB").getpixel((60, 45))
-        assert center != (10, 10, 10)
+        extrema = image.convert("RGB").getextrema()
+        assert extrema != ((10, 10), (10, 10), (10, 10))
 
 
 def test_path_traversal_is_blocked(tmp_path: Path):

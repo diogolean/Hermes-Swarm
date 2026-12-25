@@ -312,7 +312,7 @@ def process_one(home: Path | None, media_path: str, params: Mapping[str, Any] | 
     folder = processed_dir(home)
     folder.mkdir(parents=True, exist_ok=True)
     suffix = ".jpg" if chosen["output_format"] == "jpg" else f".{chosen['output_format']}"
-    name = f"{source.stem}-{int(time.time() * 1000)}{suffix}"
+    name = f"{source.stem}-{int(time.time() * 1000)}-{os.urandom(2).hex()}{suffix}"
     target = folder / name
     target.write_bytes(payload)
     relative = f"processed/{name}"

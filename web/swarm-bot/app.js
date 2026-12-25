@@ -3436,7 +3436,9 @@ function showChat() {
   $("settings").hidden = true;
   $("skills-page").hidden = true;
   if ($("creative-studio")) $("creative-studio").hidden = true;
+  if ($("self-evolve")) $("self-evolve").hidden = true;
   document.body.classList.remove("creative-studio-open");
+  document.body.classList.remove("self-evolve-open");
   $("captains").hidden = true;
   if ($("global-cmd")) $("global-cmd").hidden = true;
   setGlobalTermActive(false);
@@ -7137,6 +7139,7 @@ async function openSettings() {
   setGlobalTermActive(false);
   $("skills-page").hidden = true;
   if ($("creative-studio")) $("creative-studio").hidden = true;
+  if ($("self-evolve")) $("self-evolve").hidden = true;
   stopCaptains();
   leaveCaptainChrome();
   $("settings").hidden = false;
@@ -12225,6 +12228,7 @@ async function openCreativeStudio() {
   $("skills-page").hidden = true;
   $("captains").hidden = true;
   if ($("paid-media")) $("paid-media").hidden = true;
+  if ($("self-evolve")) $("self-evolve").hidden = true;
   if ($("global-cmd")) $("global-cmd").hidden = true;
   $("creative-studio").hidden = false;
   document.body.classList.add("creative-studio-open");
@@ -12302,4 +12306,83 @@ if ($("studio-send-paid")) $("studio-send-paid").addEventListener("click", async
   if (card) card.hidden = false;
   await loadCreativeLibrary();
   selectedCreativePath = path;
+});
+
+function evolveBadge(label, value) {
+  const ok = value === "passed" || value === true;
+  return `<span class="evolve-badge ${ok ? "is-pass" : "is-fail"}">${escapeHtml(label)}: ${escapeHtml(String(value || "pending"))}</span>`;
+}
+
+function renderEvolve(data) {
+  const safety = data.safety || {};
+  if ($("evolve-runpod")) $("evolve-runpod").textContent = safety.runpod_idle ? "RunPod idle" : "RunPod busy";
+  const rows = data.proposals || [];
+  if (!rows.length) {
+    $("evolve-queue").innerHTML = "<p class='hint'>No proposals yet.</p>";
+    return;
+  }
+  $("evolve-queue").innerHTML = rows.slice().reverse().map((row) => {
+    const summary = row.test_summary || {};
+    const canApprove = row.tests_passed === true && row.status !== "deployed" && row.status !== "rejected";
+    const pr = row.pr_url ? `<a href="${escapeHtml(row.pr_url)}" target="_blank" rel="noreferrer">${escapeHtml(row.pr_url)}</a>` : "No PR yet";
+    return `<article class="evolve-card"><h4>${escapeHtml(row.title || row.id)}</h4><p>${escapeHtml(row.goal || "")}</p><p class="hint">${escapeHtml(row.branch || "")} · ${escapeHtml(row.status || "")}</p><p>${pr}</p><p class="hint">${escapeHtml((row.changed_files || []).join(", ") || "No changed files yet")}</p><div class="evolve-badges">${evolveBadge("pytest", summary.pytest)}${evolveBadge("node --check", summary.node_check)}${evolveBadge("invariants", summary.invariants)}</div><div class="evolve-actions"><button type="button" data-evolve-approve="${escapeHtml(row.id)}" ${canApprove ? "" : "disabled"}>Approve & Deploy</button><button type="button" data-evolve-reject="${escapeHtml(row.id)}">Reject</button></div></article>`;
+  }).join("");
+}
+
+async function loadEvolve() {
+  const data = await api("/api/self-evolve/proposals");
+  renderEvolve(data);
+  return data;
+}
+
+async function openSelfEvolve() {
+  showChatChrome(false);
+  $("connections").hidden = true;
+  $("settings").hidden = true;
+  $("skills-page").hidden = true;
+  $("captains").hidden = true;
+  if ($("creative-studio")) $("creative-studio").hidden = true;
+  if ($("paid-media")) $("paid-media").hidden = true;
+  if ($("global-cmd")) $("global-cmd").hidden = true;
+  $("self-evolve").hidden = false;
+  document.body.classList.add("self-evolve-open");
+  $("agent-name").textContent = "Self-Evolution";
+  $("sidebar").classList.remove("is-open");
+  if ($("info-panel")) $("info-panel").hidden = true;
+  $("app")?.classList.remove("has-info");
+  try {
+    await loadEvolve();
+    if ($("evolve-error")) $("evolve-error").textContent = "";
+  } catch (err) {
+    if ($("evolve-error")) $("evolve-error").textContent = err.message;
+  }
+}
+
+if ($("open-evolve")) $("open-evolve").addEventListener("click", () => openSelfEvolve().catch(() => {}));
+if ($("captain-self-evolve")) $("captain-self-evolve").addEventListener("click", () => openSelfEvolve().catch(() => {}));
+if ($("evolve-form")) $("evolve-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    await api("/api/self-evolve/proposals", { method: "POST", body: JSON.stringify({ title: $("evolve-title").value, goal: $("evolve-goal").value }) });
+    $("evolve-form").reset();
+    await loadEvolve();
+  } catch (err) {
+    $("evolve-error").textContent = err.message;
+  }
+});
+if ($("evolve-queue")) $("evolve-queue").addEventListener("click", async (event) => {
+  const approve = event.target.closest("[data-evolve-approve]");
+  const reject = event.target.closest("[data-evolve-reject]");
+  try {
+    if (approve) {
+      if (approve.disabled) return;
+      await api(`/api/self-evolve/proposals/${encodeURIComponent(approve.dataset.evolveApprove)}/approve`, { method: "POST", body: JSON.stringify({ confirm_deploy: true }) });
+      await loadEvolve();
+    } else if (reject) {
+      await api(`/api/self-evolve/proposals/${encodeURIComponent(reject.dataset.evolveReject)}/reject`, { method: "POST", body: JSON.stringify({ reason: "Rejected from the panel" }) });
+      await loadEvolve();
+    }
+  } catch (err) {
+    $("evolve-error").textContent = err.message;
+  }
 });

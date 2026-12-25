@@ -1,0 +1,53 @@
+name: herdz-ci
+
+on:
+  pull_request:
+  push:
+    branches:
+      - "self-evolve/**"
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest  # pragma: allowlist secret
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install Hermes Swarm
+        run: python -m pip install -e ".[dev]" pillow
+      - name: Core pytest suites
+        run: >
+          python -m pytest
+          tests/test_repair_guard.py
+          tests/test_paid_media.py
+          tests/test_secrets_vault.py
+          tests/test_creative_studio.py
+          tests/test_self_evolve.py
+          tests/test_captain_cockpit.py
+      - name: Node syntax
+        run: node --check web/swarm-bot/app.js && node --check web/swarm-bot/sw.js
+      - name: Standing invariants
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import py_compile
+          root = Path(".")
+          app = (root / "web/swarm-bot/app.js").read_text(encoding="utf-8")
+          html = (root / "web/swarm-bot/index.html").read_text(encoding="utf-8")
+          assert "CLOUD GPU ON" in app and "CLOUD GPU OFF" in app
+          assert "CLOUD GPU OFF" in html
+          profiles = (root / "src/hermes_swarm/profiles.py").read_text(encoding="utf-8")
+          for name in ("civitai-expert", "runpod-expert", "paid-media-expert"):
+              assert name in profiles, name
+          for path in sorted((root / "src/hermes_swarm").glob("*.py")):
+              py_compile.compile(str(path), doraise=True)
+          print("invariants ok")
+          PY

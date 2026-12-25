@@ -1446,6 +1446,9 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/tools/creative-studio" or path.startswith("/api/tools/creative-studio/"):
             self._creative_studio_get(path)
             return
+        if path == "/api/self-evolve/proposals":
+            self._self_evolve_get()
+            return
         if path == "/api/ui-reverse/BUILD.md":
             self._ui_reverse_download()
             return
@@ -1645,6 +1648,9 @@ class BotHandler(BaseHTTPRequestHandler):
             if path == "/api/tools/creative-studio" or path.startswith("/api/tools/creative-studio/"):
                 self._creative_studio_post(path)
                 return
+            if path == "/api/self-evolve/proposals" or path.startswith("/api/self-evolve/proposals/"):
+                self._self_evolve_post(path)
+                return
             if path == "/api/settings":
                 self._save_settings()
                 return
@@ -1824,6 +1830,53 @@ class BotHandler(BaseHTTPRequestHandler):
             pass
         print(f"panel study reconcile {reason}", file=sys.stderr)
         return reason
+
+    def _self_evolve_home(self) -> Path:
+        home = getattr(self, "hermes_home", None) or self.directory.hermes_home
+        if home is None:
+            raise BotUIError("self-evolve home is not configured")
+        return Path(home)
+
+    def _self_evolve_get(self) -> None:
+        from hermes_swarm.self_evolve import SelfEvolveError, list_proposals
+
+        try:
+            self._user()
+            self._json(200, list_proposals(self._self_evolve_home()))
+        except BotUIError as exc:
+            self._json(401 if "sign in" in str(exc) else 400, {"error": str(exc)})
+        except SelfEvolveError as exc:
+            self._json(400, {"error": str(exc)})
+
+    def _self_evolve_post(self, path: str) -> None:
+        from hermes_swarm.self_evolve import SelfEvolveError, approve_proposal, create_proposal, reject_proposal, verify_proposal
+
+        try:
+            self._user()
+            home = self._self_evolve_home()
+            body = self._read_json()
+            if path == "/api/self-evolve/proposals":
+                self._json(200, {"proposal": create_proposal(home, body)})
+                return
+            parts = path.strip("/").split("/")
+            if len(parts) == 5 and parts[:3] == ["api", "self-evolve", "proposals"]:
+                proposal_id, action = parts[3], parts[4]
+                if action == "verify":
+                    self._json(200, {"proposal": verify_proposal(home, proposal_id)})
+                    return
+                if action == "approve":
+                    self._json(200, {"proposal": approve_proposal(home, proposal_id, confirm_deploy=bool(body.get("confirm_deploy")))})
+                    return
+                if action == "reject":
+                    self._json(200, {"proposal": reject_proposal(home, proposal_id, str(body.get("reason") or ""))})
+                    return
+            self._json(404, {"error": "not found"})
+        except BotUIError as exc:
+            self._json(401 if "sign in" in str(exc) else 400, {"error": str(exc)})
+        except SelfEvolveError as exc:
+            self._json(400, {"error": str(exc)})
+        except json.JSONDecodeError:
+            self._json(400, {"error": "invalid JSON"})
 
     def _creative_home(self) -> Path:
         home = getattr(self, "hermes_home", None) or self.directory.hermes_home
