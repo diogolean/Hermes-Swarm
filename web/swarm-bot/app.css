@@ -2722,6 +2722,9 @@ img.chat-image.is-img-failed { opacity: 0.35; min-height: 48px; }
 }
 .captain-tab.is-active { border-color: #4a4a4a; color: #9ff6fb; }
 .cost-readout { margin: 0; color: #e8b85c; font-size: 12px; max-width: 100%; overflow-wrap: anywhere; }
+.captain-model-label { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 12px; min-width: 0; }
+.captain-model-label select { max-width: min(280px, 100%); min-width: 0; }
+.captain-alerts { margin: 0; color: #e8b85c; font-size: 12px; overflow-wrap: anywhere; }
 .captain-pane { min-width: 0; max-width: 100%; }
 .costs-toolbar { padding: 4px 0 8px; }
 .costs-toolbar label { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 12px; min-width: 0; }

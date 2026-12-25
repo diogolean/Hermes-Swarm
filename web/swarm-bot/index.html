@@ -427,14 +427,27 @@
             <button id="captain-refresh" type="button">Refresh</button>
             <button id="captain-sync" type="button">Sync</button>
             <button id="captain-compact" type="button">Compact</button>
-            <p id="captain-cost-readout" class="cost-readout">Today $0.00 · 7D $0.00 · 30D $0.00 · Total $0.00</p>
+            <button id="captain-reload" type="button">Reload</button>
+            <label class="captain-model-label">Model
+              <select id="captain-model" aria-label="Captain model">
+                <option value="deepseek/deepseek-v4-flash">deepseek/deepseek-v4-flash</option>
+                <option value="deepseek/deepseek-v4-pro">deepseek/deepseek-v4-pro</option>
+                <option value="openrouter/deepseek/deepseek-chat-v3-0324">OpenRouter fallback</option>
+              </select>
+            </label>
+            <p id="captain-cost-readout" class="cost-readout">Today $0.00 · 7D $0.00 · 30D $0.00 · Total $0.00 · UP 0m · 0 tokens today · Context 0%</p>
           </div>
         </div>
+        <p id="captain-alerts" class="captain-alerts" hidden></p>
         <div class="captain-tabs" role="tablist" aria-label="Cockpit tabs">
           <button type="button" class="captain-tab is-active" data-captain-tab="cockpit">Cockpit</button>
           <button type="button" class="captain-tab" data-captain-tab="queue">Queue</button>
           <button type="button" class="captain-tab" data-captain-tab="events">Events</button>
+          <button type="button" class="captain-tab" data-captain-tab="results">RESULTS</button>
           <button type="button" class="captain-tab" data-captain-tab="costs">Costs</button>
+        </div>
+        <div id="captain-pane-results" class="captain-pane" hidden>
+          <div id="captain-results"></div>
         </div>
         <div id="captain-pane-costs" class="captain-pane" hidden>
           <div class="costs-toolbar">

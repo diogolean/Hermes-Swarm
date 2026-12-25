@@ -416,6 +416,9 @@ def test_websocket_close_reaps_pty_child(tmp_path: Path, monkeypatch):
         cookie = _login(port)
         client = WsClient(port, "/api/captain/ws/pty?session=captain-main&cols=80&rows=24", cookie)
         client.recv_until(lambda opcode, payload, _all: opcode == 1 and b"ready" in payload)
+        deadline = time.time() + 2
+        while time.time() < deadline and not _pids_with_marker(marker):
+            time.sleep(0.05)
         assert _pids_with_marker(marker)
         client.close()
         deadline = time.time() + 3

@@ -1285,6 +1285,18 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/captain/events":
             self._captain_cockpit_get("events")
             return
+        if path == "/api/captain/results":
+            self._captain_cockpit_get("results")
+            return
+        if path == "/api/captain/alerts":
+            self._captain_cockpit_get("alerts")
+            return
+        if path == "/api/captain/handoff":
+            self._captain_cockpit_get("handoff")
+            return
+        if path == "/api/captain/model":
+            self._captain_cockpit_get("model")
+            return
         if path == "/api/captain/lane":
             self._captain_cockpit_get("lane")
             return
@@ -1462,6 +1474,9 @@ class BotHandler(BaseHTTPRequestHandler):
                 "/api/captain/sync",
                 "/api/captain/compact",
                 "/api/captain/skills/reload",
+                "/api/captain/handoff",
+                "/api/captain/model",
+                "/api/captain/reload",
             }:
                 self._captain_post(path)
                 return
@@ -4837,6 +4852,21 @@ class BotHandler(BaseHTTPRequestHandler):
 
                 self._json(200, reload_skills(self._study_home()))
                 return
+            if path == "/api/captain/handoff":
+                from hermes_swarm.captain_supervisor import handoff
+
+                self._json(200, handoff(self._study_home(), reason=str(body.get("reason") or "manual")))
+                return
+            if path == "/api/captain/model":
+                from hermes_swarm.captain_supervisor import set_model
+
+                self._json(200, set_model(self._study_home(), str(body.get("model") or "")))
+                return
+            if path == "/api/captain/reload":
+                from hermes_swarm.captain_supervisor import reload_captain
+
+                self._json(200, reload_captain(self._study_home()))
+                return
             if path == "/api/captain/start":
                 started = captain.start_captain()
                 try:
@@ -4946,6 +4976,9 @@ class BotHandler(BaseHTTPRequestHandler):
             "groups",
             "skills",
             "costs",
+            "telemetry",
+            "alerts",
+            "models",
             "updated_at",
         ):
             if key in extra:
@@ -4995,7 +5028,44 @@ class BotHandler(BaseHTTPRequestHandler):
             if kind == "events":
                 from hermes_swarm.captain_cockpit import list_events
 
-                self._json(200, {"events": list_events(home)})
+                rows = list_events(home)
+                for row in rows:
+                    if not row.get("direction"):
+                        inbound = str(row.get("kind") or "") in {
+                            "pause",
+                            "resume",
+                            "stop",
+                            "refresh",
+                            "sync",
+                            "compact",
+                            "reload",
+                            "model",
+                            "skills-reload",
+                        }
+                        row["direction"] = "inbound" if inbound else "outbound"
+                self._json(200, {"events": rows})
+                return
+            if kind == "results":
+                from hermes_swarm.captain_supervisor import results_today
+
+                self._json(200, results_today(home))
+                return
+            if kind == "alerts":
+                from hermes_swarm.captain_supervisor import alerts_view
+
+                self._json(200, alerts_view(home))
+                return
+            if kind == "handoff":
+                from hermes_swarm.captain_cockpit import read_handoff
+
+                self._json(200, read_handoff(home))
+                return
+            if kind == "model":
+                from hermes_swarm.captain_cockpit import load_state
+                from hermes_swarm.captain_supervisor import allowed_models
+
+                state = load_state(home)
+                self._json(200, {"active_model": state.get("active_model"), "models": allowed_models()})
                 return
             if kind == "lane":
                 from hermes_swarm.captain_cockpit import lane_log

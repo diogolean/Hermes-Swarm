@@ -7208,7 +7208,14 @@ let cockpitState = {
   memories: [],
   memoryPreview: "",
   skillPreview: "",
+  telemetry: {},
+  alerts: [],
+  activeModel: "deepseek/deepseek-v4-flash",
+  models: [],
+  contextPct: 0,
 };
+let captainStopArmedUntil = 0;
+let captainStopTimer = 0;
 
 function previewHref(url) {
   const text = String(url || "");
@@ -7252,12 +7259,53 @@ function money(value) {
 
 function costReadoutText(compact) {
   const row = compact || {};
-  return `Today ${money(row.today)} · 7D ${money(row.last_7_days)} · 30D ${money(row.last_30_days)} · Total ${money(row.all_time)}`;
+  const tel = cockpitState.telemetry || {};
+  const pct = Math.round(Number(cockpitState.contextPct || tel.context_pct || 0) * 100);
+  return `Today ${money(row.today)} · 7D ${money(row.last_7_days)} · 30D ${money(row.last_30_days)} · Total ${money(row.all_time)} · ${tel.uptime || "UP 0m"} · ${Number(tel.tokens_today || 0)} tokens today · Context ${pct}%`;
 }
 
 function paintCostReadouts(compact) {
   const text = costReadoutText(compact);
   if ($("captain-cost-readout")) $("captain-cost-readout").textContent = text;
+}
+
+function paintCaptainAlerts() {
+  const host = $("captain-alerts");
+  if (!host) return;
+  const rows = cockpitState.alerts || [];
+  if (!rows.length) {
+    host.hidden = true;
+    host.textContent = "";
+    return;
+  }
+  host.hidden = false;
+  host.textContent = rows.map((row) => row.text || `[${row.owner || "captain"}] ${row.action || "review"}`).join(" · ");
+}
+
+function paintCaptainModel() {
+  const select = $("captain-model");
+  if (!select) return;
+  if (cockpitState.activeModel) select.value = cockpitState.activeModel;
+}
+
+function armCaptainStop(button) {
+  const now = Date.now();
+  if (now < captainStopArmedUntil) {
+    captainStopArmedUntil = 0;
+    if (captainStopTimer) window.clearTimeout(captainStopTimer);
+    captainStopTimer = 0;
+    if (button) button.textContent = "Stop";
+    return true;
+  }
+  captainStopArmedUntil = now + 5000;
+  if (button) button.textContent = "CONFIRM STOP";
+  if (captainStopTimer) window.clearTimeout(captainStopTimer);
+  captainStopTimer = window.setTimeout(() => {
+    captainStopArmedUntil = 0;
+    const stopBtn = $("captain-stop");
+    if (stopBtn) stopBtn.textContent = "Stop";
+  }, 5000);
+  return false;
 }
 
 function setCaptainTab(name) {
@@ -7270,12 +7318,14 @@ function setCaptainTab(name) {
   if ($("captain-pane-costs")) $("captain-pane-costs").hidden = captainTab !== "costs";
   if ($("captain-pane-queue")) $("captain-pane-queue").hidden = captainTab !== "queue";
   if ($("captain-pane-events")) $("captain-pane-events").hidden = captainTab !== "events";
+  if ($("captain-pane-results")) $("captain-pane-results").hidden = captainTab !== "results";
   if (captainTab === "cockpit") fitCockpitPty();
   if (captainTab === "costs") loadCostsView().catch((error) => {
     if ($("captain-error")) $("captain-error").textContent = error.message;
   });
   if (captainTab === "queue") loadCaptainQueue().catch(() => {});
   if (captainTab === "events") loadCaptainEvents().catch(() => {});
+  if (captainTab === "results") loadCaptainResults().catch(() => {});
 }
 
 function costPresetRange(preset) {
@@ -7352,8 +7402,14 @@ async function loadCaptainQueue() {
 
 async function loadCaptainEvents() {
   const data = await api("/api/captain/events");
-  const rows = (data.events || []).map((event) => `<li><strong>${escapeHtml(event.kind || "")}</strong> ${escapeHtml(event.ts || "")} · ${escapeHtml(event.detail || "")}</li>`).join("");
+  const rows = (data.events || []).map((event) => `<li><span class="term-pill">${escapeHtml((event.direction || "outbound").toUpperCase())}</span> <strong>${escapeHtml(event.kind || "")}</strong> ${escapeHtml(event.ts || "")} · ${escapeHtml(event.detail || "")}</li>`).join("");
   if ($("captain-events")) $("captain-events").innerHTML = `<ul>${rows || "<li>No events yet.</li>"}</ul>`;
+}
+
+async function loadCaptainResults() {
+  const data = await api("/api/captain/results");
+  const rows = (data.results || []).map((item) => `<li><strong>${escapeHtml(item.title || item.id || "")}</strong> <span class="term-pill">${escapeHtml(item.kind || "")}</span> ${escapeHtml(item.detail || "")}</li>`).join("");
+  if ($("captain-results")) $("captain-results").innerHTML = `<ul>${rows || "<li>No results delivered today.</li>"}</ul>`;
 }
 
 function cockpitPickerHtml() {
@@ -7705,6 +7761,13 @@ async function refreshCaptainState() {
     cockpitState.lanesPaused = Boolean(cloud.lanes_paused);
     cockpitState.costs = cloud.costs || cockpitState.costs || {};
     cockpitState.cockpitLanes = cloud.cockpit_lanes || cloud.lanes || [];
+    cockpitState.telemetry = cloud.telemetry || cockpitState.telemetry || {};
+    cockpitState.alerts = cloud.alerts || [];
+    cockpitState.activeModel = cloud.active_model || cockpitState.activeModel;
+    cockpitState.models = cloud.models || cockpitState.models || [];
+    cockpitState.contextPct = Number((cloud.context || {}).context_pct || (cloud.telemetry || {}).context_pct || 0);
+    paintCaptainAlerts();
+    paintCaptainModel();
   } catch (error) {
     const lanes = await api("/api/captain/lanes");
     terminalState.online = Boolean(lanes.container_running);
@@ -8011,8 +8074,14 @@ $("captains").addEventListener("click", async (event) => {
       return;
     }
     if (event.target.closest("#captain-stop")) {
+      if (!armCaptainStop(event.target.closest("#captain-stop"))) return;
       await api("/api/captain/stop", { method: "POST", body: "{}" });
       terminalState.active = "";
+      await refreshCaptains();
+      return;
+    }
+    if (event.target.closest("#captain-reload")) {
+      await api("/api/captain/reload", { method: "POST", body: "{}" });
       await refreshCaptains();
       return;
     }
@@ -8178,6 +8247,15 @@ $("captains").addEventListener("click", async (event) => {
       paintCockpitLatency();
       await refreshCaptains();
     }
+  } catch (error) {
+    $("captain-error").textContent = error.message;
+  }
+});
+
+$("captain-model")?.addEventListener("change", async () => {
+  try {
+    await api("/api/captain/model", { method: "POST", body: JSON.stringify({ model: $("captain-model").value }) });
+    await refreshCaptains();
   } catch (error) {
     $("captain-error").textContent = error.message;
   }

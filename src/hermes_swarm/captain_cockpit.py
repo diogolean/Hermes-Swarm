@@ -70,6 +70,11 @@ def default_state() -> dict[str, Any]:
         "context": {"used_tokens": 0, "limit_tokens": 128000, "ratio": 0.0, "compact_suggested": False},
         "last_compact_at": "",
         "last_handoff": "",
+        "last_handoff_at": "",
+        "last_handoff_pct": 0.0,
+        "started_at": "",
+        "restart_log": [],
+        "pause_reason": "",
         "updated_at": _now(),
     }
 
@@ -204,6 +209,8 @@ def _workspace_lanes(home: Path, paused: bool) -> list[dict[str, Any]]:
             seen.add(ident)
             status = "standing by"
             preview = ""
+            prompt = ""
+            updated_at = ""
             for path in (meta_path, status_path, swarm / "lane.json"):
                 if not path.is_file():
                     continue
@@ -214,6 +221,8 @@ def _workspace_lanes(home: Path, paused: bool) -> list[dict[str, Any]]:
                 if isinstance(meta, dict):
                     status = str(meta.get("status") or status)
                     preview = str(meta.get("preview_url") or meta.get("preview") or meta.get("app_url") or preview)
+                    prompt = str(meta.get("prompt") or prompt)
+                    updated_at = str(meta.get("updated_at") or updated_at)
             if not preview and preview_url is not None:
                 try:
                     preview = preview_url(ident)
@@ -221,16 +230,21 @@ def _workspace_lanes(home: Path, paused: bool) -> list[dict[str, Any]]:
                     preview = ""
             if not preview and ((child / "index.html").is_file() or (child / "dist" / "index.html").is_file()):
                 preview = f"/api/captain/preview/{ident}/"
+            mapped = _lane_status(status, paused)
             lanes.append(
                 {
                     "id": ident,
                     "name": ident,
                     "group": "workspace",
-                    "status": _lane_status(status, paused),
+                    "status": mapped,
+                    "raw_status": status,
+                    "stalled": str(status).lower() in {"failed", "error", "crashed", "stalled", "dead"},
                     "preview": preview,
                     "preview_url": preview,
                     "app_url": preview,
                     "workspace": str(child),
+                    "prompt": prompt,
+                    "updated_at": updated_at,
                 }
             )
     return lanes
@@ -502,14 +516,37 @@ def _live_status() -> dict[str, Any]:
 
 def status(home: Path) -> dict[str, Any]:
     live = _live_status()
+    try:
+        from hermes_swarm.captain_supervisor import tick
+
+        tick(home)
+    except Exception:
+        pass
     state = load_state(home)
     lanes = list_lanes(home)
     costs = summarize(home)
     skills = list_skills(home)
-    context = state.get("context") or {}
-    used = int(context.get("used_tokens") or 0)
-    limit = int(context.get("limit_tokens") or 128000) or 128000
+    try:
+        from hermes_swarm.captain_supervisor import alerts_view, read_omp_context, telemetry
+
+        live_context = read_omp_context(home)
+        tel = telemetry(home)
+        alerts = alerts_view(home)
+    except Exception:
+        live_context = {}
+        tel = {}
+        alerts = {"alerts": [], "count": 0}
+    context = dict(state.get("context") or {})
+    if live_context.get("context_tokens"):
+        context.update(live_context)
+    used = int(context.get("context_tokens") or context.get("used_tokens") or 0)
+    limit = int(context.get("context_window") or context.get("limit_tokens") or 128000) or 128000
+    context["used_tokens"] = used
+    context["limit_tokens"] = limit
+    context["context_tokens"] = used
+    context["context_window"] = limit
     context["ratio"] = round(used / limit, 4)
+    context["context_pct"] = context["ratio"]
     context["compact_suggested"] = context["ratio"] >= 0.8
     paused = bool(state.get("lanes_paused"))
     running = bool(live.get("captain_running"))
@@ -543,6 +580,9 @@ def status(home: Path) -> dict[str, Any]:
             "groups": lanes["groups"],
             "skills": skills,
             "costs": costs["compact"],
+            "telemetry": tel,
+            "alerts": alerts.get("alerts") or [],
+            "models": (tel.get("models") if isinstance(tel, dict) else None) or [],
             "updated_at": state.get("updated_at") or _now(),
         }
     )
@@ -570,6 +610,9 @@ def resume(home: Path) -> dict[str, Any]:
         state["stopped"] = False
         state["lanes_paused"] = False
         state["status"] = "working"
+        state["pause_reason"] = ""
+        if not state.get("started_at"):
+            state["started_at"] = _now()
         save_state(home, state)
         append_event(home, "resume", "lanes resumed")
         return status(home)
@@ -581,6 +624,7 @@ def mark_stopped(home: Path) -> dict[str, Any]:
         state["stopped"] = True
         state["lanes_paused"] = True
         state["status"] = "done"
+        state["started_at"] = ""
         save_state(home, state)
         append_event(home, "stop", "captain stopped")
         return status(home)
@@ -620,6 +664,14 @@ def refresh(home: Path) -> dict[str, Any]:
     ingest_captain_spend(home)
     append_event(home, "refresh", "cockpit refresh")
     return status(home)
+
+
+def read_handoff(home: Path) -> dict[str, Any]:
+    from hermes_swarm.captain_supervisor import latest_handoff_path, read_omp_context
+
+    path = latest_handoff_path(home)
+    text = path.read_text(encoding="utf-8") if path.is_file() else (load_state(home).get("last_handoff") or "")
+    return {"ok": True, "handoff": text, "path": str(path), "context": read_omp_context(home)}
 
 
 def sync(home: Path) -> dict[str, Any]:
