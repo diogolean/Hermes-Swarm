@@ -2844,7 +2844,7 @@ body.captain-open:not(.captain-peek) .chat-bar .name-hit { pointer-events: auto;
   .cockpit-main.is-split {
     display: flex; flex-direction: column; grid-template-columns: 1fr;
   }
-  .cockpit-main.is-split #mission-panel { order: 1; max-height: 46vh; overflow: auto; }
+  .cockpit-main.is-split #mission-panel { order: 1; min-height: 220px; max-height: 46vh; overflow: auto; display: grid; }
   .cockpit-main.is-split .cockpit-xterm-wrap { order: 2; position: relative; z-index: 0; }
   .cockpit-main.is-split .mission-command { order: 3; }
 }
