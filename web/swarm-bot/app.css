@@ -1686,6 +1686,7 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 .lane-row .term-pill, .cockpit-bar .term-pill, .term-head .term-pill { height: 28px; }
 @media (max-width: 860px) {
   .cockpit-body, .cockpit-split { grid-template-columns: 1fr; }
+  .pane-split { display: none; }
   #captains.cockpit-page { overflow-x: hidden; overflow-y: auto; }
   .cockpit, .cockpit-body, .cockpit-main { height: auto; }
   .cockpit-spaces { max-height: 22vh; }
@@ -2786,6 +2787,108 @@ body.captain-fullscreen .app, body.captain-fullscreen .app.has-info, body.captai
   grid-template-columns: 1fr;
 }
 body.captain-open:not(.captain-peek) .chat-bar .name-hit { pointer-events: auto; }
+body.captain-open {
+  --chrome-scale: 1;
+}
+body.captain-open .chat-bar {
+  min-height: 52px;
+  flex-wrap: wrap;
+  overflow: visible;
+}
+body.captain-open .usage-pill,
+body.captain-open .mode-pill,
+body.captain-open .model-pill--active,
+body.captain-open .top-term-tab,
+body.captain-open .cloud-gpu-label {
+  font-size: 12px;
+  flex: 0 0 auto;
+  min-width: max-content;
+  max-width: none;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: nowrap;
+}
+body.captain-open .model-active-wrap,
+body.captain-open .model-switch {
+  overflow: visible;
+  flex-wrap: wrap;
+}
+.captain-nav {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  flex: 1 1 100%; min-width: 0; max-width: 100%;
+}
+.captain-tabs {
+  flex: 1 1 auto; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden;
+  max-width: 100%; min-height: 34px; align-items: center; scrollbar-width: thin;
+}
+.captain-tab.is-active {
+  border-color: #3d7a82; color: #9ff6fb; background: #14282b;
+  box-shadow: inset 0 -2px 0 #9ff6fb;
+}
+.captain-layout {
+  display: inline-flex; flex: 0 0 auto; gap: 0; border: 1px solid #2a2a2a;
+  border-radius: 8px; overflow: hidden; background: #0e0e0e;
+}
+.captain-layout button {
+  border: 0; border-right: 1px solid #2a2a2a; border-radius: 0;
+  background: transparent; color: #cfcfcf; height: 28px; padding: 0 8px; font-size: 12px;
+}
+.captain-layout button:last-child { border-right: 0; }
+.captain-layout button.is-active { background: #1b3338; color: #9ff6fb; }
+.captain-model-pill {
+  border: 1px solid #2a2a2a; background: #121212; color: #f4f7f8;
+  border-radius: 6px; padding: 3px 8px; font-size: 12px; height: 26px; max-width: 180px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.results-filters { display: flex; gap: 8px; margin-bottom: 8px; }
+.results-filters button { border: 1px solid #2a2a2a; background: #121212; color: #eee; border-radius: 999px; padding: 4px 10px; }
+.results-filters button.is-active { border-color: #3d7a82; color: #9ff6fb; }
+.cockpit-body { position: relative; grid-template-columns: 260px 6px minmax(0, 1fr); }
+.cockpit-body.is-rail-collapsed { grid-template-columns: 28px 6px minmax(0, 1fr); }
+.pane-split {
+  flex: 0 0 6px; cursor: col-resize; background: #1a1a1a; border-radius: 4px;
+}
+.pane-toggle {
+  border: 1px solid #2a2a2a; background: #141414; color: #d7d7d7;
+  border-radius: 4px; min-width: 22px; height: 22px; padding: 0 4px;
+}
+.cockpit-main.is-full { display: grid; grid-template-columns: minmax(240px, 0.9fr) minmax(280px, 1.2fr); grid-template-rows: auto minmax(0, 1fr) auto; }
+.cockpit-main.is-full #project-tabs { grid-column: 1 / span 2; }
+.cockpit-main.is-full #mission-panel { grid-column: 1; overflow: auto; }
+.cockpit-main.is-full .cockpit-xterm-wrap { grid-column: 2; }
+.cockpit-main.is-full .mission-command { grid-column: 1 / span 2; }
+.cockpit-main.is-grid4 .mission-panel,
+.cockpit-main.is-grid6 .mission-panel,
+.cockpit-main.is-grid4 .cockpit-xterm-wrap,
+.cockpit-main.is-grid6 .cockpit-xterm-wrap,
+.cockpit-main.is-grid4 .cockpit-orch-strip,
+.cockpit-main.is-grid6 .cockpit-orch-strip { display: none; }
+.captain-mosaic-grid {
+  display: grid; gap: 8px; min-width: 0; min-height: 280px;
+}
+.cockpit-main.is-grid4 .captain-mosaic-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.cockpit-main.is-grid6 .captain-mosaic-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.mosaic-pane {
+  border: 1px solid #242424; border-radius: 8px; background: #101010; min-width: 0; min-height: 140px;
+  display: grid; grid-template-rows: auto 1fr; overflow: hidden;
+}
+.mosaic-pane header { display: flex; justify-content: space-between; gap: 6px; padding: 6px 8px; font-size: 12px; }
+.mosaic-pane pre { margin: 0; padding: 8px; overflow: auto; font: 11px/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #d7d7d7; }
+.captain-mode-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.captain-mode-bar button.is-active { border-color: #3d7a82; color: #9ff6fb; }
+.results-card, .queue-card {
+  border: 1px solid #242424; border-radius: 10px; padding: 10px; background: #121212; display: grid; gap: 6px;
+}
+.results-filters, .queue-section { display: grid; gap: 8px; }
+.mc-pill { font-size: 12px; padding: 2px 8px; }
+.mc-table th, .mc-table td { padding: 7px 8px; font-size: 12px; }
+#captain-orchestration { font-size: 13px; }
+@media (max-width: 860px) {
+  .captain-nav { flex-wrap: wrap; }
+  .captain-layout { width: 100%; overflow-x: auto; }
+  .cockpit-main.is-grid4 .captain-mosaic-grid,
+  .cockpit-main.is-grid6 .captain-mosaic-grid { grid-template-columns: 1fr; }
+}
 .captain-alerts { margin: 0; color: #e8b85c; font-size: 12px; overflow-wrap: anywhere; }
 .captain-pane { min-width: 0; max-width: 100%; }
 .costs-toolbar { padding: 4px 0 8px; }
@@ -2859,8 +2962,9 @@ body.captain-open:not(.captain-peek) .chat-bar .name-hit { pointer-events: auto;
 .tree-lane { width: 100%; padding-left: 22px; }
 .mission-panel { display: grid; gap: 8px; min-width: 0; }
 .needs-banner { border: 1px solid #a33b28; background: #2a120e; border-radius: 8px; padding: 8px; display: grid; gap: 6px; }
-.needs-reply, .mission-command { display: flex; gap: 6px; align-items: center; }
-.needs-reply input, .mission-command input { flex: 1; min-width: 0; }
+.needs-reply, .mission-command { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.needs-reply input, .mission-command input { flex: 1 1 180px; min-width: 140px; }
+.captain-mode-bar { flex: 1 1 100%; }
 .mission-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .mission-head h3 { margin: 0 0 4px; font-size: 16px; }
 .mission-preview { font-size: 13px; font-weight: 700; }

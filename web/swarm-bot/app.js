@@ -4139,7 +4139,7 @@ function providerTag(provider) {
 
 function placeModelMenu() {
   const menu = $("model-menu");
-  const pill = $("model-pill");
+  const pill = (state.captainModelPick && $("captain-model")) || $("model-pill");
   if (!menu || !pill || menu.hidden) return;
   const frame = viewportFrame();
   const rect = pill.getBoundingClientRect();
@@ -4188,6 +4188,17 @@ function openModelMenu() {
 
 function pickModelFromTier(id, provider) {
   closeModelMenu();
+  if (state.captainModelPick) {
+    state.captainModelPick = false;
+    api("/api/captain/model", { method: "POST", body: JSON.stringify({ model: id }) }).then(() => {
+      cockpitState.activeModel = id;
+      paintCaptainModel();
+      return refreshCaptains();
+    }).catch((error) => {
+      $("captain-error").textContent = error.message;
+    });
+    return;
+  }
   setModel(id, provider || providerOf(id));
 }
 
@@ -7319,7 +7330,7 @@ async function loadHubTokens() {
 
 const CLOUD_CAPTAIN_ID = "cloud-sandbox";
 let captainsSnapshot = { captains: [], tasks: [] };
-let captainTab = "split";
+let captainTab = "mission";
 let cockpitTermLine = "";
 let cockpitState = {
   view: "cockpit",
@@ -7348,6 +7359,10 @@ let cockpitState = {
   selectedProject: "",
   selectedLane: "",
   missionView: "split",
+  execMode: "standard",
+  swarmSchedule: "parallel",
+  councilModels: [],
+  resultsScope: "today",
   expandedProjects: {},
   openProjects: [],
   commandTarget: "global",
@@ -7462,10 +7477,22 @@ function paintCaptainAlerts() {
   host.textContent = rows.map((row) => row.text || `[${row.owner || "captain"}] ${row.action || "review"}`).join(" · ");
 }
 
+function captainModelLabel(model) {
+  const id = String(model || cockpitState.activeModel || "deepseek/deepseek-v4-flash");
+  if (typeof shortLabelOf === "function") {
+    const labeled = shortLabelOf(id);
+    if (labeled) return labeled;
+  }
+  if (id.includes("v4-pro")) return "DeepSeek V4 Pro";
+  if (id.includes("v4-flash") || id.includes("deepseek-v4-flash")) return "DeepSeek V4 Flash";
+  if (id.includes("openrouter")) return "OpenRouter fallback";
+  return id.split("/").pop() || id;
+}
+
 function paintCaptainModel() {
-  const select = $("captain-model");
-  if (!select) return;
-  if (cockpitState.activeModel) select.value = cockpitState.activeModel;
+  const pill = $("captain-model");
+  if (!pill) return;
+  pill.textContent = captainModelLabel(cockpitState.activeModel);
 }
 
 function armCaptainStop(button) {
@@ -7492,7 +7519,7 @@ function captainPaneVisible() {
   return captainTab === "mission" || captainTab === "split" || captainTab === "terminal" || captainTab === "cockpit" || captainTab === "chat" || captainTab === "swarm" || captainTab === "council";
 }
 
-const CAPTAIN_MORE_TABS = ["queue", "events", "results", "orchestration", "skills", "memories", "swarm", "council"];
+const CAPTAIN_MORE_TABS = [];
 const CAPTAIN_GROUP_ORDER = ["CredityUp Suite", "Arcade Games", "Prototypes"];
 
 function setHtmlPreservingScroll(el, html) {
@@ -7590,20 +7617,53 @@ function closeProjectTab(id) {
   saveOpenProjects();
 }
 
-function closeCaptainMore() {
-  const menu = $("captain-more-menu");
-  const button = $("captain-more");
-  if (menu) menu.hidden = true;
-  if (button) button.setAttribute("aria-expanded", "false");
+function closeCaptainMore() {}
+function toggleCaptainMore() {}
+
+function loadCaptainPanes() {
+  try {
+    return JSON.parse(localStorage.getItem("cadu-captain-panes") || "{}") || {};
+  } catch (error) {
+    return {};
+  }
 }
 
-function toggleCaptainMore() {
-  const menu = $("captain-more-menu");
-  const button = $("captain-more");
-  if (!menu || !button) return;
-  const open = menu.hidden;
-  menu.hidden = !open;
-  button.setAttribute("aria-expanded", open ? "true" : "false");
+function saveCaptainPanes(state) {
+  localStorage.setItem("cadu-captain-panes", JSON.stringify(state || {}));
+}
+
+function applyCaptainPanes() {
+  const saved = loadCaptainPanes();
+  const body = document.querySelector(".cockpit-body");
+  if (!body) return;
+  if (window.innerWidth <= 860) {
+    body.style.gridTemplateColumns = "";
+  } else {
+    const rail = Number(saved.railWidth) || 260;
+    body.style.gridTemplateColumns = `${cockpitState.railCollapsed ? 28 : rail}px 6px minmax(0, 1fr)`;
+  }
+  const mission = $("mission-panel");
+  if (mission && saved.missionWidth) mission.style.flexBasis = `${saved.missionWidth}px`;
+}
+
+function setCaptainLayout(name) {
+  const layout = name || "split";
+  cockpitState.missionView = layout;
+  if (layout === "full") cockpitState.railCollapsed = false;
+  if (layout === "mission" || layout === "terminal" || layout === "split" || layout === "grid4" || layout === "grid6") {
+    if (layout !== "full") cockpitState.railCollapsed = layout === "mission" || layout === "terminal" || layout === "grid4" || layout === "grid6" ? cockpitState.railCollapsed : cockpitState.railCollapsed;
+  }
+  if (layout === "split" || layout === "full") cockpitState.railCollapsed = layout === "full" ? false : cockpitState.railCollapsed;
+  if (layout === "mission" || layout === "terminal") {
+    /* keep rail available unless user collapsed it */
+  }
+  for (const button of document.querySelectorAll("[data-captain-layout]")) {
+    button.classList.toggle("is-active", button.dataset.captainLayout === layout);
+  }
+  applyMissionView();
+  paintMosaicGrid();
+  applyCaptainPanes();
+  scheduleCockpitFit();
 }
 
 function mosaicHtml() {
@@ -7723,7 +7783,7 @@ function relativeAge(seconds) {
 }
 
 function missionPill(kind) {
-  const label = kind === "action" ? "ACTION" : (kind === "running" ? "RUNNING" : "GO");
+  const label = kind === "action" ? "Needs You" : (kind === "running" ? "Running" : "Ready");
   return `<span class="mc-pill is-${escapeHtml(kind)}">${label}</span>`;
 }
 
@@ -7787,7 +7847,8 @@ function paintCaptainLibrary() {
 }
 
 function setCaptainTab(name) {
-  captainTab = name || "split";
+  captainTab = name || "mission";
+  if (captainTab === "inspector") captainTab = "orchestration";
   closeCaptainMore();
   if (captainTab === "chat") {
     cockpitState.view = "chat";
@@ -7798,28 +7859,18 @@ function setCaptainTab(name) {
   } else if (captainTab === "council") {
     cockpitState.view = "cockpit";
     cockpitState.picker = "council";
-  } else if (captainTab === "terminal" || captainTab === "cockpit") {
-    captainTab = "terminal";
+  } else if (captainTab === "mission" || captainTab === "cockpit" || captainTab === "split" || captainTab === "terminal") {
+    if (captainTab === "split") cockpitState.missionView = "split";
+    if (captainTab === "terminal") cockpitState.missionView = "terminal";
+    captainTab = captainTab === "cockpit" ? "mission" : (captainTab === "split" || captainTab === "terminal" ? "mission" : captainTab);
     cockpitState.view = "cockpit";
     cockpitState.picker = "";
-    cockpitState.missionView = "terminal";
-    if (cockpitState.focusMode) setCaptainFocus(false);
-  } else if (captainTab === "split") {
-    cockpitState.view = "cockpit";
-    cockpitState.picker = "";
-    cockpitState.missionView = "split";
-    if (cockpitState.focusMode) setCaptainFocus(false);
-  } else if (captainTab === "mission") {
-    cockpitState.view = "cockpit";
-    cockpitState.picker = "";
-    cockpitState.missionView = "mission";
     if (cockpitState.focusMode) setCaptainFocus(false);
   }
   for (const button of document.querySelectorAll("[data-captain-tab]")) {
-    button.classList.toggle("is-active", button.dataset.captainTab === captainTab);
+    const tab = button.dataset.captainTab;
+    button.classList.toggle("is-active", tab === captainTab || (tab === "inspector" && captainTab === "orchestration"));
   }
-  const more = $("captain-more");
-  if (more) more.classList.toggle("is-active", CAPTAIN_MORE_TABS.includes(captainTab) || Boolean(cockpitState.focusMode));
   const cockpitPane = $("captain-cockpit");
   if (cockpitPane) cockpitPane.hidden = !captainPaneVisible();
   if ($("captain-pane-costs")) $("captain-pane-costs").hidden = captainTab !== "costs";
@@ -7830,6 +7881,8 @@ function setCaptainTab(name) {
   if ($("captain-pane-skills")) $("captain-pane-skills").hidden = captainTab !== "skills";
   if ($("captain-pane-memories")) $("captain-pane-memories").hidden = captainTab !== "memories";
   if (captainTab === "skills" || captainTab === "memories" || captainTab === "orchestration") paintCaptainLibrary();
+  if (captainTab === "queue") loadCaptainQueue().catch(() => {});
+  if (captainTab === "results") loadCaptainResults().catch(() => {});
   if (captainPaneVisible()) {
     if (captainsViewOpen()) drawCaptains(captainsSnapshot);
     scheduleCockpitFit();
@@ -7914,8 +7967,11 @@ async function loadCostsView() {
 
 async function loadCaptainQueue() {
   const data = await api("/api/captain/queue");
-  const rows = (data.queue || []).map((lane) => `<li><strong>${escapeHtml(lane.name || lane.id || "")}</strong> <span class="term-pill">${escapeHtml(lane.status || "")}</span> ${openAppHtml(lane.preview_url || lane.app_url)}</li>`).join("");
-  if ($("captain-queue")) $("captain-queue").innerHTML = `<ul>${rows || "<li>Queue is empty.</li>"}</ul>`;
+  const active = (data.active || data.queue || []).map((lane) => `<article class="queue-card"><header><strong>${escapeHtml(lane.name || lane.id || "")}</strong><span class="tree-status is-running">${escapeHtml(lane.status === "needs you" ? "Needs You" : "Running")}</span></header><p>${escapeHtml(lane.last_step || lane.prompt || "")}</p></article>`).join("");
+  const idle = (data.idle || []).map((row) => `<article class="queue-card"><header><strong>${escapeHtml(row.name || row.id || "")}</strong><span class="tree-status is-${escapeHtml(row.status || "idle")}">${escapeHtml(row.status === "ready" ? "Ready" : "Idle")}</span></header><p>${escapeHtml(row.summary || "")}</p><div class="row">${row.preview_url ? `<a class="open-app" href="${escapeHtml(previewHref(row.preview_url))}" target="_blank" rel="noopener">Open Preview</a>` : ""}<button type="button" data-project-id="${escapeHtml(row.id || "")}">Inspect</button></div></article>`).join("");
+  if ($("captain-queue")) {
+    $("captain-queue").innerHTML = `<section class="queue-section"><h3>Active / Queued Jobs</h3>${active || `<p class="hint">No active jobs queued</p>`}</section><section class="queue-section"><h3>Idle Workspaces</h3>${idle || `<p class="hint">No idle workspaces.</p>`}</section>`;
+  }
 }
 
 async function loadCaptainEvents() {
@@ -7925,9 +7981,12 @@ async function loadCaptainEvents() {
 }
 
 async function loadCaptainResults() {
-  const data = await api("/api/captain/results");
-  const rows = (data.results || []).map((item) => `<li><strong>${escapeHtml(item.title || item.id || "")}</strong> <span class="term-pill">${escapeHtml(item.kind || "")}</span> ${escapeHtml(item.detail || "")}</li>`).join("");
-  if ($("captain-results")) $("captain-results").innerHTML = `<ul>${rows || "<li>No results delivered today.</li>"}</ul>`;
+  const scope = cockpitState.resultsScope || "today";
+  const data = await api(`/api/captain/results?scope=${encodeURIComponent(scope)}`);
+  const rows = (data.results || []).map((item) => `<article class="results-card"><header><strong>${escapeHtml(item.title || item.id || "")}</strong><span class="tree-status is-${escapeHtml(item.status === "ready" ? "ready" : "ready")}">${escapeHtml(item.status === "ready" ? "Ready" : (item.status || item.kind || "Ready"))}</span></header><p>${escapeHtml(item.detail || "")}</p><p class="hint">${escapeHtml(item.ts || "")} · ${money(item.cost_usd)} · ${escapeHtml(item.commit || "")} ${escapeHtml(item.verification || "")}</p>${item.preview_url ? `<a class="open-app" href="${escapeHtml(previewHref(item.preview_url))}" target="_blank" rel="noopener">Open Preview</a>` : ""}</article>`).join("");
+  if ($("captain-results")) {
+    $("captain-results").innerHTML = `<div class="results-filters"><button type="button" data-results-scope="today"${scope === "today" ? " class=\"is-active\"" : ""}>Today</button><button type="button" data-results-scope="all"${scope === "all" ? " class=\"is-active\"" : ""}>All Ready</button></div>${rows || `<p class="hint">No ready results in this view.</p>`}`;
+  }
 }
 
 function cockpitPickerHtml() {
@@ -8054,6 +8113,12 @@ function scheduleCockpitFit() {
   });
   cockpitPty.fitTimer = window.setTimeout(run, 80);
   window.setTimeout(run, 220);
+  window.setTimeout(() => {
+    run();
+    if (cockpitPty.ws && cockpitPty.ws.readyState === 1) {
+      cockpitPty.ws.send(JSON.stringify({ type: "redraw" }));
+    }
+  }, 480);
 }
 
 function fitCockpitPty() {
@@ -8260,10 +8325,57 @@ function applyMissionView() {
   const main = document.querySelector(".cockpit-main");
   if (!main) return;
   const view = cockpitState.missionView || "split";
-  main.classList.remove("is-split", "is-mission", "is-terminal", "is-focus");
+  main.classList.remove("is-split", "is-mission", "is-terminal", "is-focus", "is-full", "is-grid4", "is-grid6");
   main.classList.add(`is-${view}`);
   if (view === "focus") setCaptainFocus(true);
+  const body = document.querySelector(".cockpit-body");
+  if (body) body.classList.toggle("is-rail-collapsed", Boolean(cockpitState.railCollapsed) || view === "mission" && false);
+  paintMosaicGrid();
+  applyCaptainPanes();
   scheduleCockpitFit();
+}
+
+function mosaicSlots() {
+  const lanes = ((cockpitState.orchestration || {}).tmux_sessions || []).filter((row) => row.name && row.name !== "captain-main");
+  const projects = ((cockpitState.orchestration || {}).projects || []);
+  const slots = [];
+  for (const lane of lanes) slots.push({ id: lane.name, title: lane.name, status: lane.status || "idle", detail: lane.command || "" });
+  for (const project of projects) {
+    if (slots.length >= 6) break;
+    if (!slots.some((row) => row.id === project.id)) slots.push({ id: project.id, title: project.title || project.name, status: project.status || "idle", detail: project.summary || "" });
+  }
+  return slots;
+}
+
+function paintMosaicGrid() {
+  const main = document.querySelector(".cockpit-main");
+  if (!main) return;
+  let host = $("captain-mosaic");
+  const view = cockpitState.missionView || "split";
+  if (view !== "grid4" && view !== "grid6") {
+    if (host) host.hidden = true;
+    return;
+  }
+  if (!host) {
+    host = document.createElement("div");
+    host.id = "captain-mosaic";
+    host.className = "captain-mosaic-grid";
+    main.insertBefore(host, $("mission-panel"));
+  }
+  host.hidden = false;
+  host.className = "captain-mosaic-grid";
+  const count = view === "grid6" ? 6 : 4;
+  const slots = mosaicSlots();
+  const panes = [];
+  for (let i = 0; i < count; i += 1) {
+    const slot = slots[i];
+    if (!slot) {
+      panes.push(`<article class="mosaic-pane"><header><strong>Empty slot ${i + 1}</strong><span class="tree-status is-idle">Idle</span></header><pre>Select a lane or workspace to watch.</pre></article>`);
+      continue;
+    }
+    panes.push(`<article class="mosaic-pane"><header><strong>${escapeHtml(slot.title)}</strong><span class="tree-status is-${escapeHtml(slot.status || "idle")}">${escapeHtml(statusWord(slot.status))}</span></header><pre>${escapeHtml(slot.detail || "Waiting for live output.")}</pre></article>`);
+  }
+  setHtmlPreservingScroll(host, panes.join(""));
 }
 
 function paintCockpitSidebarLegacy() {
@@ -8342,13 +8454,14 @@ function drawCaptains(data) {
   const alt = cockpitAltHtml();
   const showingAlt = Boolean($("cockpit-alt") && $("cockpit-alt").innerHTML.trim());
   const hasTerm = Boolean($("cockpit-xterm-wrap") || $("cockpit-term-view") || $("cockpit-term"));
-  const shellReady = Boolean($("cockpit-spaces") && $("cockpit-send") && $("mission-panel"));
+  const shellReady = Boolean($("cockpit-spaces") && $("cockpit-send") && $("mission-panel") && $("captain-mosaic") && $("rail-split"));
   const needsRebuild = !shellReady || Boolean(alt) !== showingAlt || (!alt && !hasTerm);
   if (needsRebuild) {
     host.innerHTML = `<div class="cockpit">
     <div class="cockpit-body">
       <aside class="cockpit-spaces" id="cockpit-spaces"></aside>
-      <div class="cockpit-main is-split"><div id="project-tabs" class="conv-tabs project-tabs" role="tablist" aria-label="Open projects"></div><div id="cockpit-picker">${cockpitPickerHtml()}</div><div id="cockpit-alt">${alt}</div><div id="mission-panel" class="mission-panel"></div>${alt ? "" : cockpitMainHtml()}<form id="cockpit-send" class="term-input mission-command"><select id="command-target" aria-label="Command target"><option value="global">Captain (Global)</option></select><input name="text" value="${escapeHtml(cockpitState.command)}" placeholder="Send instruction, /swarm mission, or reply to Captain..." autocomplete="off"><button type="submit">Send</button></form></div>
+      <div class="pane-split" id="rail-split" title="Resize projects"></div>
+      <div class="cockpit-main is-split"><div id="project-tabs" class="conv-tabs project-tabs" role="tablist" aria-label="Open projects"></div><div id="cockpit-picker">${cockpitPickerHtml()}</div><div id="cockpit-alt">${alt}</div><div id="captain-mosaic" class="captain-mosaic-grid" hidden></div><div id="mission-panel" class="mission-panel"></div>${alt ? "" : cockpitMainHtml()}<form id="cockpit-send" class="term-input mission-command"><div class="captain-mode-bar"><button type="button" data-exec-mode="standard"${cockpitState.execMode === "standard" ? " class=\"is-active\"" : ""}>Standard</button><button type="button" data-exec-mode="swarm"${cockpitState.execMode === "swarm" ? " class=\"is-active\"" : ""}>Swarm</button><button type="button" data-exec-mode="council"${cockpitState.execMode === "council" ? " class=\"is-active\"" : ""}>Council</button><button type="button" data-swarm-schedule="parallel"${cockpitState.swarmSchedule === "parallel" ? " class=\"is-active\"" : ""}>Parallel (Async)</button><button type="button" data-swarm-schedule="serial"${cockpitState.swarmSchedule === "serial" ? " class=\"is-active\"" : ""}>Serial</button></div><select id="command-target" aria-label="Command target"><option value="global">Captain (Global)</option></select><input name="text" value="${escapeHtml(cockpitState.command)}" placeholder="Send instruction, /swarm mission, or reply to Captain..." autocomplete="off"><button type="submit">Send</button></form></div>
     </div>
   </div>`;
   } else if (!needsRebuild) {
@@ -8510,7 +8623,8 @@ async function openCaptainCockpit() {
   cockpitPty.fallback = false;
   $("agent-name").textContent = "Captain";
   $("agent-desc").textContent = "Cockpit";
-  setCaptainTab(captainTab || "split");
+  setCaptainTab(captainTab || "mission");
+  setCaptainLayout(cockpitState.missionView || "split");
   $("sidebar").classList.remove("is-open");
   markOpened("captain");
   if ($("top-global-term")) $("top-global-term").classList.remove("is-active");
@@ -8665,9 +8779,15 @@ $("open-global-cmd").addEventListener("click", () => {
 });
 
 async function launchCockpitGroup(mode, prompt) {
-  const agents = terminalState.picked.filter((id) => id !== "captain-first-mate");
+  let agents = terminalState.picked.filter((id) => id !== "captain-first-mate");
+  const models = (cockpitState.councilModels || []).slice();
+  if (mode === "council" && !agents.length) {
+    const catalog = (typeof catalogRows === "function" ? catalogRows() : []).slice(0, 4).map((row) => row.id);
+    agents = (models.length ? models : catalog).map((id) => String(id).replace(/[^a-z0-9_-]+/gi, "-").toLowerCase()).filter(Boolean);
+  }
+  if (mode === "swarm" && !agents.length) agents = ["lane-a", "lane-b", "lane-c"].slice(0, cockpitState.missionView === "grid6" ? 6 : 4);
   if (!agents.length) throw new Error("Choose at least one agent");
-  const started = await api("/api/captain/swarm", { method: "POST", body: JSON.stringify({ mode, prompt, agents }) });
+  const started = await api("/api/captain/swarm", { method: "POST", body: JSON.stringify({ mode, prompt, agents, schedule: cockpitState.swarmSchedule || "parallel", models }) });
   terminalState.active = "";
   cockpitState.picker = mode === "council" ? "council" : "";
   cockpitState.prompt = "";
@@ -8679,6 +8799,16 @@ async function launchCockpitGroup(mode, prompt) {
 async function handleCockpitCommand(text) {
   const raw = String(text || "").trim();
   if (!raw) return;
+  if (cockpitState.execMode === "swarm" && !raw.startsWith("/")) {
+    await launchCockpitGroup("swarm", raw);
+    setCaptainLayout(cockpitState.missionView === "grid6" ? "grid6" : "grid4");
+    return;
+  }
+  if (cockpitState.execMode === "council" && !raw.startsWith("/")) {
+    await launchCockpitGroup("council", raw);
+    setCaptainLayout("grid4");
+    return;
+  }
   if (raw.startsWith("/swarm ")) {
     cockpitState.picker = "swarm";
     cockpitState.prompt = raw.slice(7).trim();
@@ -8716,8 +8846,27 @@ async function handleCockpitCommand(text) {
 
 $("captains").addEventListener("click", async (event) => {
   try {
-    if (event.target.closest("#captain-more")) {
-      toggleCaptainMore();
+    const layoutBtn = event.target.closest("[data-captain-layout]");
+    if (layoutBtn) {
+      setCaptainLayout(layoutBtn.dataset.captainLayout);
+      return;
+    }
+    const modeBtn = event.target.closest("[data-exec-mode]");
+    if (modeBtn) {
+      cockpitState.execMode = modeBtn.dataset.execMode;
+      drawCaptains(captainsSnapshot);
+      return;
+    }
+    const scheduleBtn = event.target.closest("[data-swarm-schedule]");
+    if (scheduleBtn) {
+      cockpitState.swarmSchedule = scheduleBtn.dataset.swarmSchedule;
+      drawCaptains(captainsSnapshot);
+      return;
+    }
+    const resultsScope = event.target.closest("[data-results-scope]");
+    if (resultsScope) {
+      cockpitState.resultsScope = resultsScope.dataset.resultsScope;
+      loadCaptainResults().catch(() => {});
       return;
     }
     const previewOpen = event.target.closest("[data-preview-open]");
@@ -9028,13 +9177,47 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") closeCaptainMore();
 });
 
-$("captain-model")?.addEventListener("change", async () => {
-  try {
-    await api("/api/captain/model", { method: "POST", body: JSON.stringify({ model: $("captain-model").value }) });
-    await refreshCaptains();
-  } catch (error) {
-    $("captain-error").textContent = error.message;
+(() => {
+  const split = () => $("rail-split");
+  let dragging = false;
+  document.addEventListener("mousedown", (event) => {
+    if (event.target !== split()) return;
+    dragging = true;
+    event.preventDefault();
+  });
+  document.addEventListener("mousemove", (event) => {
+    if (!dragging) return;
+    const body = document.querySelector(".cockpit-body");
+    if (!body || window.innerWidth <= 860) return;
+    const left = body.getBoundingClientRect().left;
+    const width = Math.max(180, Math.min(420, event.clientX - left));
+    const saved = loadCaptainPanes();
+    saved.railWidth = width;
+    saveCaptainPanes(saved);
+    applyCaptainPanes();
+  });
+  document.addEventListener("mouseup", () => { dragging = false; });
+})();
+
+$("captain-model")?.addEventListener("click", async (event) => {
+  event.stopPropagation();
+  state.captainModelPick = true;
+  const menu = $("model-menu");
+  if (!menu) return;
+  if (!menu.hidden) {
+    closeModelMenu();
+    state.captainModelPick = false;
+    return;
   }
+  if (!(state.catalog && (state.catalog.models || []).length)) {
+    try {
+      state.catalog = await api("/api/models");
+    } catch (error) {
+      $("captain-error").textContent = error.message;
+    }
+  }
+  openModelMenu();
+  placeModelMenu();
 });
 
 $("captains").addEventListener("submit", async (event) => {
@@ -9625,6 +9808,10 @@ function applyChromeScale(scale) {
 
 function fitChrome() {
   if (chromeFitting) return;
+  if (document.body.classList.contains("captain-open")) {
+    applyChromeScale(1);
+    return;
+  }
   chromeFitting = true;
   try {
     const available = Math.round(document.querySelector(".chat")?.clientWidth || window.innerWidth);
@@ -9804,7 +9991,7 @@ $("model-query")?.addEventListener("input", () => {
 document.addEventListener("click", (event) => {
   const inside = $("add-menu").contains(event.target) || event.target === $("sidebar-add") || event.target === $("sidebar-add-top") || event.target.closest("#sidebar-add, #sidebar-add-top");
   if (!inside) $("add-menu").hidden = true;
-  const inModel = $("model-menu")?.contains(event.target) || event.target === $("model-pill");
+  const inModel = $("model-menu")?.contains(event.target) || event.target === $("model-pill") || event.target === $("captain-model");
   if (!inModel) closeModelMenu();
   const inQa = $("qa-menu")?.contains(event.target) || event.target === $("qa-arm") || event.target.closest?.(".qa-arm-wrap");
   if (!inQa) closeQaMenu();
@@ -9814,6 +10001,10 @@ document.addEventListener("click", (event) => {
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
   if ($("access-menu") && !$("access-menu").hidden) closeAccessMenu();
+  if ($("model-menu") && !$("model-menu").hidden) {
+    closeModelMenu();
+    state.captainModelPick = false;
+  }
 });
 function placeOpenComposerMenus() {
   if (!$("model-menu")?.hidden) placeModelMenu();

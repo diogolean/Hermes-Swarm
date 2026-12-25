@@ -12,7 +12,7 @@
   <link rel="icon" href="/icon-192.png" sizes="192x192">
   <link rel="icon" href="/icon-512.png" sizes="512x512">
   <link rel="apple-touch-icon" href="/icon-192.png">
-  <link rel="stylesheet" href="/app.css?v=20261225-github-apps">
+  <link rel="stylesheet" href="/app.css?v=20261225-captain-ux2">
   <link rel="stylesheet" href="/vendor/xterm/xterm.css">
 </head>
 <body>
@@ -433,34 +433,27 @@
             <button id="captain-compact" type="button">Compact</button>
             <button id="captain-reload" type="button">Reload</button>
             <button id="captain-start" type="button">Start Captain</button>
-            <label class="captain-model-label">Model
-              <select id="captain-model" aria-label="Captain model">
-                <option value="deepseek/deepseek-v4-flash">deepseek/deepseek-v4-flash</option>
-                <option value="deepseek/deepseek-v4-pro">deepseek/deepseek-v4-pro</option>
-                <option value="openrouter/deepseek/deepseek-chat-v3-0324">OpenRouter fallback</option>
-              </select>
-            </label>
-            <button id="captain-inspector" type="button" aria-pressed="false">Inspector</button>
+            <button type="button" class="captain-model-pill" id="captain-model" aria-haspopup="dialog" aria-label="Captain model">DeepSeek V4 Flash</button>
+            <button id="captain-inspector" type="button" data-captain-tab="inspector" aria-pressed="false">Inspector</button>
           </div>
-          <div class="captain-tabs" role="tablist" aria-label="Cockpit tabs">
-            <button type="button" class="captain-tab is-active" data-captain-tab="split">Split</button>
-            <button type="button" class="captain-tab" data-captain-tab="mission">Mission</button>
-            <button type="button" class="captain-tab" data-captain-tab="terminal">Terminal</button>
-            <button type="button" class="captain-tab" data-captain-tab="costs">Costs</button>
-            <button type="button" class="captain-tab" data-captain-tab="chat">Chat</button>
-            <div class="captain-more">
-              <button type="button" class="captain-tab" id="captain-more" aria-haspopup="menu" aria-expanded="false" aria-controls="captain-more-menu">More ▾</button>
-              <div id="captain-more-menu" class="captain-more-menu" hidden role="menu">
-                <button type="button" role="menuitem" data-captain-tab="queue">Queue</button>
-                <button type="button" role="menuitem" data-captain-tab="events">Events</button>
-                <button type="button" role="menuitem" data-captain-tab="results">Results</button>
-                <button type="button" role="menuitem" data-captain-tab="orchestration">Orchestration</button>
-                <button type="button" role="menuitem" data-captain-tab="skills">Skills</button>
-                <button type="button" role="menuitem" data-captain-tab="memories">Memories</button>
-                <button type="button" role="menuitem" data-captain-tab="swarm">Swarm</button>
-                <button type="button" role="menuitem" data-captain-tab="council">Council</button>
-                <button type="button" role="menuitem" id="captain-focus" aria-pressed="false">Focus</button>
-              </div>
+          <div class="captain-nav">
+            <div class="captain-tabs" role="tablist" aria-label="Cockpit tabs">
+              <button type="button" class="captain-tab is-active" data-captain-tab="mission">Mission Control</button>
+              <button type="button" class="captain-tab" data-captain-tab="queue">Queue</button>
+              <button type="button" class="captain-tab" data-captain-tab="results">Results</button>
+              <button type="button" class="captain-tab" data-captain-tab="costs">Costs</button>
+              <button type="button" class="captain-tab" data-captain-tab="chat">Chat</button>
+              <button type="button" class="captain-tab" data-captain-tab="skills">Skills</button>
+              <button type="button" class="captain-tab" data-captain-tab="memories">Memories</button>
+              <button type="button" class="captain-tab" data-captain-tab="inspector">Inspector</button>
+            </div>
+            <div class="captain-layout" role="group" aria-label="Layout">
+              <button type="button" data-captain-layout="mission">Mission</button>
+              <button type="button" data-captain-layout="terminal">Terminal</button>
+              <button type="button" class="is-active" data-captain-layout="split">Split</button>
+              <button type="button" data-captain-layout="full">Full</button>
+              <button type="button" data-captain-layout="grid4">Grid 4</button>
+              <button type="button" data-captain-layout="grid6">Grid 6</button>
             </div>
           </div>
         </div>
@@ -614,6 +607,6 @@
   <script src="/vendor/xterm/xterm.js"></script>
   <script src="/vendor/xterm/addon-fit.js"></script>
   <script src="/intake.js?v=20251215-steer"></script>
-  <script src="/app.js?v=20261225-github-apps"></script>
+  <script src="/app.js?v=20261225-captain-ux2"></script>
 </body>
 </html>

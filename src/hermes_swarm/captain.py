@@ -597,7 +597,8 @@ def _clean_agents(agents: list) -> list[str]:
         name = str(item or "").strip()
         if not name or name == _SKIP_AGENT:
             continue
-        found.append(check_name(name, "agent"))
+        slug = re.sub(r"[^a-z0-9_-]+", "-", name.lower()).strip("-")[:40]
+        found.append(check_name(slug or name, "agent"))
     if not found:
         raise CaptainError("choose at least one agent")
     return found
@@ -632,13 +633,18 @@ def start_swarm(payload: dict, *, runner=None) -> dict:
             task = role or f"Swarm lane for {agent}. Execute your part of the mission.\n\nMission:\n{prompt}"
         create_lane(lane, lane, task, agent, runner=runner, swarm_id=group, mode=mode, harness=harness, max_turns=max_turns)
         lanes.append({"lane": lane, "agent": agent, "status_hint": "running"})
+    schedule = str(payload.get("schedule") or "parallel").strip().lower()
+    if schedule not in {"parallel", "serial"}:
+        schedule = "parallel"
     record = {
         "swarm_id": group,
         "name": group,
         "mode": mode,
+        "schedule": schedule,
         "prompt": prompt[:500],
         "created_at": _now(),
         "lanes": lanes,
+        "models": [str(item) for item in (payload.get("models") or []) if str(item).strip()][:8],
     }
     rows = [row for row in _load_groups() if row.get("swarm_id") != group]
     rows.append(record)

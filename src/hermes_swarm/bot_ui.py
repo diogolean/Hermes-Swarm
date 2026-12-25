@@ -5081,7 +5081,9 @@ class BotHandler(BaseHTTPRequestHandler):
             if kind == "results":
                 from hermes_swarm.captain_supervisor import results_today
 
-                self._json(200, results_today(home))
+                query = parse_qs(urlparse(self.path).query)
+                scope = (query.get("scope") or ["today"])[0]
+                self._json(200, results_today(home, scope=scope))
                 return
             if kind == "alerts":
                 from hermes_swarm.captain_supervisor import alerts_view

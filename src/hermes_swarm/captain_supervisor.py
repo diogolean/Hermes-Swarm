@@ -29,6 +29,7 @@ from hermes_swarm.costs import _day_of, _today, summarize, workspace_roots
 PRO_MODEL = "deepseek/deepseek-v4-pro"
 FAILOVER_MODEL = "openrouter/deepseek/deepseek-chat-v3-0324"
 ALLOWED_MODELS = (PRIMARY_MODEL, PRO_MODEL, FAILOVER_MODEL)
+_MODEL_OK = __import__("re").compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{1,79}$")
 MAX_RESTARTS_PER_HOUR = 4
 HANDOFF_PCT = 0.80
 WARM_CACHE_TOKENS = 80_000
@@ -358,7 +359,7 @@ def maybe_warm_cache(home: Path) -> dict[str, Any] | None:
 
 def set_model(home: Path, model: str) -> dict[str, Any]:
     wanted = (model or "").strip()
-    if wanted not in ALLOWED_MODELS:
+    if wanted not in ALLOWED_MODELS and not _MODEL_OK.match(wanted):
         raise ValueError("model is invalid")
     state = load_state(home)
     previous = str(state.get("active_model") or PRIMARY_MODEL)
@@ -541,22 +542,26 @@ def _today_stamp(ts: str) -> bool:
     return day == _today() if day is not None else False
 
 
-def results_today(home: Path) -> dict[str, Any]:
+def results_today(home: Path, scope: str = "today") -> dict[str, Any]:
     items: list[dict[str, Any]] = []
     seen: set[str] = set()
+    wanted = "all" if str(scope or "").strip().lower() in {"all", "ready", "all-ready"} else "today"
 
-    def add(ident: str, title: str, kind: str, ts: str = "", detail: str = "") -> None:
+    def add(ident: str, title: str, kind: str, ts: str = "", detail: str = "", extra: dict[str, Any] | None = None) -> None:
         if not ident or ident in seen:
             return
         seen.add(ident)
-        items.append({"id": ident, "title": title, "kind": kind, "ts": ts, "detail": detail})
+        row = {"id": ident, "title": title, "kind": kind, "ts": ts, "detail": detail}
+        if extra:
+            row.update(extra)
+        items.append(row)
 
     for lane in list_lanes(home).get("lanes") or []:
         status = str(lane.get("status") or "").lower()
         if status not in {"done", "complete", "completed", "stopped"}:
             continue
         ts = str(lane.get("updated_at") or lane.get("started_at") or "")
-        if ts and not _today_stamp(ts):
+        if wanted == "today" and ts and not _today_stamp(ts):
             continue
         name = str(lane.get("name") or lane.get("id") or "")
         add(f"lane:{name}", name, "lane", ts, str(lane.get("last_step") or status))
@@ -571,26 +576,56 @@ def results_today(home: Path) -> dict[str, Any]:
             meta_path = child / ".captain-status.json"
             if not meta_path.is_file():
                 meta_path = child / ".captain-meta.json"
-            if not meta_path.is_file():
-                continue
-            try:
-                meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
-            if not isinstance(meta, dict):
-                continue
+            meta: dict[str, Any] = {}
+            if meta_path.is_file():
+                try:
+                    loaded_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded_meta, dict):
+                        meta = loaded_meta
+                except (OSError, json.JSONDecodeError):
+                    meta = {}
             status = str(meta.get("status") or "").lower()
-            if status not in {"done", "complete", "completed"}:
+            state_path = child / ".captain" / "state.json"
+            if not meta and not state_path.is_file() and not (child / "index.html").is_file():
                 continue
-            ts = str(meta.get("updated_at") or meta.get("finished_at") or "")
-            if ts and not _today_stamp(ts):
+            state_meta: dict[str, Any] = {}
+            if state_path.is_file():
+                try:
+                    loaded = json.loads(state_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        state_meta = loaded
+                except (OSError, json.JSONDecodeError):
+                    state_meta = {}
+            status = str(state_meta.get("status") or status).lower()
+            if status not in {"done", "complete", "completed", "ready"}:
+                if (child / "index.html").is_file() and status in {"", "idle"}:
+                    status = "ready"
+                else:
+                    continue
+            ts = str(state_meta.get("updated_at") or meta.get("updated_at") or meta.get("finished_at") or "")
+            if wanted == "today" and ts and not _today_stamp(ts):
                 continue
-            add(f"workspace:{child.name}", child.name, "workspace", ts, status)
+            preview = f"/api/captain/preview/{child.name}/" if (child / "index.html").is_file() or (child / "dist" / "index.html").is_file() else ""
+            add(
+                f"workspace:{child.name}",
+                str(state_meta.get("title") or child.name),
+                "workspace",
+                ts,
+                str(state_meta.get("summary") or status),
+                {
+                    "status": "ready" if status == "ready" else "done",
+                    "cost_usd": float(state_meta.get("cost_usd") or meta.get("cost_usd") or 0),
+                    "preview_url": preview,
+                    "commit": str((meta.get("last_commit") or "")),
+                    "verification": str(state_meta.get("verification") or meta.get("verification") or ""),
+                },
+            )
+            status = "done"
             swarm_id = str(meta.get("swarm_id") or "")
             if swarm_id:
                 add(f"swarm:{swarm_id}", swarm_id, "swarm", ts, status)
     items.sort(key=lambda row: str(row.get("ts") or ""), reverse=True)
-    return {"results": items, "count": len(items), "day": _today().isoformat()}
+    return {"results": items, "count": len(items), "day": _today().isoformat(), "scope": wanted}
 
 
 def tmux_session_created(*, runner=None) -> int | None:

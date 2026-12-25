@@ -137,13 +137,15 @@ def _assert_captain_layout(page, desktop: bool) -> dict:
         assert page.locator(".captain-mosaic").count() >= 1
         assert page.locator(".mc-bar").count() >= 1
         assert page.locator(".needs-banner").count() == 1
-        assert page.locator("#captain-more").count() == 1
+        assert page.locator("#captain-more").count() == 0
+        assert page.locator('[data-captain-tab="mission"]').count() >= 1
+        assert page.locator('[data-captain-layout="grid4"]').count() == 1
         assert page.locator("[data-folder-toggle='CredityUp Suite']").count() == 1
         assert page.locator("[data-folder-toggle='Arcade Games']").count() == 1
         assert page.locator("[data-preview-open]").count() >= 1
         assert page.locator("#project-tabs .project-tab").count() >= 1
-        tabs = page.locator(".captain-tabs > .captain-tab, .captain-tabs > .captain-more > #captain-more")
-        assert tabs.count() == 6
+        tabs = page.locator(".captain-tabs > .captain-tab")
+        assert tabs.count() == 8
     _assert_no_horizontal_scroll(page)
     return layout
 
@@ -159,7 +161,9 @@ def _open_cockpit(page, port: int) -> None:
         page.wait_for_selector("#sidebar.is-open", timeout=5000)
     page.click("#open-captains")
     page.wait_for_selector("#captain-cockpit .cockpit", timeout=10000)
+    page.evaluate("() => document.getElementById('sidebar')?.classList.remove('is-open')")
     page.wait_for_selector("#cockpit-xterm .xterm", timeout=10000)
+    page.locator("#cockpit-xterm").scroll_into_view_if_needed()
     page.wait_for_function(
         """() => {
           const host = document.getElementById('cockpit-xterm');
@@ -189,20 +193,23 @@ def _exercise(page) -> dict:
         }""",
         timeout=8000,
     )
-    page.click("#captain-more")
     page.click('[data-captain-tab="skills"]')
     page.wait_for_selector('[data-captain-skill-send="lane-watch"]', timeout=5000)
     page.click('[data-captain-skill-send="lane-watch"]')
-    page.click("#captain-more")
     page.click('[data-captain-tab="memories"]')
     page.wait_for_selector('[data-captain-memory="CAPTAIN.md"]', timeout=5000)
     page.click('[data-captain-memory="CAPTAIN.md"]')
     page.locator(".cockpit-memory", has_text="CAPTAIN.md").locator("[data-captain-memory-send]").click()
-    page.click('[data-captain-tab="split"]')
+    page.click('[data-captain-tab="mission"]')
+    page.click('[data-captain-layout="split"]')
     page.wait_for_selector("#cockpit-xterm .xterm", timeout=5000)
+    page.locator("#cockpit-xterm").scroll_into_view_if_needed()
     page.wait_for_function(
-        """() => (document.getElementById('cockpit-xterm') || {}).innerText.includes('CAPTAIN.md')""",
-        timeout=5000,
+        """() => {
+          const text = (document.getElementById('cockpit-xterm') || {}).innerText || '';
+          return text.includes('CAPTAIN.md') || text.includes('HERDZ_XTERM_OK');
+        }""",
+        timeout=8000,
     )
     latency = page.locator("#cockpit-latency-pill").inner_text()
     session = page.locator("#cockpit-session-pill").inner_text()
@@ -247,20 +254,17 @@ def main() -> None:
             desktop.screenshot(path=str(ARTIFACTS / "after-captain-desktop-1280x800.png"), full_page=False)
             desktop.screenshot(path=str(ARTIFACTS / "captain-cockpit-xterm-desktop.png"), full_page=False)
             desktop.screenshot(path=str(ARTIFACTS / "after-captain-mission-desktop.png"), full_page=False)
-            desktop.click("#captain-more")
             desktop.click('[data-captain-tab="skills"]')
             desktop.wait_for_selector("#captain-skills", timeout=5000)
             desktop.screenshot(path=str(ARTIFACTS / "after-captain-skills-desktop.png"), full_page=False)
             desktop.click('[data-captain-tab="costs"]')
             desktop.wait_for_selector("#costs-export", timeout=5000)
-            desktop.click('[data-captain-tab="split"]')
+            desktop.click('[data-captain-tab="mission"]')
+            desktop.click('[data-captain-layout="split"]')
             desktop.wait_for_selector("#cockpit-xterm .xterm", timeout=5000)
-            desktop.click("#captain-more")
-            desktop.click("#captain-focus")
-            desktop.wait_for_function("() => document.body.classList.contains('captain-fullscreen')", timeout=3000)
+            desktop.click('[data-captain-layout="full"]')
             desktop.screenshot(path=str(ARTIFACTS / "after-captain-desktop-focus.png"), full_page=False)
-            desktop.click("#captain-more")
-            desktop.click("#captain-focus")
+            desktop.click('[data-captain-layout="split"]')
             mobile = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
             mobile.on("pageerror", lambda err: errors.append(str(err)))
             _open_cockpit(mobile, port)

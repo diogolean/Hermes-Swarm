@@ -685,8 +685,33 @@ def sync(home: Path) -> dict[str, Any]:
 
 
 def queue_view(home: Path) -> dict[str, Any]:
-    lanes = [lane for lane in list_lanes(home)["lanes"] if lane.get("status") in {"working", "standing by", "needs you", "paused", "running"}]
-    return {"queue": lanes, "count": len(lanes)}
+    lanes = list_lanes(home)["lanes"]
+    active = [lane for lane in lanes if str(lane.get("status") or "") in {"working", "needs you", "paused", "running"}]
+    idle: list[dict[str, Any]] = []
+    seen = {str(lane.get("name") or lane.get("id") or "") for lane in active}
+    try:
+        projects = list_projects(home)
+    except Exception:
+        projects = []
+    for project in projects:
+        status = str(project.get("status") or "idle")
+        name = str(project.get("id") or project.get("name") or "")
+        if not name or name in seen:
+            continue
+        if status in {"running", "needs_you"}:
+            continue
+        idle.append(
+            {
+                "id": name,
+                "name": project.get("title") or name,
+                "status": "ready" if status == "ready" or project.get("has_preview") else "idle",
+                "preview_url": project.get("preview_url") or "",
+                "has_preview": bool(project.get("has_preview")),
+                "summary": project.get("summary") or "",
+                "updated_at": project.get("mtime") or "",
+            }
+        )
+    return {"queue": active, "active": active, "idle": idle, "count": len(active)}
 
 
 _IDLE_COMMS = {

@@ -364,14 +364,16 @@ def test_cockpit_shell_is_english_and_keeps_gpu_labels():
         "Split",
         "Mission",
         "Terminal",
+        "Full",
+        "Grid 4",
+        "Grid 6",
         "Queue",
         "Skills",
         "Memories",
         "Results",
         "Costs",
         "Chat",
-        "More ▾",
-        "Focus",
+        "Mission Control",
         "Inspector",
         'id="captain-topbar"',
         'id="captain-start"',
@@ -407,8 +409,8 @@ def test_cockpit_shell_is_english_and_keeps_gpu_labels():
     assert "Needs You" in SCRIPT
     assert "In Progress" in SCRIPT
     assert "Previews &amp; History" in SCRIPT
-    assert "ACTION" in SCRIPT
-    assert "RUNNING" in SCRIPT
+    assert "Needs You" in SCRIPT
+    assert "Running" in SCRIPT
     assert 'missionPill("go")' in SCRIPT
     assert "body.captain-fullscreen .sidebar" in STYLE
     assert "function setHtmlPreservingScroll(" in SCRIPT
@@ -418,5 +420,8 @@ def test_cockpit_shell_is_english_and_keeps_gpu_labels():
     assert "data-preview-open" in SCRIPT
     assert "Preview ↗" in SCRIPT
     assert 'aria-label="Preview ' in SCRIPT
-    assert 'id="captain-more"' in PAGE
+    assert 'id="captain-more"' not in PAGE
     assert 'id="project-tabs"' in SCRIPT
+    assert "data-captain-layout" in PAGE
+    assert "No active jobs queued" in SCRIPT
+    assert "All Ready" in SCRIPT
