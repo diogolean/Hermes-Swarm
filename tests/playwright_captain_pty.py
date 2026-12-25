@@ -145,21 +145,16 @@ def _open_cockpit(page, port: int) -> None:
     page.wait_for_selector("#cockpit-xterm .xterm", timeout=10000)
     page.wait_for_function(
         """() => {
-          const pill = document.getElementById('cockpit-latency-pill');
-          return pill && /\\d+\\s*ms/.test(pill.textContent || '');
-        }""",
-        timeout=10000,
-    )
-    page.wait_for_function(
-        """() => {
           const host = document.getElementById('cockpit-xterm');
           const canvas = host && host.querySelector('canvas');
           const screen = host && host.querySelector('.xterm-screen');
           const painted = (canvas && canvas.width > 20 && canvas.height > 20) || (screen && screen.clientWidth > 20 && screen.clientHeight > 20);
           const text = host ? (host.innerText || '') : '';
-          return Boolean(painted && text.trim().length > 0);
+          const pill = document.getElementById('cockpit-latency-pill');
+          const live = pill && /\\d+\\s*ms/.test(pill.textContent || '');
+          return Boolean(painted && text.trim().length > 0 && live);
         }""",
-        timeout=10000,
+        timeout=15000,
     )
 
 
@@ -244,6 +239,7 @@ def main() -> None:
             _open_cockpit(mobile, port)
             mobile.wait_for_selector(".cockpit-touch-keys", state="visible", timeout=5000)
             results["mobile_layout"] = _assert_captain_layout(mobile, False)
+            mobile.locator("#mission-panel").scroll_into_view_if_needed()
             mobile.screenshot(path=str(ARTIFACTS / "after-captain-mission-mobile.png"), full_page=False)
             results["mobile"] = _exercise(mobile)
             results["page_errors"] = errors
