@@ -62,6 +62,46 @@ def _assert_no_horizontal_scroll(page) -> None:
     assert metrics["scrollWidth"] <= metrics["innerWidth"], metrics
 
 
+def _assert_captain_layout(page, desktop: bool) -> dict:
+    layout = page.evaluate(
+        """() => {
+          const captains = document.getElementById('captains');
+          const term = document.getElementById('cockpit-xterm');
+          const info = document.getElementById('info-panel');
+          const topbar = document.getElementById('captain-topbar');
+          const bars = document.querySelectorAll('.captain-head, .cockpit-bar, .captain-tabs');
+          const host = term ? term.getBoundingClientRect() : { width: 0, height: 0 };
+          const canvas = term && term.querySelector('canvas');
+          const screen = term && term.querySelector('.xterm-screen');
+          return {
+            topbars: document.querySelectorAll('#captain-topbar').length,
+            cockpitBars: document.querySelectorAll('.cockpit-bar').length,
+            duplicateRunning: [...document.querySelectorAll('strong, p, span')].filter((el) => (el.textContent || '').trim() === 'Captain · Running' || (el.textContent || '').trim() === 'Captain · Stopped').length,
+            infoHidden: !info || info.hidden,
+            termWidth: host.width,
+            termHeight: host.height,
+            captainsWidth: captains ? captains.getBoundingClientRect().width : 0,
+            canvasW: canvas ? canvas.width : (screen ? screen.clientWidth : 0),
+            canvasH: canvas ? canvas.height : (screen ? screen.clientHeight : 0),
+            termText: term ? (term.innerText || '') : '',
+            headCount: bars.length,
+            topbarHeight: topbar ? topbar.getBoundingClientRect().height : 0,
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+          };
+        }"""
+    )
+    assert layout["topbars"] == 1, layout
+    assert layout["cockpitBars"] == 0, layout
+    assert layout["infoHidden"] is True, layout
+    assert layout["termHeight"] >= 160, layout
+    assert layout["canvasW"] > 0 and layout["canvasH"] > 0, layout
+    if desktop:
+        assert layout["termWidth"] >= layout["captainsWidth"] * 0.70, layout
+    _assert_no_horizontal_scroll(page)
+    return layout
+
+
 def _open_cockpit(page, port: int) -> None:
     page.goto(f"http://127.0.0.1:{port}/", wait_until="domcontentloaded")
     page.fill('input[name="username"]', "diogo")
@@ -78,6 +118,17 @@ def _open_cockpit(page, port: int) -> None:
         """() => {
           const pill = document.getElementById('cockpit-latency-pill');
           return pill && /\\d+\\s*ms/.test(pill.textContent || '');
+        }""",
+        timeout=10000,
+    )
+    page.wait_for_function(
+        """() => {
+          const host = document.getElementById('cockpit-xterm');
+          const canvas = host && host.querySelector('canvas');
+          const screen = host && host.querySelector('.xterm-screen');
+          const painted = (canvas && canvas.width > 20 && canvas.height > 20) || (screen && screen.clientWidth > 20 && screen.clientHeight > 20);
+          const text = host ? (host.innerText || '') : '';
+          return Boolean(painted && text.trim().length > 0);
         }""",
         timeout=10000,
     )
@@ -134,13 +185,30 @@ def main() -> None:
                 args=["--no-sandbox", "--disable-gpu"],
             )
             desktop = browser.new_page(viewport={"width": 1280, "height": 800})
+            errors = []
+            desktop.on("pageerror", lambda err: errors.append(str(err)))
             _open_cockpit(desktop, port)
+            results["desktop_layout"] = _assert_captain_layout(desktop, True)
             results["desktop"] = _exercise(desktop)
+            desktop.screenshot(path=str(ARTIFACTS / "after-captain-desktop-1280x800.png"), full_page=False)
             desktop.screenshot(path=str(ARTIFACTS / "captain-cockpit-xterm-desktop.png"), full_page=False)
+            desktop.click('[data-captain-tab="costs"]')
+            desktop.wait_for_selector("#costs-export", timeout=5000)
+            desktop.click('[data-captain-tab="cockpit"]')
+            desktop.wait_for_selector("#cockpit-xterm .xterm", timeout=5000)
+            desktop.click("#captain-focus")
+            desktop.wait_for_function("() => document.body.classList.contains('captain-fullscreen')", timeout=3000)
+            desktop.screenshot(path=str(ARTIFACTS / "after-captain-desktop-focus.png"), full_page=False)
+            desktop.click("#captain-focus")
             mobile = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+            mobile.on("pageerror", lambda err: errors.append(str(err)))
             _open_cockpit(mobile, port)
             mobile.wait_for_selector(".cockpit-touch-keys", state="visible", timeout=5000)
+            results["mobile_layout"] = _assert_captain_layout(mobile, False)
             results["mobile"] = _exercise(mobile)
+            results["page_errors"] = errors
+            assert errors == [], errors
+            mobile.locator('[data-pty-key="esc"]').scroll_into_view_if_needed()
             mobile.click('[data-pty-key="esc"]')
             mobile.locator("#captain-control").scroll_into_view_if_needed()
             mobile.screenshot(path=str(ARTIFACTS / "captain-cockpit-xterm-mobile-control.png"), full_page=False)

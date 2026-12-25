@@ -417,8 +417,12 @@
         <p id="skills-error" class="error"></p>
       </section>
       <section id="captains" class="cockpit-page" hidden>
-        <div class="captain-head">
-          <p id="captain-run-label" class="captain-run-label">Captain · Stopped</p>
+        <div class="captain-head" id="captain-topbar">
+          <div class="captain-status">
+            <span id="captain-status-dot" class="term-dot"></span>
+            <p id="captain-run-label" class="captain-run-label">Captain · Stopped</p>
+          </div>
+          <p id="captain-cost-readout" class="cost-readout">Today $0.00 · 7D $0.00 · 30D $0.00 · Total $0.00 · UP 0m · 0 tokens today · Context 0%</p>
           <div id="captain-control" class="captain-control" role="toolbar" aria-label="CONTROL">
             <span class="captain-control-label">CONTROL</span>
             <button id="captain-pause" type="button">Pause</button>
@@ -435,17 +439,21 @@
                 <option value="openrouter/deepseek/deepseek-chat-v3-0324">OpenRouter fallback</option>
               </select>
             </label>
-            <p id="captain-cost-readout" class="cost-readout">Today $0.00 · 7D $0.00 · 30D $0.00 · Total $0.00 · UP 0m · 0 tokens today · Context 0%</p>
+            <button id="captain-inspector" type="button" aria-pressed="false">Inspector</button>
+            <button id="captain-focus" type="button" aria-pressed="false">Focus</button>
+          </div>
+          <div class="captain-tabs" role="tablist" aria-label="Cockpit tabs">
+            <button type="button" class="captain-tab is-active" data-captain-tab="cockpit">Cockpit</button>
+            <button type="button" class="captain-tab" data-captain-tab="queue">Queue</button>
+            <button type="button" class="captain-tab" data-captain-tab="events">Events</button>
+            <button type="button" class="captain-tab" data-captain-tab="results">RESULTS</button>
+            <button type="button" class="captain-tab" data-captain-tab="costs">Costs</button>
+            <button type="button" class="captain-tab" data-captain-tab="chat">Chat</button>
+            <button type="button" class="captain-tab" data-captain-tab="swarm">Swarm</button>
+            <button type="button" class="captain-tab" data-captain-tab="council">Council</button>
           </div>
         </div>
         <p id="captain-alerts" class="captain-alerts" hidden></p>
-        <div class="captain-tabs" role="tablist" aria-label="Cockpit tabs">
-          <button type="button" class="captain-tab is-active" data-captain-tab="cockpit">Cockpit</button>
-          <button type="button" class="captain-tab" data-captain-tab="queue">Queue</button>
-          <button type="button" class="captain-tab" data-captain-tab="events">Events</button>
-          <button type="button" class="captain-tab" data-captain-tab="results">RESULTS</button>
-          <button type="button" class="captain-tab" data-captain-tab="costs">Costs</button>
-        </div>
         <div id="captain-pane-results" class="captain-pane" hidden>
           <div id="captain-results"></div>
         </div>

@@ -70,6 +70,16 @@ def set_winsize(fd: int, rows: int, cols: int) -> None:
     fcntl.ioctl(fd, termios.TIOCSWINSZ, packed)
 
 
+def pulse_winsize(fd: int, rows: int, cols: int) -> tuple[int, int]:
+    """Nudge TIOCSWINSZ so an idle TUI receives SIGWINCH and redraws."""
+    rows = max(1, int(rows or 24))
+    cols = max(2, int(cols or 80))
+    bumped_rows = rows + 1 if rows < 200 else max(1, rows - 1)
+    set_winsize(fd, bumped_rows, cols)
+    set_winsize(fd, rows, cols)
+    return rows, cols
+
+
 def get_winsize(fd: int) -> tuple[int, int]:
     packed = fcntl.ioctl(fd, termios.TIOCGWINSZ, struct.pack("HHHH", 0, 0, 0, 0))
     rows, cols, _xp, _yp = struct.unpack("HHHH", packed)
@@ -176,6 +186,55 @@ def _ensure_live_session(session: str) -> None:
         pass
     if session == DEFAULT_SESSION:
         captain.ensure_session(DEFAULT_SESSION)
+
+
+def _docker_tmux(args: list[str], timeout: float = 4.0) -> str:
+    from hermes_swarm.captain import container_name
+
+    completed = subprocess.run(
+        ["docker", "exec", "-u", "builder", container_name(), "tmux", *args],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    if completed.returncode != 0:
+        return ""
+    return completed.stdout or ""
+
+
+def refresh_tmux_clients(session: str) -> None:
+    """Ask every tmux client on this session to repaint. Never kill the session."""
+    if local_pty_enabled():
+        return
+    name = sanitize_session(session)
+    try:
+        listing = _docker_tmux(["list-clients", "-t", name, "-F", "#{client_tty}"])
+    except (OSError, subprocess.TimeoutExpired, Exception):
+        return
+    for tty in listing.splitlines():
+        client = tty.strip()
+        if not client:
+            continue
+        try:
+            _docker_tmux(["refresh-client", "-t", client])
+        except (OSError, subprocess.TimeoutExpired, Exception):
+            continue
+
+
+def capture_pane_ansi(session: str) -> bytes:
+    """Return the live pane with escape sequences so xterm can paint immediately."""
+    if local_pty_enabled():
+        return b""
+    name = sanitize_session(session)
+    try:
+        text = _docker_tmux(["capture-pane", "-e", "-p", "-J", "-t", name])
+    except (OSError, subprocess.TimeoutExpired, Exception):
+        return b""
+    if not text:
+        return b""
+    body = text.replace("\n", "\r\n")
+    return f"\x1b[H\x1b[2J{body}".encode("utf-8", "replace")
 
 
 def spawn_argv(session: str, client_tag: str = "") -> list[str]:
@@ -375,7 +434,7 @@ def close_pty(proc: PtyChild | subprocess.Popen[bytes] | None, master: int | Non
     _reap_container_attach(proc)
 
 
-def _handle_control(sock: socket.socket, master: int, payload: bytes) -> bool:
+def _handle_control(sock: socket.socket, master: int, payload: bytes, state: dict[str, Any]) -> bool:
     try:
         message = json.loads(payload.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -387,7 +446,16 @@ def _handle_control(sock: socket.socket, master: int, payload: bytes) -> bool:
         cols = clamp_dim(message.get("cols"), 80, 2, 500)
         rows = clamp_dim(message.get("rows"), 24, 1, 200)
         set_winsize(master, rows, cols)
+        state["cols"] = cols
+        state["rows"] = rows
         send_json(sock, {"type": "resize", "cols": cols, "rows": rows})
+        return True
+    if kind == "redraw":
+        cols = clamp_dim(state.get("cols"), 80, 2, 500)
+        rows = clamp_dim(state.get("rows"), 24, 1, 200)
+        pulse_winsize(master, rows, cols)
+        refresh_tmux_clients(str(state.get("session") or DEFAULT_SESSION))
+        send_json(sock, {"type": "redraw", "cols": cols, "rows": rows})
         return True
     if kind == "ping":
         send_json(sock, {"type": "pong", "t": message.get("t")})
@@ -404,14 +472,35 @@ def serve_pty(sock: socket.socket, session: str, cols: int, rows: int) -> None:
     try:
         proc, master = spawn_pty(session, cols, rows)
         send_json(sock, {"type": "ready", "session": session, "cols": cols, "rows": rows})
+        state: dict[str, Any] = {"session": session, "cols": cols, "rows": rows}
+        started = time.time()
+        pulses = 0
+        got_output = False
+        bootstrapped = False
+        pulse_winsize(master, rows, cols)
+        refresh_tmux_clients(session)
         while True:
             watch = [sock, master]
+            timeout = 0.08 if pulses < 4 or not got_output else 30.0
             try:
-                readable, _, exceptional = select.select(watch, [], watch, 30.0)
+                readable, _, exceptional = select.select(watch, [], watch, timeout)
             except (InterruptedError, ValueError):
                 break
             if exceptional:
                 break
+            now = time.time()
+            if pulses < 4 and now - started >= 0.08 * (pulses + 1):
+                pulse_winsize(master, int(state["rows"]), int(state["cols"]))
+                refresh_tmux_clients(session)
+                pulses += 1
+            if not got_output and not bootstrapped and now - started >= 0.28:
+                snapshot = capture_pane_ansi(session)
+                if snapshot:
+                    try:
+                        send_bytes(sock, snapshot)
+                    except OSError:
+                        return
+                bootstrapped = True
             if sock in readable:
                 if not reader.recv_ready():
                     break
@@ -435,7 +524,7 @@ def serve_pty(sock: socket.socket, session: str, cols: int, rows: int) -> None:
                     if opcode == 10:
                         continue
                     if opcode in {1, 2} and payload:
-                        if opcode == 1 and payload[:1] == b"{" and _handle_control(sock, master, payload):
+                        if opcode == 1 and payload[:1] == b"{" and _handle_control(sock, master, payload, state):
                             continue
                         try:
                             os.write(master, payload)
@@ -452,6 +541,7 @@ def serve_pty(sock: socket.socket, session: str, cols: int, rows: int) -> None:
                     raise
                 if not chunk:
                     break
+                got_output = True
                 try:
                     send_bytes(sock, chunk)
                 except OSError:

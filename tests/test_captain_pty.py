@@ -22,6 +22,7 @@ from hermes_swarm.captain_pty import (
     clamp_dim,
     close_pty,
     get_winsize,
+    pulse_winsize,
     sanitize_session,
     set_winsize,
     spawn_argv,
@@ -459,3 +460,63 @@ def test_clamp_dim_bounds():
     assert clamp_dim("nope", 80, 2, 500) == 80
     assert clamp_dim(1, 80, 2, 500) == 2
     assert clamp_dim(900, 80, 2, 500) == 500
+
+
+def test_pulse_winsize_restores_requested_size(monkeypatch):
+    monkeypatch.setenv("HERDZ_CAPTAIN_PTY_LOCAL", "1")
+    monkeypatch.setenv("HERDZ_CAPTAIN_PTY_SHELL", "/bin/cat")
+    proc, master = spawn_pty("captain-main", 90, 30)
+    try:
+        pulse_winsize(master, 28, 100)
+        rows, cols = get_winsize(master)
+        assert (rows, cols) == (28, 100)
+    finally:
+        close_pty(proc, master)
+
+
+def test_idle_tui_redraws_after_pty_attach(tmp_path: Path, monkeypatch):
+    script = tmp_path / "idle_tui.py"
+    script.write_text(
+        "#!/usr/bin/env python3\n"
+        "import signal, sys, time\n"
+        "def redraw(*_args):\n"
+        "    sys.stdout.write('OMP_TUI_REDRAW\\n')\n"
+        "    sys.stdout.flush()\n"
+        "signal.signal(signal.SIGWINCH, redraw)\n"
+        "while True:\n"
+        "    time.sleep(0.2)\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    server, _home = _start_server(tmp_path, monkeypatch)
+    monkeypatch.setenv("HERDZ_CAPTAIN_PTY_SHELL", str(script))
+    port = server.server_address[1]
+    try:
+        cookie = _login(port)
+        client = WsClient(port, "/api/captain/ws/pty?session=captain-main&cols=80&rows=24", cookie)
+        frames = client.recv_until(
+            lambda opcode, payload, collected: b"OMP_TUI_REDRAW" in b"".join(item[1] for item in collected),
+            timeout=5,
+        )
+        blob = b"".join(item[1] for item in frames)
+        assert b"OMP_TUI_REDRAW" in blob
+        client.send_json({"type": "redraw"})
+        redraw_frames = client.recv_until(
+            lambda opcode, payload, collected: opcode == 1 and b'"redraw"' in payload,
+            timeout=4,
+        )
+        assert any(opcode == 1 and b'"redraw"' in payload for opcode, payload in redraw_frames)
+        client.close()
+    finally:
+        server.shutdown()
+
+
+def test_cockpit_client_fits_and_requests_redraw():
+    script = (ROOT / "web" / "swarm-bot" / "app.js").read_text(encoding="utf-8")
+    assert "function scheduleCockpitFit(" in script
+    assert "function cockpitHostReady(" in script
+    assert 'type: "redraw"' in script
+    assert "/api/captain/main" in script
+    html = (ROOT / "web" / "swarm-bot" / "index.html").read_text(encoding="utf-8")
+    assert 'id="captain-topbar"' in html
+    assert html.count("Captain ·") == 1

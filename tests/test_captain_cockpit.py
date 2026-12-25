@@ -188,6 +188,9 @@ def test_cockpit_shell_is_english_and_keeps_gpu_labels():
         "Queue",
         "Events",
         "Costs",
+        "Focus",
+        "Inspector",
+        'id="captain-topbar"',
         "Export CSV",
         "CLOUD GPU OFF",
         "Today",
@@ -206,3 +209,10 @@ def test_cockpit_shell_is_english_and_keeps_gpu_labels():
     assert "/api/captain/global-terminal" in SCRIPT
     assert "/api/captain/global-terminal/keys" in SCRIPT
     assert "Start Captain" in SCRIPT
+    assert "function scheduleCockpitFit(" in SCRIPT
+    assert 'type: "redraw"' in SCRIPT
+    assert "captain-fullscreen" in SCRIPT
+    assert "setCaptainInspector(" in SCRIPT
+    assert ".cockpit-bar" not in SCRIPT
+    assert "grid-template-columns: 168px" in STYLE
+    assert "body.captain-fullscreen .sidebar" in STYLE

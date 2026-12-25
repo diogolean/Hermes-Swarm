@@ -34,6 +34,9 @@ let cockpitPty = {
   pingTimer: 0,
   resizeObs: null,
   opening: false,
+  retries: 0,
+  closing: false,
+  fitTimer: 0,
 };
 const KNOWN_MODELS = {
   "deepseek-flash": "DeepSeek V4 Flash",
@@ -3438,7 +3441,7 @@ function showChat() {
   if ($("top-global-term")) $("top-global-term").classList.remove("is-active");
   stopCaptains();
   showChatChrome(true);
-  applyInfo();
+  leaveCaptainChrome();
 }
 
 function agentScopes(saved) {
@@ -6989,6 +6992,7 @@ async function openSettings() {
   setGlobalTermActive(false);
   $("skills-page").hidden = true;
   stopCaptains();
+  leaveCaptainChrome();
   $("settings").hidden = false;
   $("editor-drawer").hidden = true;
   $("agent-name").textContent = "Settings";
@@ -7208,6 +7212,9 @@ let cockpitState = {
   memories: [],
   memoryPreview: "",
   skillPreview: "",
+  rail: { spaces: true, lanes: true, skills: true, memories: true },
+  inspectorPeek: false,
+  focusMode: false,
   telemetry: {},
   alerts: [],
   activeModel: "deepseek/deepseek-v4-flash",
@@ -7248,9 +7255,15 @@ function captainLanesHtml(lanes) {
     const paused = cockpitState.lanesPaused && ["running", "working"].includes(String(lane.status || ""));
     const status = paused ? "paused" : (lane.status || "idle");
     const tone = lane.stalled ? "stalled" : status;
-    const preview = lane.preview_url || lane.app_url || "";
-    return `<div class="lane-row"><button type="button" class="term-pill${lane.name === terminalState.active ? " is-active" : ""}" data-lane="${escapeHtml(lane.name)}"><span class="term-dot is-${escapeHtml(tone)}"></span> ${escapeHtml(lane.name)}</button><span class="term-pill">${escapeHtml(status)}</span><span class="hint">${lane.turn || 0}/${lane.max_turns || 0}</span>${openAppHtml(preview)}<button type="button" class="term-pill" data-lane-stop="${escapeHtml(lane.name)}">Stop</button></div>`;
+    const preview = previewHref(lane.preview_url || lane.app_url || "");
+    const open = preview ? `<a class="rail-icon" href="${escapeHtml(preview)}" target="_blank" rel="noopener" title="Open preview" aria-label="Open preview">↗</a>` : "";
+    return `<div class="rail-row"><button type="button" class="rail-name${lane.name === terminalState.active ? " is-active" : ""}" data-lane="${escapeHtml(lane.name)}"><span class="term-dot is-${escapeHtml(tone)}"></span><span>${escapeHtml(lane.name)}</span><span class="rail-meta">${escapeHtml(status)} ${lane.turn || 0}/${lane.max_turns || 0}</span></button>${open}<button type="button" class="rail-icon" data-lane-stop="${escapeHtml(lane.name)}" title="Stop" aria-label="Stop lane">■</button></div>`;
   }).join("") || `<p class="hint">No lanes.</p>`;
+}
+
+function railSectionHtml(key, title, body, extra) {
+  const open = cockpitState.rail[key] !== false;
+  return `<section class="rail-section${open ? " is-open" : ""}"><div class="rail-head"><button type="button" class="rail-toggle" data-rail-toggle="${escapeHtml(key)}" aria-expanded="${open ? "true" : "false"}">${escapeHtml(title)}</button>${extra || ""}</div><div class="rail-body"${open ? "" : " hidden"}>${body}</div></section>`;
 }
 
 function money(value) {
@@ -7308,18 +7321,41 @@ function armCaptainStop(button) {
   return false;
 }
 
+function captainPaneVisible() {
+  return captainTab === "cockpit" || captainTab === "chat" || captainTab === "swarm" || captainTab === "council";
+}
+
 function setCaptainTab(name) {
   captainTab = name || "cockpit";
+  if (captainTab === "chat") {
+    cockpitState.view = "chat";
+    cockpitState.picker = "";
+  } else if (captainTab === "swarm") {
+    cockpitState.view = "cockpit";
+    cockpitState.picker = "swarm";
+  } else if (captainTab === "council") {
+    cockpitState.view = "cockpit";
+    cockpitState.picker = "council";
+  } else if (captainTab === "cockpit") {
+    cockpitState.view = "cockpit";
+    cockpitState.picker = "";
+  }
   for (const button of document.querySelectorAll("[data-captain-tab]")) {
     button.classList.toggle("is-active", button.dataset.captainTab === captainTab);
   }
   const cockpitPane = $("captain-cockpit");
-  if (cockpitPane) cockpitPane.hidden = captainTab !== "cockpit";
+  if (cockpitPane) cockpitPane.hidden = !captainPaneVisible();
   if ($("captain-pane-costs")) $("captain-pane-costs").hidden = captainTab !== "costs";
   if ($("captain-pane-queue")) $("captain-pane-queue").hidden = captainTab !== "queue";
   if ($("captain-pane-events")) $("captain-pane-events").hidden = captainTab !== "events";
   if ($("captain-pane-results")) $("captain-pane-results").hidden = captainTab !== "results";
-  if (captainTab === "cockpit") fitCockpitPty();
+  if (captainPaneVisible()) {
+    if (captainsViewOpen()) drawCaptains(captainsSnapshot);
+    scheduleCockpitFit();
+    if (cockpitPty.ws && cockpitPty.ws.readyState === 1) {
+      cockpitPty.ws.send(JSON.stringify({ type: "redraw" }));
+    }
+  }
   if (captainTab === "costs") loadCostsView().catch((error) => {
     if ($("captain-error")) $("captain-error").textContent = error.message;
   });
@@ -7486,22 +7522,25 @@ function cockpitTermShellHtml() {
 function cockpitSkillsHtml() {
   const rows = (cockpitState.skills || []).map((skill) => {
     const preview = cockpitState.skillPreview === skill.id ? `<pre class="cockpit-preview">${escapeHtml(skill.title || skill.id)}</pre>` : "";
-    return `<div class="cockpit-skill"><button type="button" class="term-pill" data-captain-skill="${escapeHtml(skill.id)}">${escapeHtml(skill.title || skill.id)}</button>${preview}<button type="button" class="term-pill" data-captain-skill-send="${escapeHtml(skill.trigger || skill.command || skill.id)}">Send</button></div>`;
+    return `<div class="rail-row cockpit-skill"><button type="button" class="rail-name" data-captain-skill="${escapeHtml(skill.id)}">${escapeHtml(skill.title || skill.id)}</button><button type="button" class="rail-icon" data-captain-skill-send="${escapeHtml(skill.trigger || skill.command || skill.id)}" title="Send" aria-label="Send skill">Send</button>${preview}</div>`;
   }).join("") || `<p class="hint">No skills found.</p>`;
-  return `<div class="cockpit-side-block"><h4>Skills</h4>${rows}</div>`;
+  return rows;
 }
 
 function cockpitMemoriesHtml() {
   const rows = (cockpitState.memories || []).map((item) => {
     const preview = cockpitState.memoryPreview === item.id ? `<pre class="cockpit-preview">${escapeHtml(item.preview || item.path || "")}</pre>` : "";
-    return `<div class="cockpit-memory"><button type="button" class="term-pill" data-captain-memory="${escapeHtml(item.id)}">${escapeHtml(item.title || item.id)}</button>${preview}<button type="button" class="term-pill" data-captain-memory-send="${escapeHtml(item.inject || ("@" + (item.path || item.id)))}">Insert</button></div>`;
+    return `<div class="rail-row cockpit-memory"><button type="button" class="rail-name" data-captain-memory="${escapeHtml(item.id)}">${escapeHtml(item.title || item.id)}</button><button type="button" class="rail-icon" data-captain-memory-send="${escapeHtml(item.inject || ("@" + (item.path || item.id)))}" title="Insert" aria-label="Insert memory">Insert</button>${preview}</div>`;
   }).join("") || `<p class="hint">No context files yet.</p>`;
-  return `<div class="cockpit-side-block"><h4>Memories / Context</h4>${rows}</div>`;
+  return rows;
 }
 
 function disconnectCockpitPty() {
+  cockpitPty.closing = true;
   if (cockpitPty.pingTimer) window.clearInterval(cockpitPty.pingTimer);
   cockpitPty.pingTimer = 0;
+  if (cockpitPty.fitTimer) window.clearTimeout(cockpitPty.fitTimer);
+  cockpitPty.fitTimer = 0;
   if (cockpitPty.ws) {
     try { cockpitPty.ws.close(); } catch (error) { /* ignore */ }
   }
@@ -7517,14 +7556,32 @@ function paintCockpitLatency() {
   if (session) session.textContent = cockpitPty.session || cockpitSessionName();
 }
 
+function cockpitHostReady(host) {
+  if (!host || host.hidden) return false;
+  const rect = host.getBoundingClientRect();
+  return rect.width >= 40 && rect.height >= 40;
+}
+
+function scheduleCockpitFit() {
+  if (cockpitPty.fitTimer) window.clearTimeout(cockpitPty.fitTimer);
+  const run = () => fitCockpitPty();
+  requestAnimationFrame(() => {
+    run();
+    requestAnimationFrame(run);
+  });
+  cockpitPty.fitTimer = window.setTimeout(run, 80);
+  window.setTimeout(run, 220);
+}
+
 function fitCockpitPty() {
-  if (!cockpitPty.fit || !cockpitPty.term) return;
+  const host = $("cockpit-xterm");
+  if (!cockpitPty.fit || !cockpitPty.term || !cockpitHostReady(host)) return;
   try {
     cockpitPty.fit.fit();
   } catch (error) {
     return;
   }
-  if (cockpitPty.ws && cockpitPty.ws.readyState === 1) {
+  if (cockpitPty.ws && cockpitPty.ws.readyState === 1 && cockpitPty.term.cols > 1 && cockpitPty.term.rows > 0) {
     cockpitPty.ws.send(JSON.stringify({ type: "resize", cols: cockpitPty.term.cols, rows: cockpitPty.term.rows }));
   }
 }
@@ -7564,11 +7621,11 @@ function mountCockpitTerm() {
   const host = $("cockpit-xterm");
   if (!host || typeof Terminal === "undefined") {
     enableCockpitFallback();
-    return;
+    return false;
   }
   if (cockpitPty.term && host.contains(cockpitPty.term.element)) {
     fitCockpitPty();
-    return;
+    return false;
   }
   if (cockpitPty.term) {
     try { cockpitPty.term.dispose(); } catch (error) { /* ignore */ }
@@ -7608,6 +7665,8 @@ function mountCockpitTerm() {
     cockpitPty.resizeObs.observe(host);
   }
   fitCockpitPty();
+  scheduleCockpitFit();
+  return true;
 }
 
 function connectCockpitPty(session) {
@@ -7617,9 +7676,10 @@ function connectCockpitPty(session) {
     enableCockpitFallback();
     return;
   }
-  mountCockpitTerm();
-  if (cockpitPty.connected && cockpitPty.session === name && cockpitPty.ws && cockpitPty.ws.readyState <= 1) return;
+  const remounted = mountCockpitTerm();
+  if (!remounted && cockpitPty.connected && cockpitPty.session === name && cockpitPty.ws && cockpitPty.ws.readyState <= 1) return;
   disconnectCockpitPty();
+  cockpitPty.closing = false;
   cockpitPty.session = name;
   cockpitPty.opening = true;
   paintCockpitLatency();
@@ -7642,15 +7702,18 @@ function connectCockpitPty(session) {
   socket.addEventListener("open", () => {
     cockpitPty.connected = true;
     cockpitPty.opening = false;
+    cockpitPty.retries = 0;
     window.clearTimeout(failTimer);
     if (cockpitPty.term) cockpitPty.term.reset();
     fitCockpitPty();
+    scheduleCockpitFit();
     if (cockpitPty.pingTimer) window.clearInterval(cockpitPty.pingTimer);
     cockpitPty.pingTimer = window.setInterval(() => {
       if (!cockpitPty.ws || cockpitPty.ws.readyState !== 1) return;
       cockpitPty.ws.send(JSON.stringify({ type: "ping", t: Date.now() }));
     }, 2000);
     socket.send(JSON.stringify({ type: "ping", t: Date.now() }));
+    socket.send(JSON.stringify({ type: "redraw" }));
     paintCockpitLatency();
   });
   socket.addEventListener("message", (event) => {
@@ -7664,7 +7727,7 @@ function connectCockpitPty(session) {
             paintCockpitLatency();
             return;
           }
-          if (message && (message.type === "ready" || message.type === "resize")) return;
+          if (message && (message.type === "ready" || message.type === "resize" || message.type === "redraw")) return;
           if (message && message.type === "error") {
             enableCockpitFallback();
             return;
@@ -7683,11 +7746,22 @@ function connectCockpitPty(session) {
     window.clearTimeout(failTimer);
     if (cockpitPty.ws === socket) {
       cockpitPty.connected = false;
-      if (!cockpitPty.fallback && captainsViewOpen()) enableCockpitFallback();
+      cockpitPty.ws = null;
+      if (cockpitPty.closing || cockpitPty.fallback || !captainsViewOpen()) return;
+      cockpitPty.retries = (cockpitPty.retries || 0) + 1;
+      if (cockpitPty.retries <= 4) {
+        window.setTimeout(() => {
+          if (!cockpitPty.fallback && captainsViewOpen()) connectCockpitPty(cockpitPty.session || cockpitSessionName());
+        }, 200 * cockpitPty.retries);
+        return;
+      }
+      enableCockpitFallback();
     }
   });
   socket.addEventListener("error", () => {
     window.clearTimeout(failTimer);
+    if (cockpitPty.closing) return;
+    if ((cockpitPty.retries || 0) < 4) return;
     enableCockpitFallback();
   });
 }
@@ -7696,10 +7770,56 @@ function paintCockpitSidebar() {
   const host = $("cockpit-spaces");
   if (!host) return;
   const running = Boolean(cockpitState.captainRunning);
-  const spaces = (cockpitState.spaces || []).map((space) => `<div class="lane-row"><button type="button" class="term-pill" data-captain-space="${escapeHtml(space.id || space.kind || "cloud")}"><span class="term-dot${space.online ? " is-on" : ""}"></span><strong>${escapeHtml(space.kind === "local" ? "local" : "cloud")}</strong></button><span class="hint">${escapeHtml(space.name || "")}</span></div>`).join("");
+  const spaces = (cockpitState.spaces || []).map((space) => `<div class="rail-row"><button type="button" class="rail-name" data-captain-space="${escapeHtml(space.id || space.kind || "cloud")}"><span class="term-dot${space.online ? " is-on" : ""}"></span><span>${escapeHtml(space.kind === "local" ? "local" : "cloud")}</span><span class="rail-meta">${escapeHtml(space.name || "")}</span></button></div>`).join("") || `<p class="hint">No spaces.</p>`;
   const lanes = (cockpitState.cockpitLanes && cockpitState.cockpitLanes.length) ? cockpitState.cockpitLanes : terminalState.lanes;
-  host.innerHTML = `<div class="term-head"><strong>Spaces &amp; Lanes</strong><button type="button" class="term-pill" id="lane-add">+ Lane</button></div>${spaces}${captainLanesHtml(lanes)}${cockpitSkillsHtml()}${cockpitMemoriesHtml()}`;
+  host.innerHTML = `${railSectionHtml("spaces", "Spaces", spaces)}${railSectionHtml("lanes", "Lanes", captainLanesHtml(lanes), `<button type="button" class="rail-icon rail-add" id="lane-add" title="Add lane">+</button>`)}${railSectionHtml("skills", "Skills", cockpitSkillsHtml())}${railSectionHtml("memories", "Memories", cockpitMemoriesHtml())}`;
   void running;
+}
+
+function paintCaptainChrome() {
+  const running = Boolean(cockpitState.captainRunning);
+  const paused = Boolean(cockpitState.lanesPaused);
+  const dot = $("captain-status-dot");
+  if (dot) dot.classList.toggle("is-on", running && !paused);
+  const inspector = $("captain-inspector");
+  if (inspector) inspector.setAttribute("aria-pressed", cockpitState.inspectorPeek ? "true" : "false");
+  const focus = $("captain-focus");
+  if (focus) {
+    focus.setAttribute("aria-pressed", cockpitState.focusMode ? "true" : "false");
+    focus.textContent = cockpitState.focusMode ? "Exit Focus" : "Focus";
+  }
+  document.body.classList.toggle("captain-open", captainsViewOpen());
+  document.body.classList.toggle("captain-fullscreen", Boolean(cockpitState.focusMode && captainsViewOpen()));
+}
+
+function setCaptainInspector(open) {
+  cockpitState.inspectorPeek = Boolean(open);
+  if (!$("info-panel")) return;
+  if (open && window.innerWidth > 960) {
+    $("info-panel").hidden = false;
+    $("app")?.classList.add("has-info");
+    $("info-toggle")?.setAttribute("aria-pressed", "true");
+    loadInfo().catch(() => {});
+  } else {
+    $("info-panel").hidden = true;
+    $("app")?.classList.remove("has-info");
+    $("info-toggle")?.setAttribute("aria-pressed", "false");
+  }
+  paintCaptainChrome();
+  scheduleCockpitFit();
+}
+
+function setCaptainFocus(on) {
+  cockpitState.focusMode = Boolean(on);
+  paintCaptainChrome();
+  scheduleCockpitFit();
+}
+
+function leaveCaptainChrome() {
+  cockpitState.inspectorPeek = false;
+  cockpitState.focusMode = false;
+  document.body.classList.remove("captain-open", "captain-fullscreen");
+  applyInfo();
 }
 
 function drawCaptains(data) {
@@ -7711,6 +7831,7 @@ function drawCaptains(data) {
   const label = paused ? "Captain · Paused" : (running ? "Captain · Running" : "Captain · Stopped");
   if ($("captain-run-label")) $("captain-run-label").textContent = label;
   paintCostReadouts(cockpitState.costs || {});
+  paintCaptainChrome();
   const alt = cockpitAltHtml();
   const showingAlt = Boolean($("cockpit-alt") && $("cockpit-alt").innerHTML.trim());
   const hasTerm = Boolean($("cockpit-xterm-wrap") || $("cockpit-term-view") || $("cockpit-term"));
@@ -7718,35 +7839,24 @@ function drawCaptains(data) {
   const needsRebuild = !shellReady || Boolean(alt) !== showingAlt || (!alt && !hasTerm);
   if (needsRebuild) {
     host.innerHTML = `<div class="cockpit">
-    <div class="cockpit-bar">
-      <span class="term-dot${running && !paused ? " is-on" : ""}"></span>
-      <strong>${label}</strong>
-      <button type="button" class="term-pill" data-captain-${running ? "stop" : "start"}>${running ? "Stop Captain" : "Start Captain"}</button>
-      <button type="button" class="term-pill${cockpitState.view === "cockpit" ? " is-active" : ""}" data-cockpit-view="cockpit">Cockpit</button>
-      <button type="button" class="term-pill${cockpitState.view === "chat" ? " is-active" : ""}" data-cockpit-view="chat">Chat</button>
-      <button type="button" class="term-pill" data-cockpit-picker="swarm">Swarm</button>
-      <button type="button" class="term-pill" data-cockpit-picker="council">Council</button>
-    </div>
     <div class="cockpit-body">
       <aside class="cockpit-spaces" id="cockpit-spaces"></aside>
-      <div class="cockpit-main"><div id="cockpit-picker">${cockpitPickerHtml()}</div><div id="cockpit-alt">${alt}</div>${alt ? "" : cockpitMainHtml()}<form id="cockpit-send" class="term-input"><input name="text" value="${escapeHtml(cockpitState.command)}" placeholder="$ Type command, /swarm <mission>, or /council <question>..." autocomplete="off"><button type="submit">Send</button></form></div>
+      <div class="cockpit-main"><div id="cockpit-picker">${cockpitPickerHtml()}</div><div id="cockpit-alt">${alt}</div>${alt ? "" : cockpitMainHtml()}${running ? "" : `<div class="cockpit-standby-inline"><button type="button" class="term-pill" data-captain-start>Start Captain</button></div>`}<form id="cockpit-send" class="term-input"><input name="text" value="${escapeHtml(cockpitState.command)}" placeholder="$ Type command, /swarm <mission>, or /council <question>..." autocomplete="off"><button type="submit">Send</button></form></div>
     </div>
   </div>`;
   } else if (!needsRebuild) {
-    const barLabel = host.querySelector(".cockpit-bar strong");
-    if (barLabel) barLabel.textContent = label;
     const picker = $("cockpit-picker");
     if (picker) picker.innerHTML = cockpitPickerHtml();
     const altHost = $("cockpit-alt");
     if (altHost) altHost.innerHTML = alt;
     if (cockpitPty.fallback) {
       const fallback = $("cockpit-term-view") || $("cockpit-fallback-view") || $("cockpit-term");
-      if (fallback) fallback.textContent = terminalState.active ? (terminalState.output || "") : (cockpitState.ompOutput || "");
+      if (fallback) fallback.textContent = terminalState.active ? (terminalState.output || "") : (cockpitState.ompOutput || cockpitState.mainOutput || "");
     }
   }
   paintCockpitSidebar();
   paintCockpitLatency();
-  if (!alt && !cockpitPty.fallback && captainsViewOpen() && captainTab === "cockpit") {
+  if (!alt && !cockpitPty.fallback && captainsViewOpen() && captainPaneVisible() && captainTab !== "chat") {
     connectCockpitPty(cockpitSessionName());
   }
 }
@@ -7796,8 +7906,9 @@ async function refreshCaptainState() {
   }
   if (cockpitPty.fallback || !cockpitPty.connected) {
     try {
-      const omp = await api("/api/captain/global-terminal");
+      const omp = await api("/api/captain/main");
       cockpitState.ompOutput = omp.output || "";
+      cockpitState.mainOutput = omp.output || cockpitState.mainOutput || "";
     } catch (error) {
       cockpitState.ompOutput = cockpitState.ompOutput || "";
     }
@@ -7859,16 +7970,9 @@ async function openCaptainCockpit() {
   $("sidebar").classList.remove("is-open");
   markOpened("captain");
   if ($("top-global-term")) $("top-global-term").classList.remove("is-active");
-  if (window.innerWidth > 960 && $("info-panel")) {
-    $("info-panel").hidden = false;
-    $("app")?.classList.add("has-info");
-    $("info-toggle")?.setAttribute("aria-pressed", "true");
-    loadInfo().catch(() => {});
-  } else if ($("info-panel")) {
-    $("info-panel").hidden = true;
-    $("app")?.classList.remove("has-info");
-    $("info-toggle")?.setAttribute("aria-pressed", "false");
-  }
+  cockpitState.inspectorPeek = false;
+  setCaptainInspector(false);
+  paintCaptainChrome();
   drawAgents("captain");
   stopCaptains();
   try {
@@ -8063,6 +8167,22 @@ $("captains").addEventListener("click", async (event) => {
       setCaptainTab(tabBtn.dataset.captainTab);
       return;
     }
+    if (event.target.closest("#captain-inspector")) {
+      setCaptainInspector(!cockpitState.inspectorPeek);
+      return;
+    }
+    if (event.target.closest("#captain-focus")) {
+      setCaptainFocus(!cockpitState.focusMode);
+      return;
+    }
+    const railBtn = event.target.closest("[data-rail-toggle]");
+    if (railBtn) {
+      const key = railBtn.dataset.railToggle;
+      cockpitState.rail[key] = cockpitState.rail[key] === false;
+      paintCockpitSidebar();
+      scheduleCockpitFit();
+      return;
+    }
     if (event.target.closest("#captain-pause")) {
       await api("/api/captain/pause", { method: "POST", body: "{}" });
       await refreshCaptains();
@@ -8086,8 +8206,10 @@ $("captains").addEventListener("click", async (event) => {
       return;
     }
     if (event.target.closest("#captain-refresh")) {
+      cockpitPty.fallback = false;
       await api("/api/captain/refresh", { method: "POST", body: "{}" });
       await refreshCaptains();
+      connectCockpitPty(cockpitSessionName());
       return;
     }
     if (event.target.closest("#captain-sync")) {
@@ -8454,6 +8576,7 @@ async function showConnections() {
   setGlobalTermActive(false);
   $("skills-page").hidden = true;
   stopCaptains();
+  leaveCaptainChrome();
   $("connections").hidden = false;
   $("agent-name").textContent = "Connections";
   $("agent-desc").textContent = "MCP, presets, and REST tokens";
@@ -9923,6 +10046,7 @@ async function openSkills() {
   if ($("global-cmd")) $("global-cmd").hidden = true;
   setGlobalTermActive(false);
   stopCaptains();
+  leaveCaptainChrome();
   $("skills-page").hidden = false;
   $("agent-name").textContent = "Skills";
   $("agent-desc").textContent = "Skills, plugins, and programs";
@@ -10129,6 +10253,10 @@ $("open-info").addEventListener("click", () => {
   else closeInfo();
 });
 $("info-toggle").addEventListener("click", () => {
+  if (captainsViewOpen()) {
+    setCaptainInspector($("info-panel").hidden);
+    return;
+  }
   if ($("info-panel").hidden) openInfo(infoState.tab);
   else closeInfo();
 });
