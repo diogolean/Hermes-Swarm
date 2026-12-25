@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -90,6 +91,42 @@ def _jsonl_files(root: Path) -> list[Path]:
     return files
 
 
+def _as_int(value: Any) -> int:
+    try:
+        if value is None or str(value).strip() == "":
+            return 0
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _read_stats_db(root: Path) -> dict[str, Any]:
+    path = root / ".omp" / "stats.db"
+    if not path.is_file():
+        return {}
+    try:
+        conn = sqlite3.connect(f"file:{path.resolve()}?mode=ro", uri=True)
+        try:
+            row = conn.execute(
+                "SELECT total_tokens, input_tokens, cache_read_tokens, cache_write_tokens, model, session_file "
+                "FROM messages ORDER BY timestamp DESC LIMIT 1"
+            ).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return {}
+    if not row:
+        return {}
+    total, inp, cache_read, cache_write, model, session_file = row
+    tokens = max(_as_int(total), _as_int(inp) + _as_int(cache_read) + _as_int(cache_write))
+    return {
+        "tokens": tokens,
+        "model": str(model or ""),
+        "session_file": str(session_file or ""),
+        "source": str(path),
+    }
+
+
 def read_omp_context(home: Path | None = None) -> dict[str, Any]:
     del home
     root = captain_home()
@@ -117,6 +154,11 @@ def read_omp_context(home: Path | None = None) -> dict[str, Any]:
                 window = int(found["window"])
             source = str(path)
             break
+    if tokens <= 0:
+        stats = _read_stats_db(root)
+        if stats.get("tokens"):
+            tokens = int(stats["tokens"])
+            source = str(stats.get("source") or "")
     window = window or 128000
     pct = round(tokens / window, 4) if window else 0.0
     return {
@@ -551,9 +593,52 @@ def results_today(home: Path) -> dict[str, Any]:
     return {"results": items, "count": len(items), "day": _today().isoformat()}
 
 
-def uptime_label(home: Path) -> str:
+def tmux_session_created(*, runner=None) -> int | None:
+    try:
+        from hermes_swarm import captain
+
+        if not captain.container_running(runner=runner):
+            return None
+        text = captain._exec(
+            ["tmux", "display-message", "-p", "-t", "captain-main", "#{session_created}"],
+            runner=runner,
+        )
+    except Exception:
+        return None
+    raw = (text or "").strip().splitlines()
+    if not raw:
+        return None
+    try:
+        epoch = int(raw[0].strip())
+    except ValueError:
+        return None
+    return epoch if epoch > 0 else None
+
+
+def ensure_started_at(home: Path, *, runner=None) -> str:
     state = load_state(home)
-    started = str(state.get("started_at") or "")
+    started = str(state.get("started_at") or "").strip()
+    if started:
+        return started
+    try:
+        from hermes_swarm.captain import captain_running
+
+        running = captain_running()
+    except Exception:
+        running = False
+    if not running:
+        return ""
+    epoch = tmux_session_created(runner=runner)
+    if not epoch:
+        return ""
+    started = datetime.fromtimestamp(epoch, timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    state["started_at"] = started
+    save_state(home, state)
+    return started
+
+
+def uptime_label(home: Path) -> str:
+    started = ensure_started_at(home)
     if not started:
         return "UP 0m"
     try:
@@ -573,10 +658,11 @@ def telemetry(home: Path) -> dict[str, Any]:
     today = costs.get("today") or {}
     tokens = int(today.get("input_tokens") or 0) + int(today.get("output_tokens") or 0)
     ctx = read_omp_context(home)
+    started = ensure_started_at(home)
     state = load_state(home)
     return {
         "uptime": uptime_label(home),
-        "started_at": state.get("started_at") or "",
+        "started_at": started or state.get("started_at") or "",
         "tokens_today": tokens,
         "context_tokens": ctx["context_tokens"],
         "context_window": ctx["context_window"],
