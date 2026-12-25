@@ -1443,6 +1443,9 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/secrets":
             self._secrets_get()
             return
+        if path == "/api/tools/creative-studio" or path.startswith("/api/tools/creative-studio/"):
+            self._creative_studio_get(path)
+            return
         if path == "/api/ui-reverse/BUILD.md":
             self._ui_reverse_download()
             return
@@ -1639,6 +1642,9 @@ class BotHandler(BaseHTTPRequestHandler):
             if path == "/api/secrets":
                 self._secrets_post()
                 return
+            if path == "/api/tools/creative-studio" or path.startswith("/api/tools/creative-studio/"):
+                self._creative_studio_post(path)
+                return
             if path == "/api/settings":
                 self._save_settings()
                 return
@@ -1772,6 +1778,9 @@ class BotHandler(BaseHTTPRequestHandler):
         if path.startswith("/api/secrets/"):
             self._secrets_delete(path.split("/", 3)[-1])
             return
+        if path.startswith("/api/tools/creative-studio/presets/"):
+            self._creative_studio_delete(path.rsplit("/", 1)[-1])
+            return
         self._send(404, b"not found", "text/plain")
 
     def do_OPTIONS(self) -> None:
@@ -1815,6 +1824,79 @@ class BotHandler(BaseHTTPRequestHandler):
             pass
         print(f"panel study reconcile {reason}", file=sys.stderr)
         return reason
+
+    def _creative_home(self) -> Path:
+        home = getattr(self, "hermes_home", None) or self.directory.hermes_home
+        if home is None:
+            raise BotUIError("creative studio home is not configured")
+        return Path(home)
+
+    def _creative_studio_get(self, path: str) -> None:
+        from hermes_swarm.creative_studio import CreativeStudioError, list_library, load_presets
+
+        try:
+            self._user()
+            home = self._creative_home()
+            query = parse_qs(urlparse(self.path).query)
+            if path == "/api/tools/creative-studio/library":
+                self._json(200, list_library(home, source=(query.get("source") or ["all"])[0], limit=int((query.get("limit") or ["40"])[0] or 40)))
+                return
+            if path == "/api/tools/creative-studio/presets":
+                self._json(200, {"presets": load_presets(home)})
+                return
+            self._json(404, {"error": "not found"})
+        except BotUIError as exc:
+            self._json(401 if "sign in" in str(exc) else 400, {"error": str(exc)})
+        except CreativeStudioError as exc:
+            self._json(400, {"error": str(exc)})
+        except ValueError:
+            self._json(400, {"error": "invalid query"})
+
+    def _creative_studio_post(self, path: str) -> None:
+        from hermes_swarm.creative_studio import CreativeStudioError, preview_image, process_batch, upsert_preset
+
+        try:
+            self._user()
+            home = self._creative_home()
+            body = self._read_json()
+            if path == "/api/tools/creative-studio/preview":
+                self._json(200, preview_image(home, str(body.get("media_path") or ""), body))
+                return
+            if path == "/api/tools/creative-studio/process":
+                paths = body.get("media_paths") if isinstance(body.get("media_paths"), list) else []
+                self._json(
+                    200,
+                    process_batch(
+                        home,
+                        media_paths=[str(item) for item in paths],
+                        source=str(body.get("source") or ""),
+                        latest=int(body.get("latest") or 0),
+                        params=body,
+                        preset_id=str(body.get("preset_id") or body.get("preset") or ""),
+                    ),
+                )
+                return
+            if path == "/api/tools/creative-studio/presets":
+                self._json(200, {"preset": upsert_preset(home, body), "ok": True})
+                return
+            self._json(404, {"error": "not found"})
+        except BotUIError as exc:
+            self._json(401 if "sign in" in str(exc) else 400, {"error": str(exc)})
+        except CreativeStudioError as exc:
+            self._json(400, {"error": str(exc)})
+        except json.JSONDecodeError:
+            self._json(400, {"error": "invalid JSON"})
+
+    def _creative_studio_delete(self, preset_id: str) -> None:
+        from hermes_swarm.creative_studio import CreativeStudioError, delete_preset
+
+        try:
+            self._user()
+            self._json(200, delete_preset(self._creative_home(), preset_id))
+        except BotUIError as exc:
+            self._json(401 if "sign in" in str(exc) else 400, {"error": str(exc)})
+        except CreativeStudioError as exc:
+            self._json(400, {"error": str(exc)})
 
     def _secrets_home(self) -> Path | None:
         home = getattr(self, "hermes_home", None) or self.directory.hermes_home
@@ -7275,6 +7357,15 @@ def _answer_agent_work(
 ) -> dict:
     """One turn for this agent. The panel shows the topic transcript and runs on an API session."""
     turn_started = time.time()
+    if home is not None:
+        try:
+            from hermes_swarm.creative_studio import maybe_chat_reply
+
+            studio_reply = maybe_chat_reply(home, agent.id, message)
+        except Exception:
+            studio_reply = ""
+        if studio_reply:
+            return {"model": "creative-studio", "reply": studio_reply, "session": session_key or agent.id}
     from hermes_swarm.agent_models import load_agent_models
     from hermes_swarm.hermes_transcript import (
         SKIP_PROFILES,

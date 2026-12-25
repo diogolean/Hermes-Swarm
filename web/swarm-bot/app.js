@@ -3435,6 +3435,8 @@ function showChat() {
   $("connections").hidden = true;
   $("settings").hidden = true;
   $("skills-page").hidden = true;
+  if ($("creative-studio")) $("creative-studio").hidden = true;
+  document.body.classList.remove("creative-studio-open");
   $("captains").hidden = true;
   if ($("global-cmd")) $("global-cmd").hidden = true;
   setGlobalTermActive(false);
@@ -7134,6 +7136,7 @@ async function openSettings() {
   if ($("global-cmd")) $("global-cmd").hidden = true;
   setGlobalTermActive(false);
   $("skills-page").hidden = true;
+  if ($("creative-studio")) $("creative-studio").hidden = true;
   stopCaptains();
   leaveCaptainChrome();
   $("settings").hidden = false;
@@ -12141,4 +12144,162 @@ if ($("creative-stage")) $("creative-stage").addEventListener("click", async () 
   } catch (err) {
     $("paid-media-error").textContent = err.message;
   }
+});
+
+let studioSelected = new Set();
+let studioSource = "all";
+let studioPreviewTimer = 0;
+let studioLastOutput = "";
+
+function studioParams() {
+  return {
+    strip_metadata: Boolean($("studio-strip") && $("studio-strip").checked),
+    blur_radius: Number(($("studio-blur") && $("studio-blur").value) || 0),
+    blur_mode: ($("studio-blur-mode") && $("studio-blur-mode").value) || "full",
+    play_button: Boolean($("studio-play") && $("studio-play").checked),
+    play_size_pct: Number(($("studio-play-size") && $("studio-play-size").value) || 22),
+    play_style: ($("studio-play-style") && $("studio-play-style").value) || "glass",
+    play_opacity: Number(($("studio-opacity") && $("studio-opacity").value) || 90),
+    duration_badge: ($("studio-badge") && $("studio-badge").value) || "",
+    output_format: "jpg",
+    preset_id: ($("studio-preset") && $("studio-preset").value) || "",
+  };
+}
+
+function applyStudioPreset(preset) {
+  if (!preset) return;
+  if ($("studio-strip")) $("studio-strip").checked = preset.strip_metadata !== false;
+  if ($("studio-blur")) $("studio-blur").value = preset.blur_radius || 0;
+  if ($("studio-blur-val")) $("studio-blur-val").textContent = String(preset.blur_radius || 0);
+  if ($("studio-blur-mode")) $("studio-blur-mode").value = preset.blur_mode || "full";
+  if ($("studio-play")) $("studio-play").checked = Boolean(preset.play_button);
+  if ($("studio-play-size")) $("studio-play-size").value = preset.play_size_pct || 22;
+  if ($("studio-play-size-val")) $("studio-play-size-val").textContent = String(preset.play_size_pct || 22);
+  if ($("studio-play-style")) $("studio-play-style").value = preset.play_style || "glass";
+  if ($("studio-opacity")) $("studio-opacity").value = preset.play_opacity || 90;
+  if ($("studio-opacity-val")) $("studio-opacity-val").textContent = String(preset.play_opacity || 90);
+  if ($("studio-badge")) $("studio-badge").value = preset.duration_badge || "";
+}
+
+async function loadStudioPresets() {
+  const data = await api("/api/tools/creative-studio/presets");
+  const select = $("studio-preset");
+  if (!select) return data.presets || [];
+  select.innerHTML = `<option value="">Custom</option>` + (data.presets || []).map((row) => `<option value="${escapeHtml(row.id)}">${escapeHtml(row.name || row.id)}</option>`).join("");
+  return data.presets || [];
+}
+
+async function loadStudioLibrary() {
+  const grid = $("studio-grid");
+  if (!grid) return;
+  const data = await api(`/api/tools/creative-studio/library?source=${encodeURIComponent(studioSource)}&limit=40`);
+  const rows = data.images || [];
+  if (!rows.length) {
+    grid.innerHTML = "<p class='hint'>No images in this source yet.</p>";
+    return;
+  }
+  grid.innerHTML = rows.map((row) => `<button type="button" data-studio-path="${escapeHtml(row.path)}" class="${studioSelected.has(row.path) ? "is-active" : ""}"><img src="${escapeHtml(row.preview_url)}" alt=""><span>${escapeHtml(row.filename)}</span></button>`).join("");
+}
+
+async function refreshStudioPreview() {
+  const first = [...studioSelected][0];
+  if (!first || !$("studio-preview-img")) return;
+  try {
+    const data = await api("/api/tools/creative-studio/preview", { method: "POST", body: JSON.stringify({ media_path: first, ...studioParams() }) });
+    $("studio-preview-img").src = data.preview || "";
+    if ($("studio-error")) $("studio-error").textContent = "";
+  } catch (err) {
+    if ($("studio-error")) $("studio-error").textContent = err.message;
+  }
+}
+
+function scheduleStudioPreview() {
+  window.clearTimeout(studioPreviewTimer);
+  studioPreviewTimer = window.setTimeout(() => refreshStudioPreview().catch(() => {}), 180);
+}
+
+async function openCreativeStudio() {
+  showChatChrome(false);
+  $("connections").hidden = true;
+  $("settings").hidden = true;
+  $("skills-page").hidden = true;
+  $("captains").hidden = true;
+  if ($("paid-media")) $("paid-media").hidden = true;
+  if ($("global-cmd")) $("global-cmd").hidden = true;
+  $("creative-studio").hidden = false;
+  document.body.classList.add("creative-studio-open");
+  $("agent-name").textContent = "Creative Studio";
+  $("sidebar").classList.remove("is-open");
+  if ($("info-panel")) $("info-panel").hidden = true;
+  $("app")?.classList.remove("has-info");
+  try {
+    await loadStudioPresets();
+    await loadStudioLibrary();
+  } catch (err) {
+    if ($("studio-error")) $("studio-error").textContent = err.message;
+  }
+}
+
+if ($("open-tools")) $("open-tools").addEventListener("click", () => openCreativeStudio().catch(() => {}));
+if ($("paid-media-studio")) $("paid-media-studio").addEventListener("click", () => openCreativeStudio().catch(() => {}));
+if ($("studio-grid")) $("studio-grid").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-studio-path]");
+  if (!button) return;
+  const path = button.dataset.studioPath;
+  if (studioSelected.has(path)) studioSelected.delete(path);
+  else studioSelected.add(path);
+  button.classList.toggle("is-active", studioSelected.has(path));
+  scheduleStudioPreview();
+});
+document.querySelectorAll("[data-studio-source]").forEach((button) => {
+  button.addEventListener("click", async () => {
+    studioSource = button.dataset.studioSource || "all";
+    document.querySelectorAll("[data-studio-source]").forEach((item) => item.classList.toggle("is-active", item === button));
+    await loadStudioLibrary();
+  });
+});
+["studio-strip", "studio-blur", "studio-blur-mode", "studio-play", "studio-play-size", "studio-play-style", "studio-opacity", "studio-badge"].forEach((id) => {
+  const node = $(id);
+  if (!node) return;
+  node.addEventListener("input", () => {
+    if ($("studio-blur-val") && $("studio-blur")) $("studio-blur-val").textContent = $("studio-blur").value;
+    if ($("studio-play-size-val") && $("studio-play-size")) $("studio-play-size-val").textContent = $("studio-play-size").value;
+    if ($("studio-opacity-val") && $("studio-opacity")) $("studio-opacity-val").textContent = $("studio-opacity").value;
+    scheduleStudioPreview();
+  });
+});
+if ($("studio-preset")) $("studio-preset").addEventListener("change", async () => {
+  const presets = await loadStudioPresets();
+  const chosen = presets.find((row) => row.id === $("studio-preset").value);
+  applyStudioPreset(chosen);
+  scheduleStudioPreview();
+});
+if ($("studio-save-preset")) $("studio-save-preset").addEventListener("click", async () => {
+  const name = window.prompt("Preset name", "Custom preset");
+  if (!name) return;
+  try {
+    await api("/api/tools/creative-studio/presets", { method: "POST", body: JSON.stringify({ name, ...studioParams() }) });
+    await loadStudioPresets();
+  } catch (err) {
+    $("studio-error").textContent = err.message;
+  }
+});
+if ($("studio-process")) $("studio-process").addEventListener("click", async () => {
+  try {
+    const data = await api("/api/tools/creative-studio/process", { method: "POST", body: JSON.stringify({ media_paths: [...studioSelected], ...studioParams() }) });
+    studioLastOutput = ((data.outputs || [])[0] || {}).path || "";
+    $("studio-outputs").innerHTML = (data.outputs || []).map((row) => `<div>${escapeHtml(row.path)}</div>`).join("");
+    studioSource = "processed";
+    await loadStudioLibrary();
+  } catch (err) {
+    $("studio-error").textContent = err.message;
+  }
+});
+if ($("studio-send-paid")) $("studio-send-paid").addEventListener("click", async () => {
+  const path = studioLastOutput || [...studioSelected][0] || "";
+  await selectAgent("paid-media-expert");
+  const card = $("paid-media-creative");
+  if (card) card.hidden = false;
+  await loadCreativeLibrary();
+  selectedCreativePath = path;
 });

@@ -7,6 +7,7 @@ failure. Service restarts stay pending until the operator approves them.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import py_compile
@@ -156,8 +157,97 @@ def compile_python(path: Path) -> None:
         raise RepairError(f"python syntax check failed: {exc.msg}") from exc
 
 
-def apply_text(path: Path, text: str, *, home: Path | None = None, root: Path | None = None) -> dict[str, Any]:
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    if not path.is_file():
+        return ""
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def repair_max_age_seconds() -> int:
+    raw = os.environ.get("REPAIR_MAX_AGE_SECONDS", "900").strip()
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return 900
+
+
+def request_created_at(request: dict[str, Any], request_path: Path | None = None) -> float:
+    for key in ("created_at", "timestamp", "mtime"):
+        raw = request.get(key)
+        if isinstance(raw, (int, float)) and raw > 0:
+            return float(raw)
+        if isinstance(raw, str) and raw.strip():
+            text = raw.strip()
+            try:
+                return float(text)
+            except ValueError:
+                pass
+            try:
+                stamp = datetime.fromisoformat(text.replace("Z", "+00:00"))
+                return stamp.timestamp()
+            except ValueError:
+                pass
+    if request_path is not None and request_path.exists():
+        return request_path.stat().st_mtime
+    return time.time()
+
+
+def apply_guard_reason(
+    request: dict[str, Any],
+    *,
+    home: Path | None = None,
+    root: Path | None = None,
+    request_path: Path | None = None,
+    now: float | None = None,
+) -> str:
+    """Return a reject reason, or empty if the apply request is still fresh."""
+    created = request_created_at(request, request_path)
+    current = time.time() if now is None else now
+    if current - created > repair_max_age_seconds():
+        return "expired_request"
+    path_text = str(request.get("path") or "")
+    if not path_text:
+        return ""
+    try:
+        target = resolve_allowed(path_text, home=home, root=root)
+    except RepairError:
+        return ""
+    if target.is_file() and target.stat().st_mtime > created + 0.001:
+        return "target_newer_than_request"
+    expected = str(request.get("expected_sha256") or "").strip().lower()
+    if expected:
+        actual = file_sha256(target)
+        if actual != expected:
+            return "stale_sha256"
+    return ""
+
+
+def reject_inbox_request(path: Path, reason: str, *, home: Path) -> dict[str, Any]:
+    rejected = home / "swarm-bot" / "repair-inbox" / "rejected"
+    rejected.mkdir(parents=True, exist_ok=True)
+    dest = rejected / path.name
+    if dest.exists():
+        dest = rejected / f"{path.stem}-{int(time.time() * 1000)}{path.suffix}"
+    path.replace(dest)
+    return {"ok": False, "rejected": True, "reason": reason, "path": str(dest)}
+
+
+def apply_text(
+    path: Path,
+    text: str,
+    *,
+    home: Path | None = None,
+    root: Path | None = None,
+    expected_sha256: str = "",
+) -> dict[str, Any]:
     target = resolve_allowed(path, home=home, root=root)
+    wanted = (expected_sha256 or "").strip().lower()
+    if wanted and file_sha256(target) != wanted:
+        raise RepairError("stale_sha256")
     backup = backup_file(target)
     previous = target.read_text(encoding="utf-8") if target.is_file() else None
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -248,16 +338,26 @@ def process_inbox(home: Path, *, root: Path | None = None) -> list[dict[str, Any
     if not inbox.is_dir():
         return []
     done.mkdir(parents=True, exist_ok=True)
+    (inbox / "rejected").mkdir(parents=True, exist_ok=True)
     results = []
     for path in sorted(inbox.glob("*.json")):
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             payload = {"op": ""}
+        request = payload if isinstance(payload, dict) else {}
+        if str(request.get("op") or "") == "apply":
+            reason = apply_guard_reason(request, home=home, root=root, request_path=path)
+            if reason:
+                results.append(reject_inbox_request(path, reason, home=home))
+                continue
         try:
-            result = dispatch(payload if isinstance(payload, dict) else {}, home=home, root=root)
+            result = dispatch(request, home=home, root=root)
         except RepairError as exc:
             result = {"ok": False, "error": str(exc)}
+            if str(exc) in {"stale_sha256", "target_newer_than_request", "expired_request"}:
+                results.append(reject_inbox_request(path, str(exc), home=home))
+                continue
         results.append(result)
         path.replace(done / path.name)
     return results
@@ -286,11 +386,15 @@ def dispatch(request: dict[str, Any], *, home: Path | None = None, root: Path | 
         names = request.get("tests") if isinstance(request.get("tests"), list) else None
         return run_allowed_tests([str(item) for item in names] if names else None, root=checkout)
     if op == "apply":
+        reason = apply_guard_reason(request, home=data_home, root=checkout)
+        if reason:
+            raise RepairError(reason)
         return apply_text(
             Path(str(request.get("path") or "")),
             str(request.get("text") or ""),
             home=data_home,
             root=checkout,
+            expected_sha256=str(request.get("expected_sha256") or ""),
         )
     if op == "restore":
         return restore_backup(
@@ -366,6 +470,16 @@ def _latest_backup_for(filename: str) -> Path | None:
 def inbox_request(home: Path, payload: dict[str, Any]) -> Path:
     folder = home / "swarm-bot" / "repair-inbox"
     folder.mkdir(parents=True, exist_ok=True)
+    body = dict(payload)
+    if str(body.get("op") or "") == "apply":
+        body.setdefault("created_at", datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        target_text = str(body.get("path") or "")
+        if target_text and not body.get("expected_sha256"):
+            try:
+                target = resolve_allowed(target_text, home=home)
+                body["expected_sha256"] = file_sha256(target)
+            except RepairError:
+                body["expected_sha256"] = ""
     path = folder / f"{int(time.time() * 1000)}.json"
-    path.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    path.write_text(json.dumps(body) + "\n", encoding="utf-8")
     return path

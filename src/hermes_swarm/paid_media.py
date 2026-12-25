@@ -204,9 +204,34 @@ def ensure_runtime(home: Path | None = None) -> Path:
     return folder
 
 
+def _profile_owner() -> tuple[int, int]:
+    try:
+        uid = int(os.environ.get("HERMES_PROFILE_UID", "10000"))
+    except ValueError:
+        uid = 10000
+    try:
+        gid = int(os.environ.get("HERMES_PROFILE_GID", "10000"))
+    except ValueError:
+        gid = 10000
+    return uid, gid
+
+
+def _chown_profile_tree(dest: Path) -> None:
+    if os.geteuid() != 0:
+        return
+    uid, gid = _profile_owner()
+    paths = [dest, *dest.rglob("*")]
+    for path in paths:
+        try:
+            os.chown(path, uid, gid)
+        except OSError:
+            pass
+
+
 def _ensure_profile(home: Path) -> None:
     dest = home / "profiles" / AGENT_ID
     if (dest / "SOUL.md").is_file() or (dest / "config.yaml").is_file():
+        _chown_profile_tree(dest)
         return
     try:
         from hermes_swarm.paths import profiles_dir
@@ -217,6 +242,7 @@ def _ensure_profile(home: Path) -> None:
     if not source.is_dir():
         dest.mkdir(parents=True, exist_ok=True)
         (dest / "SOUL.md").write_text("# Paid Media Expert\n\nShadow-mode paid media specialist.\n", encoding="utf-8")
+        _chown_profile_tree(dest)
         return
     dest.mkdir(parents=True, exist_ok=True)
     for item in source.rglob("*"):
@@ -227,6 +253,7 @@ def _ensure_profile(home: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         if not target.exists():
             target.write_bytes(item.read_bytes())
+    _chown_profile_tree(dest)
 
 
 def _read_env_file(name: str, path: Path) -> str:

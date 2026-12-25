@@ -12,7 +12,7 @@
   <link rel="icon" href="/icon-192.png" sizes="192x192">
   <link rel="icon" href="/icon-512.png" sizes="512x512">
   <link rel="apple-touch-icon" href="/icon-192.png">
-  <link rel="stylesheet" href="/app.css?v=20261225-vault">
+  <link rel="stylesheet" href="/app.css?v=20261225-studio">
   <link rel="stylesheet" href="/vendor/xterm/xterm.css">
 </head>
 <body>
@@ -67,6 +67,9 @@
         </button>
         <button id="open-global-cmd" class="foot-btn" type="button" aria-label="Global Terminal" title="Global Terminal">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7.5 9.5 12 5 16.5M12 16.5h7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <button id="open-tools" class="foot-btn" type="button" aria-label="Tools" title="Tools">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17v3h3l5.3-5.3a4 4 0 0 0 5.4-5.4l-2.1 2.1-1.9-1.9 2-2.2Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
         </button>
         <button id="open-skills" class="foot-btn" type="button" aria-label="Skills" title="Skills">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5h7.5L19 9v10.5H7V4.5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M14.5 4.5V9H19M9.5 12.5h5M9.5 15.5h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
@@ -204,6 +207,7 @@
               </select>
             </label>
             <button type="button" id="creative-stage">Stage Test Ad (Shadow)</button>
+            <button type="button" id="paid-media-studio">Creative Studio</button>
           </section>
           <div class="paid-media-grid">
             <section class="paid-media-card">
@@ -497,6 +501,58 @@
         </section>
         <p id="skills-error" class="error"></p>
       </section>
+      <section id="creative-studio" class="creative-studio" hidden>
+        <div class="studio-head">
+          <h3>Creative Studio</h3>
+          <p class="hint">Strip metadata, blur, and add a play overlay. Originals stay untouched. Outputs go to media/processed/.</p>
+        </div>
+        <div class="studio-layout">
+          <div class="studio-library">
+            <div class="studio-filters" role="tablist">
+              <button type="button" data-studio-source="all" class="is-active">All</button>
+              <button type="button" data-studio-source="runpod-expert">RunPod Expert</button>
+              <button type="button" data-studio-source="civitai-expert">Civitai Expert</button>
+              <button type="button" data-studio-source="processed">Processed</button>
+            </div>
+            <div id="studio-grid" class="studio-grid"></div>
+          </div>
+          <div class="studio-controls">
+            <label>Preset <select id="studio-preset"></select></label>
+            <button type="button" id="studio-save-preset">Save Preset</button>
+            <label class="check"><input id="studio-strip" type="checkbox" checked> Strip Metadata</label>
+            <label>Blur Radius <input id="studio-blur" type="range" min="0" max="30" step="1" value="0"> <span id="studio-blur-val">0</span></label>
+            <label>Blur Mode
+              <select id="studio-blur-mode">
+                <option value="full">full</option>
+                <option value="edges">edges</option>
+                <option value="center_focus">center_focus</option>
+              </select>
+            </label>
+            <label class="check"><input id="studio-play" type="checkbox"> Play Button</label>
+            <label>Play Size <input id="studio-play-size" type="range" min="10" max="45" value="22"> <span id="studio-play-size-val">22</span></label>
+            <label>Play Style
+              <select id="studio-play-style">
+                <option value="glass">glass</option>
+                <option value="minimal_white">minimal_white</option>
+                <option value="video_red">video_red</option>
+                <option value="dark_circle">dark_circle</option>
+              </select>
+            </label>
+            <label>Opacity <input id="studio-opacity" type="range" min="30" max="100" value="90"> <span id="studio-opacity-val">90</span></label>
+            <label>Duration Badge <input id="studio-badge" placeholder="0:42"></label>
+            <div class="studio-actions">
+              <button type="button" id="studio-process">Process Batch</button>
+              <button type="button" id="studio-send-paid">Send to Paid Media Expert</button>
+            </div>
+            <p id="studio-error" class="error"></p>
+          </div>
+          <div class="studio-preview">
+            <h4>Live Preview</h4>
+            <img id="studio-preview-img" alt="Live preview">
+            <div id="studio-outputs" class="studio-outputs"></div>
+          </div>
+        </div>
+      </section>
       <section id="captains" class="cockpit-page" hidden>
         <div class="captain-head" id="captain-topbar">
           <div class="captain-status">
@@ -696,6 +752,6 @@
   <script src="/vendor/xterm/xterm.js"></script>
   <script src="/vendor/xterm/addon-fit.js"></script>
   <script src="/intake.js?v=20251215-steer"></script>
-  <script src="/app.js?v=20261225-vault"></script>
+  <script src="/app.js?v=20261225-studio"></script>
 </body>
 </html>

@@ -12,3 +12,4 @@ Rules:
 - Never ask for, print, or repeat Meta tokens or other secrets.
 - Compare recommendations side-by-side with the current Grok Bot when the operator is validating isolated test campaigns.
 - Reply in English.
+- For image cleanup, use the creative-processor skill / Creative Studio. Never overwrite original media files.
