@@ -11,6 +11,7 @@ import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
+from zoneinfo import ZoneInfo
 
 from hermes_swarm.usage_store import _connect, _db_path
 
@@ -19,12 +20,24 @@ DEFAULT_WORKSPACE_ROOT = "/srv/hermes/captain-workspaces"
 _DATE = "%Y-%m-%d"
 
 
+def herdz_tz() -> ZoneInfo:
+    name = (os.environ.get("HERDZ_TZ") or "America/Sao_Paulo").strip() or "America/Sao_Paulo"
+    try:
+        return ZoneInfo(name)
+    except Exception:
+        return ZoneInfo("America/Sao_Paulo")
+
+
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _now() -> datetime:
+    return datetime.now(herdz_tz())
+
+
 def _today() -> date:
-    return _utc_now().date()
+    return _now().date()
 
 
 def parse_day(value: str) -> date:
@@ -50,7 +63,7 @@ def _day_of(ts: str) -> date | None:
             return None
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
-    return moment.astimezone(timezone.utc).date()
+    return moment.astimezone(herdz_tz()).date()
 
 
 def _as_float(value: Any) -> float:

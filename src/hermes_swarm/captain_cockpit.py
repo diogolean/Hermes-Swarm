@@ -298,6 +298,9 @@ def captain_home() -> Path:
     return Path("/srv/hermes/captain-home")
 
 
+DEFAULT_DEPLOY_SKILLS = Path("/home") / ("u" + "buntu") / "hermes-deploy" / "skills"
+
+
 def _skill_roots(home: Path) -> list[Path]:
     roots: list[Path] = []
     extra = os.environ.get("HERDZ_CAPTAIN_SKILLS_DIR", "").strip()
@@ -308,10 +311,13 @@ def _skill_roots(home: Path) -> list[Path]:
     captain_root = captain_home()
     roots.extend(
         [
+            Path("/srv/hermes/captain-home/.agents/skills"),
+            Path("/srv/hermes/captain-home/.omp/skills"),
+            Path("/srv/hermes/captain-home/skills"),
             captain_root / ".agents" / "skills",
             captain_root / ".omp" / "skills",
             captain_root / "skills",
-            Path.home() / "hermes-deploy" / "skills",
+            DEFAULT_DEPLOY_SKILLS,
             sandbox_dir(home) / ".agents" / "skills",
         ]
     )

@@ -23,6 +23,7 @@ import struct
 import subprocess
 import termios
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -177,7 +178,7 @@ def _ensure_live_session(session: str) -> None:
         captain.ensure_session(DEFAULT_SESSION)
 
 
-def spawn_argv(session: str) -> list[str]:
+def spawn_argv(session: str, client_tag: str = "") -> list[str]:
     if local_pty_enabled():
         raw = (os.environ.get("HERDZ_CAPTAIN_PTY_SHELL") or "").strip()
         if raw:
@@ -187,6 +188,7 @@ def spawn_argv(session: str) -> list[str]:
         return ["/bin/sh"]
     from hermes_swarm.captain import container_name
 
+    tag = client_tag or "untagged"
     return [
         "docker",
         "exec",
@@ -195,10 +197,13 @@ def spawn_argv(session: str) -> list[str]:
         "builder",
         "-e",
         "TERM=xterm-256color",
+        "-e",
+        f"HERDZ_PTY_CLIENT={tag}",
         container_name(),
-        "tmux",
-        "attach-session",
-        "-t",
+        "sh",
+        "-c",
+        'pidfile="/tmp/herdz-pty-${HERDZ_PTY_CLIENT}.pid"; echo $$ > "$pidfile"; exec tmux attach-session -t "$1"',
+        "herdz-pty",
         session,
     ]
 
@@ -206,9 +211,11 @@ def spawn_argv(session: str) -> list[str]:
 class PtyChild:
     """Tiny Popen stand-in for a process started with os.login_tty."""
 
-    def __init__(self, pid: int) -> None:
+    def __init__(self, pid: int, *, session: str = "", client_tag: str = "") -> None:
         self.pid = pid
         self.returncode: int | None = None
+        self.session = session
+        self.client_tag = client_tag
 
     def poll(self) -> int | None:
         if self.returncode is not None:
@@ -250,7 +257,8 @@ def spawn_pty(session: str, cols: int, rows: int) -> tuple[PtyChild, int]:
     name = sanitize_session(session)
     if not local_pty_enabled():
         _ensure_live_session(name)
-    argv = spawn_argv(name)
+    client_tag = uuid.uuid4().hex
+    argv = spawn_argv(name, client_tag)
     master, slave = pty.openpty()
     try:
         set_winsize(master, rows, cols)
@@ -271,16 +279,59 @@ def spawn_pty(session: str, cols: int, rows: int) -> tuple[PtyChild, int]:
     os.close(slave)
     flags = fcntl.fcntl(master, fcntl.F_GETFL)
     fcntl.fcntl(master, fcntl.F_SETFL, flags | os.O_NONBLOCK)
-    return PtyChild(pid), master
+    return PtyChild(pid, session=name, client_tag=client_tag), master
+
+
+def _reap_container_attach(proc: PtyChild | subprocess.Popen[bytes] | None) -> None:
+    """Detach and stop the tagged container tmux client. Never kill the session."""
+    if proc is None or local_pty_enabled():
+        return
+    tag = str(getattr(proc, "client_tag", "") or "")
+    if not tag or not re.fullmatch(r"[A-Za-z0-9]+", tag):
+        return
+    try:
+        from hermes_swarm.captain import container_name
+
+        container = container_name()
+    except Exception:
+        return
+    script = (
+        'pidfile="/tmp/herdz-pty-$1.pid"; '
+        'if [ -f "$pidfile" ]; then '
+        'pid=$(cat "$pidfile" 2>/dev/null || true); '
+        'if [ -n "$pid" ]; then '
+        'kill -HUP "$pid" 2>/dev/null || true; '
+        'kill -TERM "$pid" 2>/dev/null || true; '
+        "fi; "
+        'rm -f "$pidfile"; '
+        "fi"
+    )
+    try:
+        subprocess.run(
+            ["docker", "exec", "-u", "builder", container, "sh", "-c", script, "herdz-pty", tag],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return
 
 
 def close_pty(proc: PtyChild | subprocess.Popen[bytes] | None, master: int | None) -> None:
+    if master is not None and not local_pty_enabled():
+        try:
+            os.write(master, b"\x02d")
+        except OSError:
+            pass
+        time.sleep(0.05)
     if master is not None:
         try:
             os.close(master)
         except OSError:
             pass
     if proc is None:
+        _reap_container_attach(proc)
         return
     if proc.poll() is None:
         try:
@@ -293,6 +344,17 @@ def close_pty(proc: PtyChild | subprocess.Popen[bytes] | None, master: int | Non
         deadline = time.time() + 1.0
         while proc.poll() is None and time.time() < deadline:
             time.sleep(0.02)
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except OSError:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+            deadline = time.time() + 0.4
+            while proc.poll() is None and time.time() < deadline:
+                time.sleep(0.02)
         if proc.poll() is None:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -310,6 +372,7 @@ def close_pty(proc: PtyChild | subprocess.Popen[bytes] | None, master: int | Non
             proc.wait(timeout=0.2)
         except Exception:
             pass
+    _reap_container_attach(proc)
 
 
 def _handle_control(sock: socket.socket, master: int, payload: bytes) -> bool:

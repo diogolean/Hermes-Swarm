@@ -8,6 +8,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from hermes_swarm.bot_ui import AgentDirectory, make_server
 from hermes_swarm.costs import DEFAULT_WORKSPACE_ROOT, filter_logs, ingest_captain_spend, logs_csv, summarize, workspace_roots
@@ -20,7 +21,8 @@ def _stamp(days_ago: int = 0) -> str:
 
 
 def _day(days_ago: int = 0) -> str:
-    return (datetime.now(timezone.utc) - timedelta(days=days_ago)).date().isoformat()
+    now = datetime.now(ZoneInfo("America/Sao_Paulo"))
+    return (now - timedelta(days=days_ago)).date().isoformat()
 
 
 def test_default_workspace_root_is_live_vps_path(monkeypatch):
@@ -195,6 +197,35 @@ def test_cost_api_summary_logs_and_csv(tmp_path: Path, monkeypatch):
         call("/api/costs/summary")
     finally:
         server.shutdown()
+
+
+def test_today_counts_utc_nextday_still_on_sao_paulo_evening(tmp_path: Path, monkeypatch):
+    home = tmp_path / "hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERDZ_TZ", "America/Sao_Paulo")
+    monkeypatch.setenv("HERDZ_CAPTAIN_WORKSPACES", str(tmp_path / "none"))
+    monkeypatch.setenv("HERDZ_CAPTAIN_WORKSPACE_ROOT", str(tmp_path / "missing-root"))
+    frozen = datetime(2026, 12, 25, 0, 10, tzinfo=timezone.utc).astimezone(ZoneInfo("America/Sao_Paulo"))
+    monkeypatch.setattr("hermes_swarm.costs._now", lambda: frozen)
+    record_event(
+        home,
+        {
+            "ts": "2026-12-25T00:05:00Z",
+            "agent": "developer",
+            "served_model": "deepseek-flash",
+            "cost_usd": 0.22,
+            "prompt_tokens": 10,
+            "completion_tokens": 2,
+        },
+    )
+    summary = summarize(home)
+    assert frozen.date().isoformat() == "2026-12-24"
+    assert summary["today"]["cost_usd"] == 0.22
+    logs = filter_logs(home, start="2026-12-24", end="2026-12-24", source="agent")
+    assert logs["count"] == 1
+    assert logs["totals"]["cost_usd"] == 0.22
+    next_day = filter_logs(home, start="2026-12-25", end="2026-12-25", source="agent")
+    assert next_day["count"] == 0
 
 
 def test_cost_api_requires_login(tmp_path: Path):

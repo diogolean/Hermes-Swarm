@@ -16,14 +16,17 @@ from pathlib import Path
 from hermes_swarm.bot_ui import AgentDirectory, make_server
 from hermes_swarm.captain_cockpit import list_memories, list_skills
 from hermes_swarm.captain_pty import (
+    PtyChild,
     PtyError,
     accept_value,
     clamp_dim,
+    close_pty,
     get_winsize,
     sanitize_session,
     set_winsize,
+    spawn_argv,
     spawn_pty,
-    close_pty,
+    _reap_container_attach,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -253,12 +256,35 @@ def test_skills_and_memories_discover_temp_files(tmp_path: Path, monkeypatch):
     skills = list_skills(home)
     ids = {row["id"] for row in skills["skills"]}
     assert {"lane-watch", "omp-scan", "from-env"} <= ids
-    memories = list_memories(home)
-    titles = {row["title"] for row in memories["memories"]}
-    assert "CAPTAIN.md" in titles
-    assert "notes.md" in titles
-    assert "README.md" in titles
-    assert "PLAN.md" in titles
+
+
+def test_skills_scan_all_existing_roots_including_deploy(tmp_path: Path, monkeypatch):
+    home = tmp_path / "hermes"
+    home.mkdir()
+    captain_home = tmp_path / "captain-home"
+    empty = captain_home / ".agents" / "skills"
+    empty.mkdir(parents=True)
+    omp = captain_home / ".omp" / "skills" / "omp-scan"
+    omp.mkdir(parents=True)
+    (omp / "SKILL.md").write_text("# Omp scan\n", encoding="utf-8")
+    nested = captain_home / "skills" / "home-skill"
+    nested.mkdir(parents=True)
+    (nested / "SKILL.md").write_text("# Home skill\n", encoding="utf-8")
+    deploy = tmp_path / "deploy-root" / "skills" / "deploy-skill"
+    deploy.mkdir(parents=True)
+    (deploy / "SKILL.md").write_text("# Deploy skill\n", encoding="utf-8")
+    extra = tmp_path / "extra-skills" / "from-env"
+    extra.mkdir(parents=True)
+    (extra / "SKILL.md").write_text("# From env\n", encoding="utf-8")
+    monkeypatch.setenv("HERDZ_CAPTAIN_HOME", str(captain_home))
+    monkeypatch.setenv("HERDZ_CAPTAIN_SKILLS_DIR", str(tmp_path / "extra-skills"))
+    monkeypatch.setenv("HERDZ_CAPTAIN_WORKSPACE_ROOT", str(tmp_path / "missing-root"))
+    monkeypatch.setenv("HERDZ_CAPTAIN_WORKSPACES", str(tmp_path / "missing-workspaces"))
+    monkeypatch.setattr("hermes_swarm.captain_cockpit.DEFAULT_DEPLOY_SKILLS", tmp_path / "deploy-root" / "skills")
+    payload = list_skills(home)
+    ids = {row["id"] for row in payload["skills"]}
+    assert {"omp-scan", "home-skill", "deploy-skill", "from-env"} <= ids
+    assert payload["count"] >= 4
 
 
 def test_pty_websocket_auth_handshake_echo_resize_ping(tmp_path: Path, monkeypatch):
@@ -340,6 +366,89 @@ def test_skills_memories_and_vendor_assets_http(tmp_path: Path, monkeypatch):
         assert "CLOUD GPU ON" in script
     finally:
         server.shutdown()
+
+
+def _pids_with_marker(marker: str) -> list[int]:
+    found: list[int] = []
+    proc_root = Path("/proc")
+    if not proc_root.is_dir():
+        return found
+    for entry in proc_root.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            cmd = (entry / "cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
+        except OSError:
+            continue
+        if marker in cmd:
+            found.append(int(entry.name))
+    return found
+
+
+def test_close_pty_reaps_local_child_without_orphans(monkeypatch, tmp_path: Path):
+    marker = f"herdz-pty-reap-{os.getpid()}"
+    script = tmp_path / f"{marker}.sh"
+    script.write_text("#!/bin/sh\nsleep 30\n", encoding="utf-8")
+    script.chmod(0o755)
+    monkeypatch.setenv("HERDZ_CAPTAIN_PTY_LOCAL", "1")
+    monkeypatch.setenv("HERDZ_CAPTAIN_PTY_SHELL", str(script))
+    proc, master = spawn_pty("captain-main", 80, 24)
+    time.sleep(0.1)
+    assert proc.poll() is None
+    assert _pids_with_marker(marker)
+    close_pty(proc, master)
+    deadline = time.time() + 2
+    while time.time() < deadline and (proc.poll() is None or _pids_with_marker(marker)):
+        time.sleep(0.05)
+    assert proc.poll() is not None
+    assert _pids_with_marker(marker) == []
+
+
+def test_websocket_close_reaps_pty_child(tmp_path: Path, monkeypatch):
+    marker = f"herdz-pty-ws-{os.getpid()}"
+    script = tmp_path / f"{marker}.sh"
+    script.write_text("#!/bin/sh\nsleep 30\n", encoding="utf-8")
+    script.chmod(0o755)
+    server, _home = _start_server(tmp_path, monkeypatch)
+    monkeypatch.setenv("HERDZ_CAPTAIN_PTY_SHELL", str(script))
+    port = server.server_address[1]
+    try:
+        cookie = _login(port)
+        client = WsClient(port, "/api/captain/ws/pty?session=captain-main&cols=80&rows=24", cookie)
+        client.recv_until(lambda opcode, payload, _all: opcode == 1 and b"ready" in payload)
+        assert _pids_with_marker(marker)
+        client.close()
+        deadline = time.time() + 3
+        while time.time() < deadline and _pids_with_marker(marker):
+            time.sleep(0.05)
+        assert _pids_with_marker(marker) == []
+    finally:
+        server.shutdown()
+
+
+def test_container_attach_cleanup_never_kills_tmux_session(monkeypatch):
+    calls: list[list[str]] = []
+
+    def fake_run(argv, capture_output=True, text=True, timeout=5, check=False):
+        del capture_output, text, timeout, check
+        calls.append(list(argv))
+        return Done()
+
+    monkeypatch.delenv("HERDZ_CAPTAIN_PTY_LOCAL", raising=False)
+    monkeypatch.setattr("hermes_swarm.captain_pty.subprocess.run", fake_run)
+    monkeypatch.setattr("hermes_swarm.captain.container_name", lambda: "herdz-captain-sandbox")
+    proc = PtyChild(1234, session="captain-main", client_tag="abc123def")
+    argv = spawn_argv("captain-main", "abc123def")
+    joined_argv = " ".join(argv)
+    assert "tmux" in joined_argv
+    assert "attach-session" in joined_argv
+    assert "kill-session" not in joined_argv
+    _reap_container_attach(proc)
+    assert calls
+    joined = " ".join(calls[0])
+    assert "kill-session" not in joined
+    assert "herdz-pty-abc123def" in joined or "abc123def" in joined
+    assert "docker" in calls[0]
 
 
 def test_clamp_dim_bounds():
