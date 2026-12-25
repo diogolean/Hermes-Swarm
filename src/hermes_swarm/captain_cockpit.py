@@ -291,8 +291,30 @@ def lane_log(home: Path, lane_id: str, limit: int = 200) -> dict[str, Any]:
     return {"lane": lane, "log": text or "No lane log yet."}
 
 
+def captain_home() -> Path:
+    override = os.environ.get("HERDZ_CAPTAIN_HOME", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return Path("/srv/hermes/captain-home")
+
+
 def _skill_roots(home: Path) -> list[Path]:
-    roots = [sandbox_dir(home) / ".agents" / "skills"]
+    roots: list[Path] = []
+    extra = os.environ.get("HERDZ_CAPTAIN_SKILLS_DIR", "").strip()
+    if extra:
+        for part in extra.split(os.pathsep):
+            if part.strip():
+                roots.append(Path(part.strip()).expanduser())
+    captain_root = captain_home()
+    roots.extend(
+        [
+            captain_root / ".agents" / "skills",
+            captain_root / ".omp" / "skills",
+            captain_root / "skills",
+            Path.home() / "hermes-deploy" / "skills",
+            sandbox_dir(home) / ".agents" / "skills",
+        ]
+    )
     try:
         from hermes_swarm.captain import workspaces_root
 
@@ -330,10 +352,26 @@ def list_skills(home: Path) -> dict[str, Any]:
                         title = first[0].lstrip("# ").strip() or title
                 except OSError:
                     pass
-                skills.append({"id": path.name, "title": title, "path": str(skill_md)})
+                skills.append(
+                    {
+                        "id": path.name,
+                        "title": title,
+                        "path": str(skill_md),
+                        "trigger": path.name,
+                        "command": path.name,
+                    }
+                )
                 seen.add(ident)
             elif path.is_file() and path.suffix.lower() == ".md":
-                skills.append({"id": path.stem, "title": path.stem, "path": str(path)})
+                skills.append(
+                    {
+                        "id": path.stem,
+                        "title": path.stem,
+                        "path": str(path),
+                        "trigger": path.stem,
+                        "command": path.stem,
+                    }
+                )
                 seen.add(ident)
     stamp_path = state_dir(home) / "captain-skills.json"
     reloaded_at = ""
@@ -343,6 +381,93 @@ def list_skills(home: Path) -> dict[str, Any]:
         except (OSError, json.JSONDecodeError):
             reloaded_at = ""
     return {"root": used_root, "skills": skills, "count": len(skills), "reloaded_at": reloaded_at}
+
+
+def _memory_preview(path: Path, limit: int = 240) -> str:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    compact = " ".join(text.split())
+    return compact[:limit]
+
+
+def _add_memory(rows: list[dict[str, Any]], seen: set[str], path: Path, kind: str) -> None:
+    if not path.is_file():
+        return
+    ident = str(path)
+    if ident in seen:
+        return
+    seen.add(ident)
+    rows.append(
+        {
+            "id": path.name if kind != "workspace" else f"{path.parent.name}/{path.name}",
+            "title": path.name,
+            "path": ident,
+            "kind": kind,
+            "preview": _memory_preview(path),
+            "inject": f"@{ident}",
+        }
+    )
+
+
+def list_memories(home: Path) -> dict[str, Any]:
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    root = captain_home()
+    _add_memory(rows, seen, root / "CAPTAIN.md", "captain")
+    omp = root / ".omp"
+    if omp.is_dir():
+        try:
+            children = sorted(omp.rglob("*"))
+        except OSError:
+            children = []
+        for path in children:
+            if not path.is_file():
+                continue
+            if path.suffix.lower() not in {".md", ".txt", ".json", ".yml", ".yaml", ".toml"}:
+                continue
+            if "skills" in path.parts:
+                continue
+            _add_memory(rows, seen, path, "omp")
+            if len(rows) >= 80:
+                break
+    for workspace in workspace_roots(home):
+        if not workspace.is_dir():
+            continue
+        for name in ("README.md", "PLAN.md", "SPEC.md"):
+            _add_memory(rows, seen, workspace / name, "workspace")
+        try:
+            projects = [path for path in workspace.iterdir() if path.is_dir() and not path.name.startswith(".")]
+        except OSError:
+            projects = []
+        for project in projects:
+            for name in ("README.md", "PLAN.md", "SPEC.md"):
+                _add_memory(rows, seen, project / name, "workspace")
+    return {"root": str(root), "memories": rows, "count": len(rows)}
+
+
+def read_memory(home: Path, ident: str) -> dict[str, Any]:
+    payload = list_memories(home)
+    wanted = (ident or "").strip()
+    match = next(
+        (
+            row
+            for row in payload["memories"]
+            if row.get("id") == wanted or row.get("path") == wanted or row.get("title") == wanted
+        ),
+        None,
+    )
+    if match is None:
+        raise ValueError("unknown memory")
+    path = Path(str(match["path"]))
+    try:
+        content = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise ValueError("memory is unreadable") from exc
+    if len(content) > 40_000:
+        content = content[:40_000] + "\n"
+    return {**match, "content": content}
 
 
 def reload_skills(home: Path) -> dict[str, Any]:

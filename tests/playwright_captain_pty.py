@@ -1,0 +1,157 @@
+"""Desktop and mobile Playwright check for the Captain cockpit xterm PTY."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import threading
+import time
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+from hermes_swarm.bot_ui import AgentDirectory, make_server
+
+ROOT = Path(__file__).resolve().parents[1]
+ARTIFACTS = Path("/opt/cursor/artifacts")
+ARTIFACTS.mkdir(parents=True, exist_ok=True)
+
+
+class Done:
+    def __init__(self, stdout="", stderr="", returncode=0):
+        self.stdout = stdout
+        self.stderr = stderr
+        self.returncode = returncode
+
+
+def _runner(argv, input=None, capture_output=True, text=True, timeout=20, check=False):
+    del capture_output, text, timeout, check
+    if argv[:2] == ["docker", "inspect"]:
+        return Done("true\n", returncode=0)
+    if "tmux" in argv and "ls" in argv:
+        return Done("captain-main\nlane-demo\n")
+    if "tmux" in argv and "capture-pane" in argv:
+        return Done("ready\n")
+    return Done(input or "")
+
+
+def _seed(tmp: Path) -> Path:
+    home = tmp / "hermes"
+    home.mkdir()
+    captain_home = tmp / "captain-home"
+    skill = captain_home / ".agents" / "skills" / "lane-watch"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("# Lane watch\nWatch the active lane.\n", encoding="utf-8")
+    (captain_home / "CAPTAIN.md").write_text("# Captain\nLive cockpit context.\n", encoding="utf-8")
+    work = tmp / "workspaces" / "demo"
+    work.mkdir(parents=True)
+    (work / "README.md").write_text("Demo app workspace\n", encoding="utf-8")
+    (work / "index.html").write_text("<html><body>demo</body></html>\n", encoding="utf-8")
+    os.environ["HERDZ_CAPTAIN_PTY_LOCAL"] = "1"
+    os.environ["HERDZ_CAPTAIN_PTY_SHELL"] = "/bin/bash" if Path("/bin/bash").is_file() else "/bin/sh"
+    os.environ["HERDZ_CAPTAIN_HOME"] = str(captain_home)
+    os.environ["HERDZ_CAPTAIN_WORKSPACES"] = str(tmp / "workspaces")
+    os.environ["HERDZ_CAPTAIN_WORKSPACE_ROOT"] = str(tmp / "workspaces")
+    os.environ["HERMES_SWARM_ROOT"] = str(ROOT)
+    return home
+
+
+def _assert_no_horizontal_scroll(page) -> None:
+    metrics = page.evaluate("() => ({ scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth })")
+    assert metrics["scrollWidth"] <= metrics["innerWidth"], metrics
+
+
+def _open_cockpit(page, port: int) -> None:
+    page.goto(f"http://127.0.0.1:{port}/", wait_until="domcontentloaded")
+    page.fill('input[name="username"]', "diogo")
+    page.fill('input[name="password"]', "ui-pass")
+    page.click('#login-form button[type="submit"]')
+    page.wait_for_selector("#login", state="hidden", timeout=10000)
+    if page.viewport_size and page.viewport_size["width"] <= 960:
+        page.click("#open-sidebar")
+        page.wait_for_selector("#sidebar.is-open", timeout=5000)
+    page.click("#open-captains")
+    page.wait_for_selector("#captain-cockpit .cockpit", timeout=10000)
+    page.wait_for_selector("#cockpit-xterm .xterm", timeout=10000)
+    page.wait_for_function(
+        """() => {
+          const pill = document.getElementById('cockpit-latency-pill');
+          return pill && /\\d+\\s*ms/.test(pill.textContent || '');
+        }""",
+        timeout=10000,
+    )
+
+
+def _exercise(page) -> dict:
+    page.locator("#cockpit-xterm").scroll_into_view_if_needed()
+    helper = page.locator("#cockpit-xterm .xterm-helper-textarea")
+    helper.focus()
+    helper.type("echo HERDZ_XTERM_OK")
+    helper.press("Enter")
+    page.wait_for_function(
+        """() => {
+          const host = document.getElementById('cockpit-xterm');
+          const text = host ? host.innerText : '';
+          return text.includes('HERDZ_XTERM_OK');
+        }""",
+        timeout=8000,
+    )
+    page.click('[data-captain-skill-send="lane-watch"]')
+    page.click('[data-captain-memory="CAPTAIN.md"]')
+    page.locator(".cockpit-memory", has_text="CAPTAIN.md").locator("[data-captain-memory-send]").click()
+    page.wait_for_function(
+        """() => (document.getElementById('cockpit-xterm') || {}).innerText.includes('CAPTAIN.md')""",
+        timeout=5000,
+    )
+    latency = page.locator("#cockpit-latency-pill").inner_text()
+    session = page.locator("#cockpit-session-pill").inner_text()
+    _assert_no_horizontal_scroll(page)
+    return {"latency": latency, "session": session}
+
+
+def main() -> None:
+    tmp = Path("/tmp/herdz-pty-playwright")
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    tmp.mkdir(parents=True)
+    home = _seed(tmp)
+    import hermes_swarm.captain as captain
+
+    captain.subprocess.run = _runner  # type: ignore[method-assign]
+    directory = AgentDirectory(tmp / "agents.json", tmp / "sessions.json", hermes_home=home)
+    server = make_server("127.0.0.1", 0, directory, "ui-pass", b"session-secret", "http://127.0.0.1:9", "", hermes_home=home)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    time.sleep(0.2)
+    results = {}
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                executable_path="/usr/bin/google-chrome",
+                headless=True,
+                args=["--no-sandbox", "--disable-gpu"],
+            )
+            desktop = browser.new_page(viewport={"width": 1280, "height": 800})
+            _open_cockpit(desktop, port)
+            results["desktop"] = _exercise(desktop)
+            desktop.screenshot(path=str(ARTIFACTS / "captain-cockpit-xterm-desktop.png"), full_page=False)
+            mobile = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+            _open_cockpit(mobile, port)
+            mobile.wait_for_selector(".cockpit-touch-keys", state="visible", timeout=5000)
+            results["mobile"] = _exercise(mobile)
+            mobile.click('[data-pty-key="esc"]')
+            mobile.locator("#captain-control").scroll_into_view_if_needed()
+            mobile.screenshot(path=str(ARTIFACTS / "captain-cockpit-xterm-mobile-control.png"), full_page=False)
+            mobile.locator(".cockpit-touch-keys").scroll_into_view_if_needed()
+            mobile.screenshot(path=str(ARTIFACTS / "captain-cockpit-xterm-mobile.png"), full_page=False)
+            browser.close()
+    finally:
+        server.shutdown()
+    (ARTIFACTS / "captain-pty-playwright.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(results, indent=2))
+
+
+if __name__ == "__main__":
+    main()

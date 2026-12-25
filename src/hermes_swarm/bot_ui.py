@@ -1276,6 +1276,12 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/captain/skills":
             self._captain_cockpit_get("skills")
             return
+        if path == "/api/captain/memories":
+            self._captain_cockpit_get("memories")
+            return
+        if path == "/api/captain/ws/pty":
+            self._captain_pty()
+            return
         if path == "/api/captain/events":
             self._captain_cockpit_get("events")
             return
@@ -1424,6 +1430,14 @@ class BotHandler(BaseHTTPRequestHandler):
             kind = "text/css" if name.endswith(".css") else "application/javascript" if name.endswith(".js") else "image/png"
             cache = _SHELL_CACHE if name == "sw.js" else "no-store"
             self._file(name, kind, cache=cache)
+            return
+        vendor = {
+            "vendor/xterm/xterm.js": "application/javascript",
+            "vendor/xterm/xterm.css": "text/css",
+            "vendor/xterm/addon-fit.js": "application/javascript",
+        }
+        if name in vendor:
+            self._file(name, vendor[name], cache="public, max-age=86400")
             return
         self._send(404, b"not found", "text/plain")
 
@@ -4968,6 +4982,16 @@ class BotHandler(BaseHTTPRequestHandler):
 
                 self._json(200, list_skills(home))
                 return
+            if kind == "memories":
+                from hermes_swarm.captain_cockpit import list_memories, read_memory
+
+                query = parse_qs(urlparse(self.path).query)
+                ident = (query.get("id") or query.get("path") or [""])[0]
+                if ident:
+                    self._json(200, read_memory(home, ident))
+                    return
+                self._json(200, list_memories(home))
+                return
             if kind == "events":
                 from hermes_swarm.captain_cockpit import list_events
 
@@ -5024,6 +5048,42 @@ class BotHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": "format must be json or csv"})
             return
         self._json(200, payload)
+
+    def _captain_pty(self) -> None:
+        if not self._captain_auth():
+            self._json(401, {"error": "sign in required"})
+            return
+        from hermes_swarm.captain_pty import (
+            PtyError,
+            accept_value,
+            clamp_dim,
+            sanitize_session,
+            serve_pty,
+        )
+
+        query = parse_qs(urlparse(self.path).query)
+        try:
+            session = sanitize_session((query.get("session") or ["captain-main"])[0])
+            cols = clamp_dim((query.get("cols") or ["80"])[0], 80, 2, 500)
+            rows = clamp_dim((query.get("rows") or ["24"])[0], 24, 1, 200)
+        except PtyError as exc:
+            self._json(400, {"error": str(exc)})
+            return
+        upgrade = (self.headers.get("Upgrade") or "").lower()
+        if "websocket" not in upgrade:
+            self._send(426, b"upgrade required", "text/plain", {"Upgrade": "websocket"})
+            return
+        key = (self.headers.get("Sec-WebSocket-Key") or "").strip()
+        if not key:
+            self._send(400, b"missing websocket key", "text/plain")
+            return
+        self.send_response(101, "Switching Protocols")
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", accept_value(key))
+        self.end_headers()
+        self.close_connection = True
+        serve_pty(self.connection, session, cols, rows)
 
     def _captain_delete(self, path: str) -> None:
         if not self._captain_auth():
