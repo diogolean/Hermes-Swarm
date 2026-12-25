@@ -19,11 +19,14 @@ from hermes_swarm.paid_media import (
     dre_2_0,
     enforce_guardrails,
     import_gam_csv,
+    list_creative_library,
     load_config,
     panel_snapshot,
     parse_gam_csv,
     parse_insight_row,
+    resolve_creative,
     save_config,
+    stage_creative_test,
 )
 
 
@@ -251,5 +254,71 @@ def test_paid_media_api_hides_tokens(tmp_path: Path, monkeypatch):
         assert "Paid Media Expert" in page
         assert "SHADOW MODE" in page
         assert "CLOUD GPU OFF" in page
+        assert "Creative Test Launcher" in page
     finally:
         server.shutdown()
+
+
+def _png() -> bytes:
+    return b"\x89PNG\r\n\x1a\n" + b"x" * 40
+
+
+def test_creative_library_blocks_path_traversal(tmp_path: Path):
+    home = _home(tmp_path)
+    media = home / "media" / "runpod"
+    media.mkdir(parents=True)
+    image = media / "hero.png"
+    image.write_bytes(_png())
+    listed = list_creative_library(home)
+    assert listed["creatives"][0]["filename"] == "hero.png"
+    assert listed["creatives"][0]["type"] == "image"
+    resolve_creative(home, "runpod/hero.png")
+    try:
+        resolve_creative(home, "../secrets/vault.env")
+        raise AssertionError("path traversal must fail")
+    except PaidMediaError:
+        pass
+    try:
+        resolve_creative(home, "/etc/passwd")
+        raise AssertionError("absolute path must fail")
+    except PaidMediaError:
+        pass
+
+
+def test_shadow_stage_creative_sends_no_meta_writes(tmp_path: Path):
+    home = _home(tmp_path)
+    media = home / "media" / "civitai"
+    media.mkdir(parents=True)
+    (media / "ad.png").write_bytes(_png())
+    calls = []
+
+    def opener(request, timeout=30):
+        calls.append(request.get_method())
+        raise AssertionError("shadow creative staging must not call Meta")
+
+    result = stage_creative_test(
+        home,
+        {
+            "media_path": "civitai/ad.png",
+            "account_id": "act_1640155101145073",
+            "adset_id": "adset-1",
+            "page_id": "page-1",
+            "name": "Shadow creative",
+            "primary_text": "Try this",
+            "headline": "Headline",
+            "destination_url": "https://example.com",
+            "call_to_action": "LEARN_MORE",
+            "status": "ACTIVE",
+        },
+        opener=opener,
+    )
+    assert result["sent"] is False
+    assert result["shadow_mode"] is True
+    assert calls == []
+    rec = result["recommendation"]
+    assert rec["action"] == "stage_creative_test"
+    assert rec["meta_payload"]["ad"]["body"]["status"] == "PAUSED"
+    log = (home / "swarm-bot" / "paid-media" / "shadow-recommendations.jsonl").read_text(encoding="utf-8")
+    assert "stage_creative_test" in log
+    assert "PAUSED" in log
+

@@ -12,7 +12,7 @@
   <link rel="icon" href="/icon-192.png" sizes="192x192">
   <link rel="icon" href="/icon-512.png" sizes="512x512">
   <link rel="apple-touch-icon" href="/icon-192.png">
-  <link rel="stylesheet" href="/app.css?v=20261225-paid-media">
+  <link rel="stylesheet" href="/app.css?v=20261225-vault">
   <link rel="stylesheet" href="/vendor/xterm/xterm.css">
 </head>
 <body>
@@ -168,6 +168,8 @@
               <button type="button" id="paid-media-run">Run Check Now</button>
               <button type="button" id="paid-media-import">Import GAM CSV</button>
               <button type="button" id="paid-media-config-toggle">Guardrails & Config</button>
+              <button type="button" id="paid-media-secrets">Manage Secrets</button>
+              <button type="button" id="paid-media-creative-toggle">Creative Test Launcher</button>
             </div>
             <p id="paid-media-status" class="paid-media-status">Shadow Mode records recommendations and sends zero Meta writes.</p>
           </div>
@@ -180,7 +182,29 @@
             <label>BRL per USD <input id="paid-media-fx" type="number" min="0" step="0.01"></label>
             <div id="paid-media-accounts" class="paid-media-accounts"></div>
             <button type="button" id="paid-media-save-config">Save guardrails</button>
+            <button type="button" id="paid-media-secrets-drawer">Manage Secrets</button>
           </aside>
+          <section id="paid-media-creative" class="paid-media-card" hidden>
+            <h4>Creative Test Launcher</h4>
+            <p class="paid-media-lock">Pick a HERDZ media file from RunPod or Civitai, then stage a PAUSED test ad. Shadow Mode records the Meta payloads and sends zero writes.</p>
+            <div id="paid-media-library" class="paid-media-library"></div>
+            <label>Account <input id="creative-account" placeholder="act_1640155101145073"></label>
+            <label>Ad set ID <input id="creative-adset" placeholder="Ad set id"></label>
+            <label>Page ID <input id="creative-page" placeholder="Facebook Page id"></label>
+            <label>Ad name <input id="creative-name" placeholder="HERDZ test ad"></label>
+            <label>Primary text <textarea id="creative-text" rows="2"></textarea></label>
+            <label>Headline <input id="creative-headline"></label>
+            <label>Destination URL <input id="creative-url" type="url" placeholder="https://"></label>
+            <label>Call to action
+              <select id="creative-cta">
+                <option>LEARN_MORE</option>
+                <option>SHOP_NOW</option>
+                <option>SIGN_UP</option>
+                <option>SUBSCRIBE</option>
+              </select>
+            </label>
+            <button type="button" id="creative-stage">Stage Test Ad (Shadow)</button>
+          </section>
           <div class="paid-media-grid">
             <section class="paid-media-card">
               <h4>Isolated Test Campaigns</h4>
@@ -346,6 +370,11 @@
           <label>Cloud password, if requested <input id="telegram-password" type="password" autocomplete="current-password"></label>
           <button class="is-primary" type="submit">Sign in</button>
         </form>
+        <section class="connection" id="connections-secrets">
+          <h3>Secrets Vault</h3>
+          <p class="hint">Open Settings to add or rotate secrets. Values stay write-only.</p>
+          <button type="button" id="connections-manage-secrets">Manage Secrets</button>
+        </section>
         <p id="connection-error" class="error"></p>
         <div id="connection-list"></div>
         <form id="connection-form" class="connection-form">
@@ -364,6 +393,18 @@
       </section>
       <section id="settings" class="connections" hidden>
         <h2>Settings</h2>
+        <section class="connection" id="secrets-vault">
+          <h3>Secrets Vault</h3>
+          <p class="hint">Write-only vault. Saved values hot-reload immediately. The panel never shows a secret in plaintext.</p>
+          <div id="secrets-list" class="secrets-list"></div>
+          <form id="secrets-form" class="connection-form">
+            <label>Name <input id="secrets-name" placeholder="META_ACCESS_TOKEN" autocomplete="off" required></label>
+            <label>Value <input id="secrets-value" type="password" autocomplete="off" required></label>
+            <button class="is-primary" type="submit">Save secret</button>
+            <button type="button" id="secrets-refresh">Refresh status</button>
+          </form>
+          <p id="secrets-error" class="error"></p>
+        </section>
         <section class="connection" id="mcp-hub">
           <h3>HERDZ MCP hub</h3>
           <p class="hint">Machine clients use a bearer token. The token is shown once. Cloudflare Access must bypass /mcp and /captains; the token is still required.</p>
@@ -655,6 +696,6 @@
   <script src="/vendor/xterm/xterm.js"></script>
   <script src="/vendor/xterm/addon-fit.js"></script>
   <script src="/intake.js?v=20251215-steer"></script>
-  <script src="/app.js?v=20261225-paid-media"></script>
+  <script src="/app.js?v=20261225-vault"></script>
 </body>
 </html>

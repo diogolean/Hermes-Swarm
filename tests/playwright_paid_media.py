@@ -64,6 +64,12 @@ def main() -> None:
     (home / "profiles").mkdir(parents=True)
     ensure_runtime(home)
     import_gam_csv(home, CSV)
+    media = home / "media" / "runpod"
+    media.mkdir(parents=True)
+    (media / "hero.png").write_bytes(
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+        b"\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x00\x03\x00\x01\x00\x05\xfe\xd4\xef\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
     insights = {
         "collected_at": "2026-12-25T12:00:00Z",
         "accounts": [{"id": "act_1640155101145073", "status": "missing_token", "currency": "USD"}],
@@ -110,6 +116,16 @@ def main() -> None:
             desktop.wait_for_selector("#paid-media-drawer:not([hidden])", timeout=3000)
             desktop.locator("#paid-media-drawer").scroll_into_view_if_needed()
             desktop.screenshot(path=str(ARTIFACTS / "paid_media_guardrails_desktop.png"), full_page=False)
+            desktop.click("#paid-media-creative-toggle")
+            desktop.wait_for_selector("#paid-media-creative:not([hidden])", timeout=5000)
+            desktop.wait_for_selector("#paid-media-library button", timeout=5000)
+            desktop.evaluate("() => document.getElementById('paid-media-creative')?.scrollIntoView({block:'start'})")
+            desktop.wait_for_selector("#creative-stage", timeout=3000)
+            desktop.screenshot(path=str(ARTIFACTS / "paid_media_creative_desktop.png"), full_page=False)
+            desktop.click("#paid-media-secrets")
+            desktop.wait_for_selector("#secrets-vault", timeout=5000)
+            desktop.wait_for_selector("#secrets-list .secrets-row", timeout=5000)
+            desktop.screenshot(path=str(ARTIFACTS / "paid_media_secrets_desktop.png"), full_page=False)
             mobile = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
             mobile.on("pageerror", lambda err: errors.append(str(err)))
             mobile.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" and "401" not in msg.text else None)
@@ -123,7 +139,20 @@ def main() -> None:
             assert mobile_metrics["kpis"] == 6, mobile_metrics
             assert mobile_metrics["scrollWidth"] <= mobile_metrics["innerWidth"], mobile_metrics
             mobile.screenshot(path=str(ARTIFACTS / "paid_media_mobile.png"), full_page=False)
-            results = {"errors": errors, "desktop": metrics, "mobile": mobile_metrics}
+            mobile.click("#paid-media-creative-toggle")
+            mobile.wait_for_selector("#paid-media-creative:not([hidden])", timeout=5000)
+            mobile.evaluate("() => document.getElementById('paid-media-creative')?.scrollIntoView({block:'start'})")
+            mobile_creative = mobile.evaluate("() => ({ scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth })")
+            assert mobile_creative["scrollWidth"] <= mobile_creative["innerWidth"], mobile_creative
+            mobile.screenshot(path=str(ARTIFACTS / "paid_media_creative_mobile.png"), full_page=False)
+            mobile.click("#paid-media-secrets")
+            mobile.wait_for_selector("#secrets-vault", timeout=5000)
+            mobile.wait_for_selector("#secrets-list .secrets-row", timeout=5000)
+            mobile_secrets = mobile.evaluate("() => ({ scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth, vault: document.getElementById('secrets-vault') ? document.getElementById('secrets-vault').innerText : '' })")
+            assert mobile_secrets["scrollWidth"] <= mobile_secrets["innerWidth"], mobile_secrets
+            assert "Secrets Vault" in mobile_secrets["vault"]
+            mobile.screenshot(path=str(ARTIFACTS / "paid_media_secrets_mobile.png"), full_page=False)
+            results = {"errors": errors, "desktop": metrics, "mobile": mobile_metrics, "mobile_creative": mobile_creative, "mobile_secrets": mobile_secrets}
             assert errors == [], errors
             browser.close()
     finally:

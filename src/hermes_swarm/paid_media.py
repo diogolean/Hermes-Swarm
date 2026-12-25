@@ -7,9 +7,12 @@ Tokens are read from the environment or the HERDZ vault and never returned.
 
 from __future__ import annotations
 
+import base64
 import csv
+import hashlib
 import io
 import json
+import mimetypes
 import os
 import re
 import threading
@@ -244,6 +247,14 @@ def _read_env_file(name: str, path: Path) -> str:
 
 
 def read_token(name: str, home: Path | None = None) -> str:
+    try:
+        from hermes_swarm.secrets_vault import lookup_secret
+
+        found = lookup_secret(name, home)
+        if found:
+            return found
+    except Exception:
+        pass
     value = os.environ.get(name, "").strip()
     if value:
         return value
@@ -764,6 +775,122 @@ class MetaClient:
         rows = data.get("data")
         return [parse_insight_row(row) for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
+    def _multipart(self, path: str, *, token: str, fields: Mapping[str, str], file_field: str, file_path: Path) -> dict[str, Any]:
+        boundary = "----herdzpaidmedia"
+        filename = file_path.name
+        content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        chunks: list[bytes] = []
+        for key, value in fields.items():
+            chunks.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{key}\"\r\n\r\n{value}\r\n".encode())
+        chunks.append(
+            (
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"{file_field}\"; filename=\"{filename}\"\r\n"
+                f"Content-Type: {content_type}\r\n\r\n"
+            ).encode()
+            + file_path.read_bytes()
+            + b"\r\n"
+        )
+        chunks.append(f"--{boundary}--\r\n".encode())
+        request = urllib.request.Request(
+            self._url(path),
+            data=b"".join(chunks),
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/json",
+                "Content-Type": f"multipart/form-data; boundary={boundary}",
+            },
+            method="POST",
+        )
+        try:
+            with self.opener(request, timeout=60) as response:
+                raw = response.read()
+        except Exception as exc:
+            raise PaidMediaError("Meta creative upload failed") from exc
+        try:
+            data = json.loads(raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw) or "{}")
+        except json.JSONDecodeError as exc:
+            raise PaidMediaError("Meta returned invalid JSON") from exc
+        return data if isinstance(data, dict) else {}
+
+    def upload_ad_image(self, account_id: str, file_path: Path, *, token: str) -> dict[str, Any]:
+        self.reload()
+        if self.cfg.get("shadow_mode", True):
+            raise PaidMediaError("shadow mode blocks Meta writes")
+        data = self._multipart(f"{account_id}/adimages", token=token, fields={}, file_field=file_path.name, file_path=file_path)
+        images = data.get("images") if isinstance(data.get("images"), dict) else {}
+        first = next(iter(images.values()), {}) if images else data
+        return first if isinstance(first, dict) else {"hash": str(data.get("hash") or "")}
+
+    def upload_ad_video(self, account_id: str, file_path: Path, *, token: str) -> dict[str, Any]:
+        self.reload()
+        if self.cfg.get("shadow_mode", True):
+            raise PaidMediaError("shadow mode blocks Meta writes")
+        return self._multipart(f"{account_id}/advideos", token=token, fields={"name": file_path.name}, file_field="source", file_path=file_path)
+
+    def upload_creative_file(self, account_id: str, file_path: Path, *, token: str) -> dict[str, Any]:
+        if file_path.suffix.lower() in VIDEO_SUFFIXES:
+            return self.upload_ad_video(account_id, file_path, token=token)
+        return self.upload_ad_image(account_id, file_path, token=token)
+
+    def create_ad_creative(
+        self,
+        account_id: str,
+        *,
+        token: str,
+        name: str,
+        page_id: str,
+        primary_text: str,
+        headline: str,
+        destination_url: str,
+        call_to_action: str,
+        image_hash: str = "",
+        video_id: str = "",
+        media_type: str = "image",
+    ) -> str:
+        link_data: dict[str, Any] = {
+            "message": primary_text,
+            "name": headline,
+            "link": destination_url,
+            "call_to_action": {"type": call_to_action, "value": {"link": destination_url}},
+        }
+        if media_type == "video":
+            link_data["video_id"] = video_id
+        else:
+            link_data["image_hash"] = image_hash
+        result = self.mutate(
+            "POST",
+            f"{account_id}/adcreatives",
+            token=token,
+            payload={"name": name, "object_story_spec": json.dumps({"page_id": page_id, "link_data": link_data})},
+            action="create_ad_creative",
+        )
+        if result.get("shadow_mode"):
+            raise PaidMediaError("shadow mode blocks Meta writes")
+        created = result.get("result") if isinstance(result.get("result"), dict) else {}
+        creative_id = str(created.get("id") or "")
+        if not creative_id:
+            raise PaidMediaError("Meta did not return a creative id")
+        return creative_id
+
+    def create_test_ad(self, account_id: str, adset_id: str, creative_id: str, name: str, *, token: str) -> dict[str, Any]:
+        payload = force_paused_creation(
+            {"name": name, "adset_id": adset_id, "creative": json.dumps({"creative_id": creative_id}), "status": "ACTIVE"},
+            kind="ad",
+        )
+        payload["status"] = "PAUSED"
+        result = self.mutate(
+            "POST",
+            f"{account_id}/ads",
+            token=token,
+            payload=payload,
+            action="create_test_ad",
+            adset_id=adset_id,
+        )
+        if result.get("shadow_mode"):
+            raise PaidMediaError("shadow mode blocks Meta writes")
+        created = result.get("result") if isinstance(result.get("result"), dict) else {}
+        return created
+
 
 def parse_insight_row(row: Mapping[str, Any]) -> dict[str, Any]:
     actions = _action_map(row.get("actions"))
@@ -1280,3 +1407,215 @@ def start_collector(home: Path | None) -> None:
                 continue
 
     threading.Thread(target=loop, name="paid-media-collector", daemon=True).start()
+
+
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+VIDEO_SUFFIXES = {".mp4", ".webm", ".mov"}
+CTA_CHOICES = {"LEARN_MORE", "SHOP_NOW", "SIGN_UP", "SUBSCRIBE", "WATCH_MORE", "APPLY_NOW", "CONTACT_US", "DOWNLOAD"}
+
+
+def media_root(home: Path | None = None) -> Path:
+    if home is not None:
+        return Path(home) / "media"
+    swarm_home = os.environ.get("HERMES_SWARM_HOME", "").strip()
+    if swarm_home:
+        return Path(swarm_home) / "media"
+    return Path("/srv/hermes/media")
+
+
+def resolve_creative(home: Path | None, relative: str) -> Path:
+    raw = (relative or "").strip().lstrip("/")
+    path = Path(raw)
+    if not raw or path.is_absolute() or ".." in path.parts:
+        raise PaidMediaError("creative path is not allowed")
+    root = media_root(home).resolve()
+    target = (root / path).resolve()
+    if root not in target.parents and target != root:
+        raise PaidMediaError("creative path is not allowed")
+    if not target.is_file():
+        raise PaidMediaError("creative file not found")
+    if target.suffix.lower() not in IMAGE_SUFFIXES | VIDEO_SUFFIXES:
+        raise PaidMediaError("creative must be an image or video")
+    return target
+
+
+def list_creative_library(home: Path | None = None, *, limit: int = 80) -> dict[str, Any]:
+    root = media_root(home)
+    rows: list[dict[str, Any]] = []
+    if root.is_dir():
+        for path in root.rglob("*"):
+            if not path.is_file():
+                continue
+            suffix = path.suffix.lower()
+            if suffix not in IMAGE_SUFFIXES | VIDEO_SUFFIXES:
+                continue
+            try:
+                resolved = path.resolve()
+                if root.resolve() not in resolved.parents:
+                    continue
+            except OSError:
+                continue
+            relative = resolved.relative_to(root.resolve()).as_posix()
+            stat = resolved.stat()
+            rows.append(
+                {
+                    "filename": resolved.name,
+                    "path": relative,
+                    "type": "video" if suffix in VIDEO_SUFFIXES else "image",
+                    "size": int(stat.st_size),
+                    "mtime": datetime.fromtimestamp(stat.st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "preview_url": f"/api/media/file?name={urllib.parse.quote(relative)}",
+                }
+            )
+    rows.sort(key=lambda row: str(row.get("mtime") or ""), reverse=True)
+    return {"creatives": rows[:limit], "root": "media"}
+
+
+def _file_meta(path: Path) -> dict[str, Any]:
+    data = path.read_bytes()
+    suffix = path.suffix.lower()
+    return {
+        "filename": path.name,
+        "path": path.name,
+        "type": "video" if suffix in VIDEO_SUFFIXES else "image",
+        "size": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "content_type": mimetypes.guess_type(path.name)[0] or "application/octet-stream",
+    }
+
+
+def _write_upload(home: Path | None, filename: str, payload: bytes) -> Path:
+    folder = media_root(home) / "paid-media-uploads"
+    folder.mkdir(parents=True, exist_ok=True)
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(filename or "upload.bin").name).strip(".-") or "upload.bin"
+    target = folder / f"{int(time.time())}-{safe}"
+    target.write_bytes(payload)
+    return target
+
+
+def stage_creative_test(
+    home: Path | None,
+    body: Mapping[str, Any],
+    *,
+    opener: Opener | None = None,
+) -> dict[str, Any]:
+    ensure_runtime(home)
+    cfg = load_config(home)
+    account_id = str(body.get("account_id") or "").strip()
+    adset_id = str(body.get("adset_id") or "").strip()
+    page_id = str(body.get("page_id") or "").strip()
+    name = str(body.get("name") or "HERDZ test ad").strip()[:120]
+    primary_text = str(body.get("primary_text") or "").strip()
+    headline = str(body.get("headline") or "").strip()
+    destination_url = str(body.get("destination_url") or "").strip()
+    cta = str(body.get("call_to_action") or "LEARN_MORE").strip().upper()
+    if cta not in CTA_CHOICES:
+        raise PaidMediaError("unsupported call to action")
+    if not account_id or not adset_id or not page_id:
+        raise PaidMediaError("account_id, adset_id, and page_id are required")
+    media_path = str(body.get("media_path") or "").strip()
+    upload_b64 = str(body.get("file_base64") or body.get("base64") or "").strip()
+    upload_name = str(body.get("filename") or "upload.bin")
+    if media_path:
+        file_path = resolve_creative(home, media_path)
+    elif upload_b64:
+        try:
+            raw = base64.b64decode(upload_b64, validate=False)
+        except Exception as exc:
+            raise PaidMediaError("creative upload is not valid base64") from exc
+        if not raw:
+            raise PaidMediaError("creative upload is empty")
+        file_path = _write_upload(home, upload_name, raw)
+    else:
+        raise PaidMediaError("media_path or file upload is required")
+    meta = _file_meta(file_path)
+    try:
+        meta["path"] = file_path.resolve().relative_to(media_root(home).resolve()).as_posix()
+    except ValueError:
+        meta["path"] = file_path.name
+    upload_endpoint = "advideos" if meta["type"] == "video" else "adimages"
+    upload_payload = {
+        "method": "POST",
+        "path": f"{account_id}/{upload_endpoint}",
+        "body": {"filename": meta["filename"], "bytes_sha256": meta["sha256"], "size": meta["size"]},
+    }
+    creative_payload = {
+        "method": "POST",
+        "path": f"{account_id}/adcreatives",
+        "body": {
+            "name": name,
+            "object_story_spec": {
+                "page_id": page_id,
+                "link_data": {
+                    "message": primary_text,
+                    "name": headline,
+                    "link": destination_url,
+                    "call_to_action": {"type": cta, "value": {"link": destination_url}},
+                    "image_hash": "<from adimages>" if meta["type"] == "image" else "",
+                    "video_id": "<from advideos>" if meta["type"] == "video" else "",
+                },
+            },
+        },
+    }
+    ad_payload = force_paused_creation(
+        {
+            "name": name,
+            "adset_id": adset_id,
+            "creative": {"creative_id": "<from adcreatives>"},
+            "status": str(body.get("status") or "PAUSED"),
+        },
+        kind="ad",
+    )
+    ad_payload["status"] = "PAUSED"
+    payloads = {
+        "upload": upload_payload,
+        "adcreative": creative_payload,
+        "ad": {"method": "POST", "path": f"{account_id}/ads", "body": {k: v for k, v in ad_payload.items() if k != "forced_paused"}},
+    }
+    client = MetaClient(home, opener=opener)
+    if cfg.get("shadow_mode", True):
+        rec = record_recommendation(
+            home,
+            action="stage_creative_test",
+            campaign_id="",
+            adset_id=adset_id,
+            reasoning=f"Stage PAUSED test ad '{name}' from {meta['filename']}.",
+            projected_impact="No Meta write while Shadow Mode is on.",
+            payload=payloads,
+            extra={"media": meta, "account_id": account_id, "page_id": page_id, "shadow_mode": True},
+        )
+        return redact_secrets({"ok": True, "sent": False, "shadow_mode": True, "recommendation": rec, "media": meta, "payloads": payloads}, home)
+    token = ""
+    for account in cfg.get("accounts") or []:
+        if str(account.get("id") or "") == account_id:
+            token = _account_token(account, home)
+            break
+    if not token:
+        token = read_token("META_ACCESS_TOKEN", home)
+    if not token:
+        raise PaidMediaError("Meta token is missing")
+    uploaded = client.upload_creative_file(account_id, file_path, token=token)
+    creative_id = client.create_ad_creative(
+        account_id,
+        token=token,
+        name=name,
+        page_id=page_id,
+        primary_text=primary_text,
+        headline=headline,
+        destination_url=destination_url,
+        call_to_action=cta,
+        image_hash=str(uploaded.get("hash") or ""),
+        video_id=str(uploaded.get("id") or uploaded.get("video_id") or ""),
+        media_type=str(meta["type"]),
+    )
+    ad = client.create_test_ad(account_id, adset_id, creative_id, name, token=token)
+    rec = record_recommendation(
+        home,
+        action="stage_creative_test",
+        adset_id=adset_id,
+        reasoning=f"Created PAUSED test ad '{name}'.",
+        projected_impact="Ad remains PAUSED.",
+        payload=payloads,
+        extra={"media": meta, "sent": True, "shadow_mode": False, "creative_id": creative_id, "ad": ad},
+    )
+    return redact_secrets({"ok": True, "sent": True, "shadow_mode": False, "recommendation": rec, "ad": ad, "creative_id": creative_id}, home)

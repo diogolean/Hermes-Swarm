@@ -7138,6 +7138,9 @@ async function openSettings() {
   leaveCaptainChrome();
   $("settings").hidden = false;
   $("editor-drawer").hidden = true;
+  if ($("info-panel")) $("info-panel").hidden = true;
+  $("app")?.classList.remove("has-info");
+  $("info-toggle")?.setAttribute("aria-pressed", "false");
   $("agent-name").textContent = "Settings";
     $("agent-desc").textContent = "Usage, skills, MCP hub, models, toolsets, memory, cron, and approvals";
   $("sidebar").classList.remove("is-open");
@@ -7150,6 +7153,7 @@ async function openSettings() {
       loadHubTokens(),
     ]);
     renderConfig(native);
+    loadSecretsVault().catch(() => {});
     state.catalog = { ...state.catalog, ...models };
     const providers = models.providers || [];
     $("cfg-models").innerHTML = providers.map((item) => `<li>${escapeHtml(item.label || item.id)}: ${escapeHtml(item.status || (item.connected ? "Connected" : "Not connected"))}</li>`).join("") || "<li>No providers</li>";
@@ -12035,6 +12039,104 @@ document.addEventListener("click", async (event) => {
   if (!recBtn) return;
   try {
     await api("/api/paid-media/recommendation", { method: "POST", body: JSON.stringify({ id: recBtn.dataset.paidRec, comparison_status: recBtn.dataset.status }) });
+    await loadPaidMedia();
+  } catch (err) {
+    $("paid-media-error").textContent = err.message;
+  }
+});
+
+let selectedCreativePath = "";
+
+async function loadSecretsVault() {
+  const host = $("secrets-list");
+  if (!host) return;
+  try {
+    const data = await api("/api/secrets");
+    host.innerHTML = (data.secrets || []).map((row) => `<div class="secrets-row"><strong>${escapeHtml(row.name)}</strong><span>${escapeHtml(row.group || "")} · ${row.configured ? "configured" : "missing"} · ${escapeHtml(row.source || "")} · ${escapeHtml(row.masked_tail || "")}</span><button type="button" data-secret-delete="${escapeHtml(row.name)}">Delete</button></div>`).join("");
+    if ($("secrets-error")) $("secrets-error").textContent = "";
+  } catch (err) {
+    if ($("secrets-error")) $("secrets-error").textContent = err.message;
+  }
+}
+
+async function openSecretsVault() {
+  await openSettings();
+  const box = $("secrets-vault");
+  if (box) box.scrollIntoView({ block: "start" });
+  await loadSecretsVault();
+}
+
+async function loadCreativeLibrary() {
+  const host = $("paid-media-library");
+  if (!host) return;
+  try {
+    const data = await api("/api/paid-media/creatives/library");
+    const rows = data.creatives || [];
+    if (!rows.length) {
+      host.innerHTML = "<p class='hint'>No HERDZ media files yet. Generate an image with RunPod or Civitai first.</p>";
+      return;
+    }
+    host.innerHTML = rows.map((row) => {
+      const preview = row.type === "video"
+        ? `<video src="${escapeHtml(row.preview_url)}" muted></video>`
+        : `<img src="${escapeHtml(row.preview_url)}" alt="">`;
+      return `<button type="button" data-creative-path="${escapeHtml(row.path)}">${preview}<span>${escapeHtml(row.filename)}</span></button>`;
+    }).join("");
+  } catch (err) {
+    host.innerHTML = `<p class="error">${escapeHtml(err.message)}</p>`;
+  }
+}
+
+if ($("secrets-form")) $("secrets-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    await api("/api/secrets", { method: "POST", body: JSON.stringify({ name: $("secrets-name").value, value: $("secrets-value").value }) });
+    $("secrets-value").value = "";
+    await loadSecretsVault();
+  } catch (err) {
+    $("secrets-error").textContent = err.message;
+  }
+});
+if ($("secrets-refresh")) $("secrets-refresh").addEventListener("click", () => loadSecretsVault().catch(() => {}));
+if ($("secrets-list")) $("secrets-list").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-secret-delete]");
+  if (!button) return;
+  try {
+    await api(`/api/secrets/${encodeURIComponent(button.dataset.secretDelete)}`, { method: "DELETE" });
+    await loadSecretsVault();
+  } catch (err) {
+    $("secrets-error").textContent = err.message;
+  }
+});
+if ($("paid-media-secrets")) $("paid-media-secrets").addEventListener("click", () => openSecretsVault().catch(() => {}));
+if ($("paid-media-secrets-drawer")) $("paid-media-secrets-drawer").addEventListener("click", () => openSecretsVault().catch(() => {}));
+if ($("connections-manage-secrets")) $("connections-manage-secrets").addEventListener("click", () => openSecretsVault().catch(() => {}));
+if ($("paid-media-creative-toggle")) $("paid-media-creative-toggle").addEventListener("click", async () => {
+  const card = $("paid-media-creative");
+  if (!card) return;
+  card.hidden = !card.hidden;
+  if (!card.hidden) await loadCreativeLibrary();
+});
+if ($("paid-media-library")) $("paid-media-library").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-creative-path]");
+  if (!button) return;
+  selectedCreativePath = button.dataset.creativePath || "";
+  for (const item of $("paid-media-library").querySelectorAll("button")) item.classList.toggle("is-active", item === button);
+});
+if ($("creative-stage")) $("creative-stage").addEventListener("click", async () => {
+  try {
+    await api("/api/paid-media/creatives/stage", { method: "POST", body: JSON.stringify({
+      media_path: selectedCreativePath,
+      account_id: $("creative-account").value,
+      adset_id: $("creative-adset").value,
+      page_id: $("creative-page").value,
+      name: $("creative-name").value,
+      primary_text: $("creative-text").value,
+      headline: $("creative-headline").value,
+      destination_url: $("creative-url").value,
+      call_to_action: $("creative-cta").value,
+      status: "ACTIVE",
+    }) });
     await loadPaidMedia();
   } catch (err) {
     $("paid-media-error").textContent = err.message;

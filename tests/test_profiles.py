@@ -33,6 +33,8 @@ KNOWN_TOOLSETS = {
     "computer_use",
     "kanban",
     "code_execution",
+    "civitai",
+    "runpod",
 }
 
 
@@ -40,11 +42,13 @@ def test_profiles_match_the_expected_set():
     profiles = iter_profiles()
     assert [profile.name for profile in profiles] == [
         "automation",
+        "civitai-expert",
         "developer",
         "general",
         "media",
         "paid-media-expert",
         "research",
+        "runpod-expert",
         "ui-reverse",
     ]
     assert next(profile.economy_bias for profile in profiles if profile.name == "media") == "specialist"

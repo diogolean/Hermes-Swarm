@@ -425,6 +425,14 @@ def _conversation_title_for_ui(home, agent, profile: str, session_id: str, canon
 
 def read_named_secret(name: str, home: Path | None) -> str:
     """Read one secret from the environment, then the Hermes home. Never log it."""
+    try:
+        from hermes_swarm.secrets_vault import lookup_secret
+
+        vaulted = lookup_secret(name, home)
+        if vaulted:
+            return vaulted
+    except Exception:
+        pass
     current = os.environ.get(name, "").strip()
     if current:
         return current
@@ -1432,6 +1440,9 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/paid-media" or path.startswith("/api/paid-media/"):
             self._paid_media_get(path)
             return
+        if path == "/api/secrets":
+            self._secrets_get()
+            return
         if path == "/api/ui-reverse/BUILD.md":
             self._ui_reverse_download()
             return
@@ -1625,6 +1636,9 @@ class BotHandler(BaseHTTPRequestHandler):
             if path == "/api/paid-media" or path.startswith("/api/paid-media/"):
                 self._paid_media_post(path)
                 return
+            if path == "/api/secrets":
+                self._secrets_post()
+                return
             if path == "/api/settings":
                 self._save_settings()
                 return
@@ -1755,6 +1769,9 @@ class BotHandler(BaseHTTPRequestHandler):
                 return
             self._refs_delete(path.split("/")[3] if len(path.split("/")) == 4 else "")
             return
+        if path.startswith("/api/secrets/"):
+            self._secrets_delete(path.split("/", 3)[-1])
+            return
         self._send(404, b"not found", "text/plain")
 
     def do_OPTIONS(self) -> None:
@@ -1799,6 +1816,52 @@ class BotHandler(BaseHTTPRequestHandler):
         print(f"panel study reconcile {reason}", file=sys.stderr)
         return reason
 
+    def _secrets_home(self) -> Path | None:
+        home = getattr(self, "hermes_home", None) or self.directory.hermes_home
+        return Path(home) if home is not None else None
+
+    def _secrets_get(self) -> None:
+        from hermes_swarm.secrets_vault import VaultError, list_secrets
+
+        try:
+            self._user()
+            self._json(200, list_secrets(self._secrets_home()))
+        except BotUIError as exc:
+            self._json(401 if "sign in" in str(exc) else 400, {"error": str(exc)})
+        except VaultError as exc:
+            self._json(400, {"error": str(exc)})
+
+    def _secrets_post(self) -> None:
+        from hermes_swarm.secrets_vault import VaultError, list_secrets, save_secret
+
+        try:
+            self._user()
+            body = self._read_json()
+            saved = save_secret(str(body.get("name") or ""), str(body.get("value") or ""), self._secrets_home())
+            view = list_secrets(self._secrets_home())
+            view["saved"] = saved
+            self._json(200, view)
+        except BotUIError as exc:
+            self._json(401 if "sign in" in str(exc) else 400, {"error": str(exc)})
+        except VaultError as exc:
+            self._json(400, {"error": str(exc)})
+        except json.JSONDecodeError:
+            self._json(400, {"error": "invalid JSON"})
+
+    def _secrets_delete(self, name: str) -> None:
+        from hermes_swarm.secrets_vault import VaultError, delete_secret, list_secrets
+
+        try:
+            self._user()
+            deleted = delete_secret(name, self._secrets_home())
+            view = list_secrets(self._secrets_home())
+            view["deleted"] = deleted
+            self._json(200, view)
+        except BotUIError as exc:
+            self._json(401 if "sign in" in str(exc) else 400, {"error": str(exc)})
+        except VaultError as exc:
+            self._json(400, {"error": str(exc)})
+
     def _paid_media_home(self) -> Path:
         home = getattr(self, "hermes_home", None) or self.directory.hermes_home
         if home is None:
@@ -1823,6 +1886,11 @@ class BotHandler(BaseHTTPRequestHandler):
             home = self._paid_media_home()
             if path in {"/api/paid-media", "/api/paid-media/status"}:
                 self._json(200, panel_snapshot(home))
+                return
+            if path == "/api/paid-media/creatives/library":
+                from hermes_swarm.paid_media import list_creative_library
+
+                self._json(200, list_creative_library(home))
                 return
             self._json(404, {"error": "not found"})
         except BotUIError as exc:
@@ -1910,6 +1978,11 @@ class BotHandler(BaseHTTPRequestHandler):
                 view = panel_snapshot(home)
                 view["updated"] = row
                 self._json(200, view)
+                return
+            if path == "/api/paid-media/creatives/stage":
+                from hermes_swarm.paid_media import stage_creative_test
+
+                self._json(200, stage_creative_test(home, body, opener=getattr(self, "urlopen", None)))
                 return
             self._json(404, {"error": "not found"})
         except BotUIError as exc:
@@ -6828,6 +6901,9 @@ def make_server(
 
             ensure_runtime(Path(hermes_home))
             start_collector(Path(hermes_home))
+            from hermes_swarm.secrets_vault import apply_to_environ
+
+            apply_to_environ(Path(hermes_home))
         except Exception:
             pass
         from hermes_swarm.gmail_mcp import publish_gmail_status
