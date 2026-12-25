@@ -1300,6 +1300,9 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/captain/lane":
             self._captain_cockpit_get("lane")
             return
+        if path == "/api/captain/orchestration":
+            self._captain_cockpit_get("orchestration")
+            return
         if path == "/api/captain/lanes" or path.startswith("/api/captain/"):
             self._captain_get(path)
             return
@@ -5073,6 +5076,11 @@ class BotHandler(BaseHTTPRequestHandler):
                 query = parse_qs(urlparse(self.path).query)
                 lane_id = (query.get("id") or [""])[0]
                 self._json(200, lane_log(home, lane_id))
+                return
+            if kind == "orchestration":
+                from hermes_swarm.captain_cockpit import orchestration
+
+                self._json(200, orchestration(home))
                 return
             self._json(404, {"error": "not found"})
         except Exception as exc:

@@ -148,9 +148,15 @@ def _exercise(page) -> dict:
         }""",
         timeout=8000,
     )
+    page.click('[data-captain-tab="skills"]')
+    page.wait_for_selector('[data-captain-skill-send="lane-watch"]', timeout=5000)
     page.click('[data-captain-skill-send="lane-watch"]')
+    page.click('[data-captain-tab="memories"]')
+    page.wait_for_selector('[data-captain-memory="CAPTAIN.md"]', timeout=5000)
     page.click('[data-captain-memory="CAPTAIN.md"]')
     page.locator(".cockpit-memory", has_text="CAPTAIN.md").locator("[data-captain-memory-send]").click()
+    page.click('[data-captain-tab="cockpit"]')
+    page.wait_for_selector("#cockpit-xterm .xterm", timeout=5000)
     page.wait_for_function(
         """() => (document.getElementById('cockpit-xterm') || {}).innerText.includes('CAPTAIN.md')""",
         timeout=5000,
@@ -192,6 +198,12 @@ def main() -> None:
             results["desktop"] = _exercise(desktop)
             desktop.screenshot(path=str(ARTIFACTS / "after-captain-desktop-1280x800.png"), full_page=False)
             desktop.screenshot(path=str(ARTIFACTS / "captain-cockpit-xterm-desktop.png"), full_page=False)
+            desktop.click('[data-captain-tab="orchestration"]')
+            desktop.wait_for_selector("#captain-orchestration .orch-section", timeout=5000)
+            desktop.screenshot(path=str(ARTIFACTS / "after-captain-orchestration-desktop.png"), full_page=False)
+            desktop.click('[data-captain-tab="skills"]')
+            desktop.wait_for_selector("#captain-skills", timeout=5000)
+            desktop.screenshot(path=str(ARTIFACTS / "after-captain-skills-desktop.png"), full_page=False)
             desktop.click('[data-captain-tab="costs"]')
             desktop.wait_for_selector("#costs-export", timeout=5000)
             desktop.click('[data-captain-tab="cockpit"]')

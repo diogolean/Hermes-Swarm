@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -685,3 +687,432 @@ def sync(home: Path) -> dict[str, Any]:
 def queue_view(home: Path) -> dict[str, Any]:
     lanes = [lane for lane in list_lanes(home)["lanes"] if lane.get("status") in {"working", "standing by", "needs you", "paused", "running"}]
     return {"queue": lanes, "count": len(lanes)}
+
+
+_IDLE_COMMS = {
+    "bash",
+    "sh",
+    "dash",
+    "zsh",
+    "tmux",
+    "tmux: server",
+    "sleep",
+    "ps",
+    "sshd",
+    "su",
+    "login",
+    "systemd",
+    "docker",
+    "tail",
+    "cat",
+    "less",
+    "more",
+    "watch",
+    "head",
+}
+_WORKER_HINTS = ("omp", "python", "node", "playwright", "git", "npm", "npx", "vite", "chromium", "chrome")
+
+
+def _run_quiet(argv: list[str], timeout: float = 2.0) -> str:
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if done.returncode != 0:
+        return ""
+    return done.stdout or ""
+
+
+def _docker_quiet(args: list[str], timeout: float = 2.0) -> str:
+    try:
+        from hermes_swarm.captain import container_name, container_running
+    except Exception:
+        return ""
+    try:
+        if not container_running():
+            return ""
+    except Exception:
+        return ""
+    return _run_quiet(["docker", "exec", "-u", "builder", container_name(), *args], timeout=timeout)
+
+
+def _elapsed_label(seconds: int) -> str:
+    seconds = max(0, int(seconds or 0))
+    if seconds < 60:
+        return f"{seconds}s"
+    minutes, sec = divmod(seconds, 60)
+    if minutes < 60:
+        return f"{minutes}m {sec}s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h {minutes}m"
+
+
+def _active_processes() -> list[dict[str, Any]]:
+    text = _docker_quiet(["ps", "-eo", "pid=,etimes=,comm=,args="], timeout=2.0)
+    rows: list[dict[str, Any]] = []
+    for line in text.splitlines():
+        parts = line.strip().split(None, 3)
+        if len(parts) < 3:
+            continue
+        pid, elapsed, comm = parts[0], parts[1], parts[2]
+        args = parts[3] if len(parts) > 3 else comm
+        comm_l = comm.lower()
+        args_l = args.lower()
+        if comm_l in _IDLE_COMMS or comm_l.startswith("tmux"):
+            continue
+        if not any(hint in comm_l or hint in args_l for hint in _WORKER_HINTS):
+            if comm_l in _IDLE_COMMS:
+                continue
+            # Keep other non-shell workers, skip obvious noise.
+            if comm_l in {"awk", "sed", "grep", "cut", "tr", "wc"}:
+                continue
+        try:
+            pid_n = int(pid)
+            elapsed_n = int(float(elapsed))
+        except ValueError:
+            continue
+        label = comm
+        for hint in _WORKER_HINTS:
+            if hint in args_l:
+                label = hint if hint != "python" else "python3"
+                break
+        rows.append(
+            {
+                "pid": pid_n,
+                "label": label,
+                "command": args[:160],
+                "elapsed_sec": elapsed_n,
+                "elapsed": _elapsed_label(elapsed_n),
+            }
+        )
+        if len(rows) >= 24:
+            break
+    return rows
+
+
+def _tmux_session_rows() -> list[dict[str, Any]]:
+    text = _docker_quiet(
+        ["tmux", "list-panes", "-a", "-F", "#{session_name}\t#{pane_current_command}\t#{session_attached}"],
+        timeout=2.0,
+    )
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for line in text.splitlines():
+        parts = line.split("\t")
+        if not parts or not parts[0].strip():
+            continue
+        name = parts[0].strip()
+        if name in seen or "captain-first-mate" in name:
+            continue
+        seen.add(name)
+        command = parts[1].strip() if len(parts) > 1 else ""
+        attached = 0
+        if len(parts) > 2:
+            try:
+                attached = int(parts[2] or 0)
+            except ValueError:
+                attached = 0
+        idle = command.lower() in {"", "bash", "sh", "zsh", "dash"}
+        rows.append(
+            {
+                "name": name,
+                "command": command,
+                "attached": attached,
+                "status": "idle" if idle else "running",
+            }
+        )
+    return rows
+
+
+def _git_info(path: Path) -> tuple[str, dict[str, str]]:
+    if not (path / ".git").exists():
+        return "", {"hash": "", "subject": "", "time": ""}
+    branch = _run_quiet(["git", "-C", str(path), "rev-parse", "--abbrev-ref", "HEAD"], timeout=1.2).strip()
+    raw = _run_quiet(["git", "-C", str(path), "log", "-1", "--format=%h\t%s\t%cI"], timeout=1.2).strip()
+    commit = {"hash": "", "subject": "", "time": ""}
+    if raw:
+        bits = raw.split("\t")
+        commit = {
+            "hash": bits[0] if bits else "",
+            "subject": bits[1] if len(bits) > 1 else "",
+            "time": bits[2] if len(bits) > 2 else "",
+        }
+    return branch, commit
+
+
+def _recent_files(path: Path, limit: int = 6) -> list[dict[str, Any]]:
+    found: list[tuple[float, Path]] = []
+    scanned = 0
+    try:
+        walker = os.walk(path)
+    except OSError:
+        return []
+    for root, dirs, files in walker:
+        dirs[:] = [name for name in dirs if name != ".git" and not name.startswith(".")]
+        for name in files:
+            scanned += 1
+            if scanned > 400:
+                break
+            file_path = Path(root) / name
+            try:
+                stat = file_path.stat()
+            except OSError:
+                continue
+            found.append((stat.st_mtime, file_path))
+        if scanned > 400:
+            break
+    found.sort(key=lambda item: item[0], reverse=True)
+    rows = []
+    now = time.time()
+    for mtime, file_path in found[:limit]:
+        try:
+            rel = str(file_path.relative_to(path))
+            size = file_path.stat().st_size
+        except OSError:
+            continue
+        rows.append(
+            {
+                "path": rel,
+                "size": size,
+                "mtime": datetime.fromtimestamp(mtime, timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+                "age_sec": max(0, int(now - mtime)),
+            }
+        )
+    return rows
+
+
+def _workspace_mtime(path: Path) -> float:
+    latest = 0.0
+    try:
+        latest = path.stat().st_mtime
+    except OSError:
+        return 0.0
+    for row in _recent_files(path, limit=1):
+        try:
+            stamp = datetime.fromisoformat(str(row["mtime"]).replace("Z", "+00:00")).timestamp()
+            latest = max(latest, stamp)
+        except (KeyError, ValueError):
+            pass
+    return latest
+
+
+def _orchestration_workspaces(home: Path, processes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    blob = " ".join(str(row.get("command") or "") for row in processes).lower()
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    now = time.time()
+    for root in workspace_roots(home):
+        if not root.is_dir():
+            continue
+        try:
+            children = [path for path in root.iterdir() if path.is_dir() and not path.name.startswith(".")]
+        except OSError:
+            children = []
+        for child in children:
+            name = child.name
+            if name in seen:
+                continue
+            seen.add(name)
+            branch, commit = _git_info(child)
+            has_preview = (child / "index.html").is_file() or (child / "dist" / "index.html").is_file()
+            recent = _recent_files(child)
+            mtime = _workspace_mtime(child)
+            active = (now - mtime) <= 300 or (name.lower() in blob)
+            rows.append(
+                {
+                    "name": name,
+                    "branch": branch,
+                    "last_commit": commit,
+                    "has_preview": has_preview,
+                    "preview_url": f"/api/captain/preview/{name}/" if has_preview else "",
+                    "recent_files": recent,
+                    "active": bool(active),
+                    "mtime": datetime.fromtimestamp(mtime, timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z") if mtime else "",
+                }
+            )
+    rows.sort(key=lambda row: (not row["active"], row["name"]))
+    return rows
+
+
+def _recent_runs(home: Path, limit: int = 16) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    try:
+        from hermes_swarm.costs import _read_ledger
+
+        ledger = list(reversed(_read_ledger(home)))[:limit]
+    except Exception:
+        ledger = []
+    for item in ledger:
+        rows.append(
+            {
+                "ts": str(item.get("ts") or ""),
+                "actor": str(item.get("agent") or item.get("project") or "captain"),
+                "model": str(item.get("model") or ""),
+                "summary": str(item.get("kind") or item.get("project") or "captain run"),
+                "cost_usd": float(item.get("cost_usd") or 0),
+                "status": str(item.get("status") or "ok"),
+            }
+        )
+    try:
+        events = list_events(home, limit=limit)
+    except Exception:
+        events = []
+    for item in events:
+        rows.append(
+            {
+                "ts": str(item.get("ts") or ""),
+                "actor": "captain",
+                "model": "",
+                "summary": str(item.get("detail") or item.get("kind") or "event"),
+                "cost_usd": 0.0,
+                "status": str(item.get("kind") or "event"),
+            }
+        )
+    try:
+        from hermes_swarm.run_log import list_runs
+
+        for agent_dir in ("captain", "developer", "general"):
+            try:
+                runs = list_runs(home, agent_dir)
+            except Exception:
+                runs = []
+            for item in runs[:6]:
+                rows.append(
+                    {
+                        "ts": str(item.get("ended") or item.get("started") or ""),
+                        "actor": str(item.get("agent") or agent_dir),
+                        "model": str(item.get("model") or ""),
+                        "summary": str(item.get("message_preview") or item.get("status") or "run"),
+                        "cost_usd": 0.0,
+                        "status": str(item.get("status") or ""),
+                    }
+                )
+    except Exception:
+        pass
+    rows.sort(key=lambda row: str(row.get("ts") or ""), reverse=True)
+    return rows[:limit]
+
+
+_FAIL_STATUSES = {"failed", "error", "crashed", "dead", "fail"}
+_NEEDS_YOU_STATUSES = {"needs you", "needs-you", "blocked", "approval", "awaiting", "awaiting-approval"}
+
+
+def _action_item(kind: str, title: str, detail: str = "", *, source: str = "", severity: str = "warn") -> dict[str, Any]:
+    return {
+        "kind": kind,
+        "title": title,
+        "detail": detail,
+        "source": source,
+        "severity": severity,
+    }
+
+
+def _action_needed(home: Path, runs: list[dict[str, Any]], sessions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def add(item: dict[str, Any]) -> None:
+        key = f"{item.get('kind')}|{item.get('title')}|{item.get('detail')}"
+        if key in seen:
+            return
+        seen.add(key)
+        rows.append(item)
+
+    for run in runs:
+        status = str(run.get("status") or "").strip().lower()
+        if status in _FAIL_STATUSES:
+            add(_action_item("failed-run", f"Failed run · {run.get('actor') or 'captain'}", str(run.get("summary") or status), source="runs", severity="error"))
+    try:
+        lanes = list_lanes(home).get("lanes") or []
+    except Exception:
+        lanes = []
+    for lane in lanes:
+        status = str(lane.get("status") or lane.get("raw_status") or "").strip().lower()
+        name = str(lane.get("name") or lane.get("id") or "lane")
+        if bool(lane.get("stalled")) or status in {"stalled"}:
+            add(_action_item("stalled", f"Stalled · {name}", status or "stalled", source="queue", severity="warn"))
+        elif status in _NEEDS_YOU_STATUSES or status in _FAIL_STATUSES:
+            add(_action_item("queue", f"Needs You · {name}", status, source="queue", severity="warn"))
+    for session in sessions:
+        command = str(session.get("command") or "").lower()
+        name = str(session.get("name") or "")
+        if "error" in command or session.get("status") == "error":
+            add(_action_item("session", f"Session error · {name}", command, source="tmux", severity="error"))
+    try:
+        from hermes_swarm.captain_supervisor import load_alerts
+
+        alerts = load_alerts(home)
+    except Exception:
+        alerts = []
+    for alert in alerts:
+        text = str(alert.get("text") or alert.get("action") or "Alert")
+        blob = f"{text} {alert.get('action') or ''} {alert.get('subject') or ''}".lower()
+        kind = "cost" if any(token in blob for token in ("cost", "spend", "budget", "warn", "max")) else "alert"
+        add(_action_item(kind, text, str(alert.get("owner") or ""), source="alert", severity="warn"))
+    try:
+        from hermes_swarm.costs import summarize
+
+        today = float((summarize(home).get("compact") or {}).get("today") or 0)
+    except Exception:
+        today = 0.0
+    try:
+        warn_at = float(os.environ.get("HERDZ_CAPTAIN_COST_WARN") or 0)
+    except ValueError:
+        warn_at = 0.0
+    try:
+        max_at = float(os.environ.get("HERDZ_CAPTAIN_COST_MAX") or 0)
+    except ValueError:
+        max_at = 0.0
+    if max_at and today >= max_at:
+        add(_action_item("cost", f"Cost max reached · ${today:.2f}", f"limit ${max_at:.2f}", source="cost", severity="error"))
+    elif warn_at and today >= warn_at:
+        add(_action_item("cost", f"Cost warning · ${today:.2f}", f"warn ${warn_at:.2f}", source="cost", severity="warn"))
+    return rows[:24]
+
+
+def orchestration(home: Path) -> dict[str, Any]:
+    """Read-only Captain production snapshot. Missing docker/git/files never raise."""
+    try:
+        processes = _active_processes()
+    except Exception:
+        processes = []
+    try:
+        sessions = _tmux_session_rows()
+    except Exception:
+        sessions = []
+    try:
+        workspaces = _orchestration_workspaces(home, processes)
+    except Exception:
+        workspaces = []
+    try:
+        runs = _recent_runs(home)
+    except Exception:
+        runs = []
+    try:
+        needed = _action_needed(home, runs, sessions)
+    except Exception:
+        needed = []
+    active_workspace = next((row for row in workspaces if row.get("active")), None)
+    last_file = ""
+    if active_workspace and active_workspace.get("recent_files"):
+        last_file = str(active_workspace["recent_files"][0].get("path") or "")
+    elif workspaces and workspaces[0].get("recent_files"):
+        last_file = str(workspaces[0]["recent_files"][0].get("path") or "")
+    preview = ""
+    if active_workspace:
+        preview = str(active_workspace.get("preview_url") or "")
+    elif workspaces:
+        preview = str(next((row.get("preview_url") for row in workspaces if row.get("preview_url")), "") or "")
+    idle = not processes and not any(row.get("status") == "running" for row in sessions)
+    return {
+        "action_needed": needed,
+        "active_processes": processes,
+        "workspaces": workspaces,
+        "recent_runs": runs,
+        "tmux_sessions": sessions,
+        "active_workspace": (active_workspace or {}).get("name") or "",
+        "last_file": last_file,
+        "preview_url": preview,
+        "idle": idle,
+        "updated_at": _now(),
+    }

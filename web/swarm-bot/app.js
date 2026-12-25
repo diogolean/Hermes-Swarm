@@ -7212,9 +7212,12 @@ let cockpitState = {
   memories: [],
   memoryPreview: "",
   skillPreview: "",
-  rail: { spaces: true, lanes: true, skills: true, memories: true },
+  rail: { spaces: true, lanes: true },
+  railCollapsed: false,
   inspectorPeek: false,
   focusMode: false,
+  orchestration: null,
+  orchAt: 0,
   telemetry: {},
   alerts: [],
   activeModel: "deepseek/deepseek-v4-flash",
@@ -7250,15 +7253,46 @@ function swarmBoardHtml(swarms) {
   }).join("");
 }
 
+function sessionTone(status, stalled) {
+  const value = String(status || "").toLowerCase();
+  if (stalled || ["error", "failed", "crashed", "dead", "stalled"].includes(value)) return "error";
+  if (["running", "working", "active"].includes(value)) return "running";
+  return "idle";
+}
+
+function captainSpacesHtml() {
+  const workspaces = ((cockpitState.orchestration || {}).workspaces || []);
+  if (workspaces.length) {
+    return workspaces.map((space) => {
+      const preview = space.has_preview ? previewHref(space.preview_url) : "";
+      const open = preview ? `<a class="rail-icon" href="${escapeHtml(preview)}" target="_blank" rel="noopener" title="Open preview" aria-label="Open preview">↗</a>` : "";
+      return `<div class="rail-row"><button type="button" class="rail-name" data-captain-space="${escapeHtml(space.name)}"><span class="term-dot${space.active ? " is-on" : ""}"></span><span>${escapeHtml(space.name)}</span></button>${open}</div>`;
+    }).join("");
+  }
+  const lanes = (cockpitState.cockpitLanes && cockpitState.cockpitLanes.length) ? cockpitState.cockpitLanes : [];
+  return lanes.map((lane) => {
+    const preview = previewHref(lane.preview_url || lane.app_url || "");
+    const open = preview ? `<a class="rail-icon" href="${escapeHtml(preview)}" target="_blank" rel="noopener" title="Open preview" aria-label="Open preview">↗</a>` : "";
+    return `<div class="rail-row"><button type="button" class="rail-name" data-lane="${escapeHtml(lane.name)}"><span class="term-dot${lane.status === "running" || lane.status === "working" ? " is-on" : ""}"></span><span>${escapeHtml(lane.name)}</span></button>${open}</div>`;
+  }).join("") || `<p class="hint">No workspaces.</p>`;
+}
+
 function captainLanesHtml(lanes) {
+  const sessions = ((cockpitState.orchestration || {}).tmux_sessions || []);
+  if (sessions.length) {
+    return sessions.map((session) => {
+      const name = session.name === "captain-main" ? "captain-main" : session.name;
+      const active = (!terminalState.active && name === "captain-main") || terminalState.active === name || terminalState.active === name.replace(/^lane-/, "");
+      const tone = sessionTone(session.status, false);
+      return `<div class="rail-row"><button type="button" class="rail-name${active ? " is-active" : ""}" data-captain-session="${escapeHtml(name)}"><span class="term-dot is-${escapeHtml(tone)}"></span><span>${escapeHtml(name)}</span><span class="rail-meta">${escapeHtml(session.command || session.status || "")}</span></button></div>`;
+    }).join("");
+  }
   return (lanes || []).map((lane) => {
     const paused = cockpitState.lanesPaused && ["running", "working"].includes(String(lane.status || ""));
     const status = paused ? "paused" : (lane.status || "idle");
-    const tone = lane.stalled ? "stalled" : status;
-    const preview = previewHref(lane.preview_url || lane.app_url || "");
-    const open = preview ? `<a class="rail-icon" href="${escapeHtml(preview)}" target="_blank" rel="noopener" title="Open preview" aria-label="Open preview">↗</a>` : "";
-    return `<div class="rail-row"><button type="button" class="rail-name${lane.name === terminalState.active ? " is-active" : ""}" data-lane="${escapeHtml(lane.name)}"><span class="term-dot is-${escapeHtml(tone)}"></span><span>${escapeHtml(lane.name)}</span><span class="rail-meta">${escapeHtml(status)} ${lane.turn || 0}/${lane.max_turns || 0}</span></button>${open}<button type="button" class="rail-icon" data-lane-stop="${escapeHtml(lane.name)}" title="Stop" aria-label="Stop lane">■</button></div>`;
-  }).join("") || `<p class="hint">No lanes.</p>`;
+    const tone = sessionTone(status, lane.stalled);
+    return `<div class="rail-row"><button type="button" class="rail-name${lane.name === terminalState.active ? " is-active" : ""}" data-lane="${escapeHtml(lane.name)}"><span class="term-dot is-${escapeHtml(tone)}"></span><span>${escapeHtml(lane.name)}</span><span class="rail-meta">${escapeHtml(status)}</span></button><button type="button" class="rail-icon" data-lane-stop="${escapeHtml(lane.name)}" title="Stop" aria-label="Stop lane">■</button></div>`;
+  }).join("") || `<p class="hint">No live sessions.</p>`;
 }
 
 function railSectionHtml(key, title, body, extra) {
@@ -7325,6 +7359,78 @@ function captainPaneVisible() {
   return captainTab === "cockpit" || captainTab === "chat" || captainTab === "swarm" || captainTab === "council";
 }
 
+function relativeAge(seconds) {
+  const value = Math.max(0, Number(seconds) || 0);
+  if (value < 60) return `${value}s ago`;
+  if (value < 3600) return `${Math.round(value / 60)}m ago`;
+  if (value < 86400) return `${Math.round(value / 3600)}h ago`;
+  return `${Math.round(value / 86400)}d ago`;
+}
+
+function missionPill(kind) {
+  const label = kind === "action" ? "ACTION" : (kind === "running" ? "RUNNING" : "GO");
+  return `<span class="mc-pill is-${escapeHtml(kind)}">${label}</span>`;
+}
+
+function paintOrchestrationStrip() {
+  const host = $("cockpit-orch-strip");
+  if (!host) return;
+  const data = cockpitState.orchestration || {};
+  const needed = data.action_needed || [];
+  const proc = (data.active_processes || [])[0];
+  const workspace = data.active_workspace || "";
+  const lastFile = data.last_file || "";
+  const preview = previewHref(data.preview_url || "");
+  const cost = money((cockpitState.costs || {}).today);
+  const focusBtn = `<button type="button" class="rail-icon" data-term-focus-live title="Focus terminal">TERM</button>`;
+  const orchBtn = `<button type="button" class="rail-icon" data-captain-tab="orchestration">ORCH</button>`;
+  const previewBtn = preview ? `<a class="rail-icon" href="${escapeHtml(preview)}" target="_blank" rel="noopener">PREV ↗</a>` : "";
+  if (needed.length) {
+    const first = needed[0] || {};
+    host.innerHTML = `${missionPill("action")}<span class="orch-needs">Needs You · ${escapeHtml(first.title || first.detail || "Action needed")}${needed.length > 1 ? ` · +${needed.length - 1}` : ""}</span><span class="mc-meta">${escapeHtml(cost)}</span>${previewBtn}${focusBtn}${orchBtn}`;
+    return;
+  }
+  if (data.idle || (!proc && !workspace && !lastFile)) {
+    host.innerHTML = `${missionPill("go")}<span class="orch-ok">No action needed</span><span class="orch-idle">Standing by — idle</span><span class="mc-meta">${escapeHtml(cost)}</span>${focusBtn}${orchBtn}`;
+    return;
+  }
+  const bits = [];
+  if (proc) bits.push(`${proc.label || "worker"} ${proc.elapsed || ""}`.trim());
+  if (workspace) bits.push(workspace);
+  if (lastFile) bits.push(lastFile);
+  host.innerHTML = `${missionPill("running")}<span class="orch-live">${escapeHtml(bits.join(" · "))}</span><span class="mc-meta">${escapeHtml(cost)}</span>${previewBtn}${focusBtn}${orchBtn}`;
+}
+
+function paintCaptainLibrary() {
+  const skillsHost = $("captain-skills");
+  if (skillsHost) skillsHost.innerHTML = `<div class="library-list">${cockpitSkillsHtml()}</div>`;
+  const memoriesHost = $("captain-memories");
+  if (memoriesHost) memoriesHost.innerHTML = `<div class="library-list">${cockpitMemoriesHtml()}</div>`;
+  const orchHost = $("captain-orchestration");
+  if (!orchHost) return;
+  const data = cockpitState.orchestration || {};
+  const needed = data.action_needed || [];
+  const neededHtml = needed.length
+    ? `<table class="mc-table"><tbody>${needed.map((row) => `<tr><td>${missionPill("action")}</td><td>${escapeHtml(row.title || "Action needed")}</td><td>${escapeHtml(row.detail || "")}</td></tr>`).join("")}</tbody></table>`
+    : `<div class="mc-quiet">${missionPill("go")}<span class="orch-ok">No action needed</span></div>`;
+  const processes = (data.active_processes || []).map((row) => `<tr><td>${missionPill("running")}</td><td>${escapeHtml(row.label || "")}</td><td>${escapeHtml(row.elapsed || "")}</td><td>pid ${escapeHtml(String(row.pid || ""))}</td><td class="mc-cmd">${escapeHtml(row.command || "")}</td></tr>`).join("") || `<tr><td colspan="5">No worker processes.</td></tr>`;
+  const sessions = (data.tmux_sessions || []).map((row) => `<tr><td>${missionPill(row.status === "running" ? "running" : "go")}</td><td><button type="button" class="mc-link" data-captain-session="${escapeHtml(row.name || "")}">${escapeHtml(row.name || "")}</button></td><td>${escapeHtml(row.command || row.status || "")}</td><td>att ${escapeHtml(String(row.attached || 0))}</td></tr>`).join("") || `<tr><td colspan="4">No tmux sessions.</td></tr>`;
+  const activeSpaces = (data.workspaces || []).filter((row) => row.active);
+  const activeHtml = activeSpaces.map((row) => {
+    const file = (row.recent_files || [])[0] || {};
+    const preview = row.has_preview ? `<a class="rail-icon" href="${escapeHtml(previewHref(row.preview_url))}" target="_blank" rel="noopener">PREV ↗</a>` : "";
+    return `<tr><td>${missionPill("running")}</td><td>${escapeHtml(row.name || "")}</td><td>${escapeHtml(file.path || "updating")}</td><td>${escapeHtml(relativeAge(file.age_sec))}</td><td>${preview}</td></tr>`;
+  }).join("") || `<tr><td colspan="5">No workspace is changing right now.</td></tr>`;
+  const workspaces = (data.workspaces || []).map((row) => {
+    const file = (row.recent_files || [])[0] || {};
+    const preview = row.has_preview ? `<a class="rail-icon" href="${escapeHtml(previewHref(row.preview_url))}" target="_blank" rel="noopener">Open Preview ↗</a>` : "";
+    const commit = row.last_commit || {};
+    return `<tr><td>${missionPill(row.active ? "running" : "go")}</td><td>${escapeHtml(row.name || "")}</td><td>${escapeHtml(row.branch || "—")}</td><td>${escapeHtml(commit.hash || "—")} ${escapeHtml(commit.subject || "")}</td><td>${escapeHtml(file.path || "—")}</td><td>${preview}</td></tr>`;
+  }).join("") || `<tr><td colspan="6">No workspaces yet.</td></tr>`;
+  const runs = (data.recent_runs || []).map((row) => `<tr><td>${escapeHtml(row.ts || "")}</td><td>${escapeHtml(row.status || "")}</td><td>${escapeHtml(row.actor || "")}</td><td>${escapeHtml(row.model || "")}</td><td>${escapeHtml(row.summary || "")}</td><td>${money(row.cost_usd)}</td></tr>`).join("") || `<tr><td colspan="6">No recent runs.</td></tr>`;
+  orchHost.innerHTML = `<section class="orch-section orch-priority-1"><header class="mc-head">${needed.length ? missionPill("action") : missionPill("go")}<h3>Needs You</h3></header>${neededHtml}</section><section class="orch-section orch-priority-2"><header class="mc-head">${missionPill((data.active_processes || []).length ? "running" : "go")}<h3>In Progress</h3></header><table class="mc-table"><thead><tr><th></th><th>PROC</th><th>ELAPSED</th><th>PID</th><th>CMD</th></tr></thead><tbody>${processes}</tbody></table><table class="mc-table"><thead><tr><th></th><th>WORKSPACE</th><th>LAST FILE</th><th>AGE</th><th></th></tr></thead><tbody>${activeHtml}</tbody></table><table class="mc-table"><thead><tr><th></th><th>TMUX</th><th>CMD</th><th>ATT</th></tr></thead><tbody>${sessions}</tbody></table></section><section class="orch-section orch-priority-3"><header class="mc-head">${missionPill("go")}<h3>Previews &amp; History</h3></header><table class="mc-table"><thead><tr><th></th><th>WORKSPACE</th><th>BRANCH</th><th>COMMIT</th><th>LAST FILE</th><th></th></tr></thead><tbody>${workspaces}</tbody></table><table class="mc-table"><thead><tr><th>TIME</th><th>STATUS</th><th>ACTOR</th><th>MODEL</th><th>SUMMARY</th><th>COST</th></tr></thead><tbody>${runs}</tbody></table></section>`;
+}
+
 function setCaptainTab(name) {
   captainTab = name || "cockpit";
   if (captainTab === "chat") {
@@ -7349,6 +7455,10 @@ function setCaptainTab(name) {
   if ($("captain-pane-queue")) $("captain-pane-queue").hidden = captainTab !== "queue";
   if ($("captain-pane-events")) $("captain-pane-events").hidden = captainTab !== "events";
   if ($("captain-pane-results")) $("captain-pane-results").hidden = captainTab !== "results";
+  if ($("captain-pane-orchestration")) $("captain-pane-orchestration").hidden = captainTab !== "orchestration";
+  if ($("captain-pane-skills")) $("captain-pane-skills").hidden = captainTab !== "skills";
+  if ($("captain-pane-memories")) $("captain-pane-memories").hidden = captainTab !== "memories";
+  if (captainTab === "skills" || captainTab === "memories" || captainTab === "orchestration") paintCaptainLibrary();
   if (captainPaneVisible()) {
     if (captainsViewOpen()) drawCaptains(captainsSnapshot);
     scheduleCockpitFit();
@@ -7362,6 +7472,7 @@ function setCaptainTab(name) {
   if (captainTab === "queue") loadCaptainQueue().catch(() => {});
   if (captainTab === "events") loadCaptainEvents().catch(() => {});
   if (captainTab === "results") loadCaptainResults().catch(() => {});
+  if (captainTab === "orchestration") loadCaptainOrchestration().catch(() => {});
 }
 
 function costPresetRange(preset) {
@@ -7501,6 +7612,7 @@ function cockpitTermShellHtml() {
   const session = cockpitSessionName();
   const latency = cockpitPty.latency ? `${cockpitPty.latency} ms` : "—";
   return `<div id="cockpit-xterm-wrap" class="cockpit-xterm-wrap">
+    <div id="cockpit-orch-strip" class="cockpit-orch-strip"></div>
     <div class="cockpit-term-meta">
       <span id="cockpit-session-pill" class="cockpit-session-pill">${escapeHtml(session)}</span>
       <span id="cockpit-latency-pill" class="cockpit-latency-pill">${escapeHtml(latency)}</span>
@@ -7769,11 +7881,16 @@ function connectCockpitPty(session) {
 function paintCockpitSidebar() {
   const host = $("cockpit-spaces");
   if (!host) return;
-  const running = Boolean(cockpitState.captainRunning);
-  const spaces = (cockpitState.spaces || []).map((space) => `<div class="rail-row"><button type="button" class="rail-name" data-captain-space="${escapeHtml(space.id || space.kind || "cloud")}"><span class="term-dot${space.online ? " is-on" : ""}"></span><span>${escapeHtml(space.kind === "local" ? "local" : "cloud")}</span><span class="rail-meta">${escapeHtml(space.name || "")}</span></button></div>`).join("") || `<p class="hint">No spaces.</p>`;
   const lanes = (cockpitState.cockpitLanes && cockpitState.cockpitLanes.length) ? cockpitState.cockpitLanes : terminalState.lanes;
-  host.innerHTML = `${railSectionHtml("spaces", "Spaces", spaces)}${railSectionHtml("lanes", "Lanes", captainLanesHtml(lanes), `<button type="button" class="rail-icon rail-add" id="lane-add" title="Add lane">+</button>`)}${railSectionHtml("skills", "Skills", cockpitSkillsHtml())}${railSectionHtml("memories", "Memories", cockpitMemoriesHtml())}`;
-  void running;
+  const collapsed = Boolean(cockpitState.railCollapsed);
+  host.classList.toggle("is-collapsed", collapsed);
+  const body = $("cockpit-spaces")?.closest(".cockpit-body");
+  if (body) body.classList.toggle("is-rail-collapsed", collapsed);
+  if (collapsed) {
+    host.innerHTML = `<button type="button" class="rail-icon" id="cockpit-rail-toggle" title="Expand rail" aria-label="Expand rail">»</button>`;
+    return;
+  }
+  host.innerHTML = `<div class="rail-head"><button type="button" class="rail-icon" id="cockpit-rail-toggle" title="Collapse rail" aria-label="Collapse rail">«</button></div>${railSectionHtml("spaces", "Spaces", captainSpacesHtml())}${railSectionHtml("lanes", "Agents / Lanes", captainLanesHtml(lanes), `<button type="button" class="rail-icon rail-add" id="lane-add" title="Add lane">+</button>`)}`;
 }
 
 function paintCaptainChrome() {
@@ -7781,6 +7898,8 @@ function paintCaptainChrome() {
   const paused = Boolean(cockpitState.lanesPaused);
   const dot = $("captain-status-dot");
   if (dot) dot.classList.toggle("is-on", running && !paused);
+  const startBtn = $("captain-start");
+  if (startBtn) startBtn.hidden = running;
   const inspector = $("captain-inspector");
   if (inspector) inspector.setAttribute("aria-pressed", cockpitState.inspectorPeek ? "true" : "false");
   const focus = $("captain-focus");
@@ -7841,7 +7960,7 @@ function drawCaptains(data) {
     host.innerHTML = `<div class="cockpit">
     <div class="cockpit-body">
       <aside class="cockpit-spaces" id="cockpit-spaces"></aside>
-      <div class="cockpit-main"><div id="cockpit-picker">${cockpitPickerHtml()}</div><div id="cockpit-alt">${alt}</div>${alt ? "" : cockpitMainHtml()}${running ? "" : `<div class="cockpit-standby-inline"><button type="button" class="term-pill" data-captain-start>Start Captain</button></div>`}<form id="cockpit-send" class="term-input"><input name="text" value="${escapeHtml(cockpitState.command)}" placeholder="$ Type command, /swarm <mission>, or /council <question>..." autocomplete="off"><button type="submit">Send</button></form></div>
+      <div class="cockpit-main"><div id="cockpit-picker">${cockpitPickerHtml()}</div><div id="cockpit-alt">${alt}</div>${alt ? "" : cockpitMainHtml()}<form id="cockpit-send" class="term-input"><input name="text" value="${escapeHtml(cockpitState.command)}" placeholder="$ Type command, /swarm <mission>, or /council <question>..." autocomplete="off"><button type="submit">Send</button></form></div>
     </div>
   </div>`;
   } else if (!needsRebuild) {
@@ -7856,9 +7975,23 @@ function drawCaptains(data) {
   }
   paintCockpitSidebar();
   paintCockpitLatency();
+  paintOrchestrationStrip();
+  paintCaptainLibrary();
   if (!alt && !cockpitPty.fallback && captainsViewOpen() && captainPaneVisible() && captainTab !== "chat") {
     connectCockpitPty(cockpitSessionName());
   }
+}
+
+async function loadCaptainOrchestration() {
+  try {
+    cockpitState.orchestration = await api("/api/captain/orchestration");
+    cockpitState.orchAt = Date.now();
+  } catch (error) {
+    cockpitState.orchestration = cockpitState.orchestration || { idle: true, workspaces: [], tmux_sessions: [], active_processes: [], recent_runs: [] };
+  }
+  paintOrchestrationStrip();
+  paintCaptainLibrary();
+  paintCockpitSidebar();
 }
 
 async function refreshCaptainState() {
@@ -7903,6 +8036,9 @@ async function refreshCaptainState() {
     cockpitState.memories = memories.memories || [];
   } catch (error) {
     cockpitState.memories = cockpitState.memories || [];
+  }
+  if (!cockpitState.orchAt || Date.now() - cockpitState.orchAt > 5000) {
+    await loadCaptainOrchestration();
   }
   if (cockpitPty.fallback || !cockpitPty.connected) {
     try {
@@ -8205,6 +8341,17 @@ $("captains").addEventListener("click", async (event) => {
       await refreshCaptains();
       return;
     }
+    if (event.target.closest("#captain-start") || event.target.closest("[data-captain-start]")) {
+      await api("/api/captain/start", { method: "POST", body: "{}" });
+      await refreshCaptains();
+      return;
+    }
+    if (event.target.closest("#cockpit-rail-toggle")) {
+      cockpitState.railCollapsed = !cockpitState.railCollapsed;
+      paintCockpitSidebar();
+      scheduleCockpitFit();
+      return;
+    }
     if (event.target.closest("#captain-refresh")) {
       cockpitPty.fallback = false;
       await api("/api/captain/refresh", { method: "POST", body: "{}" });
@@ -8238,11 +8385,6 @@ $("captains").addEventListener("click", async (event) => {
       const params = costsQuery();
       params.set("format", "csv");
       window.open(`/api/costs/logs?${params.toString()}`, "_blank", "noopener");
-      return;
-    }
-    if (event.target.closest("[data-captain-start]")) {
-      await api("/api/captain/start", { method: "POST", body: "{}" });
-      await refreshCaptains();
       return;
     }
     if (event.target.closest("[data-captain-stop]")) {
@@ -8313,17 +8455,30 @@ $("captains").addEventListener("click", async (event) => {
     }
     const spaceBtn = event.target.closest("[data-captain-space]");
     if (spaceBtn) {
-      terminalState.active = "";
+      const space = spaceBtn.dataset.captainSpace;
+      terminalState.active = space && space !== "captain-main" ? space : "";
       cockpitState.split = false;
       cockpitPty.fallback = false;
-      connectCockpitPty("captain-main");
+      connectCockpitPty(space && space !== "cloud" && space !== "local" ? cockpitSessionName() : "captain-main");
+      paintCockpitLatency();
+      return;
+    }
+    const sessionBtn = event.target.closest("[data-captain-session]");
+    if (sessionBtn) {
+      const session = sessionBtn.dataset.captainSession;
+      terminalState.active = session === "captain-main" ? "" : session;
+      cockpitState.split = false;
+      cockpitPty.fallback = false;
+      if (captainTab !== "cockpit") setCaptainTab("cockpit");
+      connectCockpitPty(session || "captain-main");
+      paintCockpitSidebar();
       paintCockpitLatency();
       return;
     }
     const skillBtn = event.target.closest("[data-captain-skill]");
     if (skillBtn) {
       cockpitState.skillPreview = cockpitState.skillPreview === skillBtn.dataset.captainSkill ? "" : skillBtn.dataset.captainSkill;
-      paintCockpitSidebar();
+      paintCaptainLibrary();
       return;
     }
     const skillSend = event.target.closest("[data-captain-skill-send]");
@@ -8344,12 +8499,16 @@ $("captains").addEventListener("click", async (event) => {
           $("captain-error").textContent = error.message;
         }
       }
-      paintCockpitSidebar();
+      paintCaptainLibrary();
       return;
     }
     const memorySend = event.target.closest("[data-captain-memory-send]");
     if (memorySend) {
       injectCockpitPty(`${memorySend.dataset.captainMemorySend} `);
+      return;
+    }
+    if (event.target.closest("[data-term-focus-live]")) {
+      if (cockpitPty.term) cockpitPty.term.focus();
       return;
     }
     const ptyKey = event.target.closest("[data-pty-key]");

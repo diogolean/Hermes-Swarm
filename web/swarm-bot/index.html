@@ -432,6 +432,7 @@
             <button id="captain-sync" type="button">Sync</button>
             <button id="captain-compact" type="button">Compact</button>
             <button id="captain-reload" type="button">Reload</button>
+            <button id="captain-start" type="button">Start Captain</button>
             <label class="captain-model-label">Model
               <select id="captain-model" aria-label="Captain model">
                 <option value="deepseek/deepseek-v4-flash">deepseek/deepseek-v4-flash</option>
@@ -444,8 +445,10 @@
           </div>
           <div class="captain-tabs" role="tablist" aria-label="Cockpit tabs">
             <button type="button" class="captain-tab is-active" data-captain-tab="cockpit">Cockpit</button>
+            <button type="button" class="captain-tab" data-captain-tab="orchestration">Orchestration</button>
             <button type="button" class="captain-tab" data-captain-tab="queue">Queue</button>
-            <button type="button" class="captain-tab" data-captain-tab="events">Events</button>
+            <button type="button" class="captain-tab" data-captain-tab="skills">Skills</button>
+            <button type="button" class="captain-tab" data-captain-tab="memories">Memories</button>
             <button type="button" class="captain-tab" data-captain-tab="results">RESULTS</button>
             <button type="button" class="captain-tab" data-captain-tab="costs">Costs</button>
             <button type="button" class="captain-tab" data-captain-tab="chat">Chat</button>
@@ -485,6 +488,15 @@
         </div>
         <div id="captain-pane-events" class="captain-pane" hidden>
           <div id="captain-events"></div>
+        </div>
+        <div id="captain-pane-orchestration" class="captain-pane" hidden>
+          <div id="captain-orchestration"></div>
+        </div>
+        <div id="captain-pane-skills" class="captain-pane" hidden>
+          <div id="captain-skills"></div>
+        </div>
+        <div id="captain-pane-memories" class="captain-pane" hidden>
+          <div id="captain-memories"></div>
         </div>
         <div id="captain-cockpit"><h3 class="sr-only">Spaces &amp; Lanes</h3></div>
         <p id="captain-error" class="error"></p>

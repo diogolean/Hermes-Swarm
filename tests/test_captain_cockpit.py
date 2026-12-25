@@ -10,7 +10,7 @@ from pathlib import Path
 
 from hermes_swarm.bot_ui import AgentDirectory, make_server
 from hermes_swarm.captain import captain_status, start_captain, stop_captain
-from hermes_swarm.captain_cockpit import compact, list_skills, load_state, pause, resume, status
+from hermes_swarm.captain_cockpit import compact, list_skills, load_state, orchestration, pause, resume, status
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGE = (ROOT / "web" / "swarm-bot" / "index.html").read_text(encoding="utf-8")
@@ -163,6 +163,13 @@ def test_captain_pause_resume_status_api(tmp_path: Path, monkeypatch):
     assert code == 200
     code, body = call("/api/captain/skills")
     assert code == 200
+    code, body = call("/api/captain/orchestration")
+    assert code == 200
+    assert "active_processes" in body
+    assert "workspaces" in body
+    assert "recent_runs" in body
+    assert "tmux_sessions" in body
+    assert "action_needed" in body
     code, body = call("/api/captain/sync", {}, method="POST")
     assert code == 200
     code, body = call("/api/captain/compact", {"reason": "manual"}, method="POST")
@@ -171,6 +178,45 @@ def test_captain_pause_resume_status_api(tmp_path: Path, monkeypatch):
     assert code == 200
     assert body["captain_running"] is False
     server.shutdown()
+
+
+def test_orchestration_reads_workspaces_and_never_raises(tmp_path: Path, monkeypatch):
+    home = tmp_path / "hermes"
+    home.mkdir()
+    work = tmp_path / "workspaces" / "star-game"
+    work.mkdir(parents=True)
+    (work / "index.html").write_text("<html><body>game</body></html>\n", encoding="utf-8")
+    (work / "game.js").write_text("console.log('play')\n", encoding="utf-8")
+    ledger = home / "swarm-bot"
+    ledger.mkdir()
+    (ledger / "captain-spend.jsonl").write_text(
+        json.dumps({"ts": "2026-12-25T03:00:00Z", "agent": "captain", "model": "deepseek/deepseek-v4-flash", "kind": "lane", "cost_usd": 0.12, "status": "ok"}) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HERDZ_CAPTAIN_WORKSPACES", str(tmp_path / "workspaces"))
+    monkeypatch.setenv("HERDZ_CAPTAIN_WORKSPACE_ROOT", str(tmp_path / "workspaces"))
+    payload = orchestration(home)
+    names = [row["name"] for row in payload["workspaces"]]
+    assert "star-game" in names
+    game = next(row for row in payload["workspaces"] if row["name"] == "star-game")
+    assert game["has_preview"] is True
+    assert game["preview_url"] == "/api/captain/preview/star-game/"
+    assert any(item["path"] == "game.js" or item["path"] == "index.html" for item in game["recent_files"])
+    assert payload["recent_runs"]
+    assert payload["recent_runs"][0]["cost_usd"] == 0.12
+    assert payload["action_needed"] == []
+    (ledger / "captain-spend.jsonl").write_text(
+        json.dumps({"ts": "2026-12-25T03:01:00Z", "agent": "captain", "model": "deepseek/deepseek-v4-flash", "kind": "lane", "cost_usd": 0.4, "status": "failed"}) + "\n",
+        encoding="utf-8",
+    )
+    failed = orchestration(home)
+    assert failed["action_needed"]
+    assert any(row["kind"] == "failed-run" for row in failed["action_needed"])
+    missing = orchestration(tmp_path / "missing-home")
+    assert missing["workspaces"] == [] or isinstance(missing["workspaces"], list)
+    assert isinstance(missing["active_processes"], list)
+    assert isinstance(missing["tmux_sessions"], list)
+    assert isinstance(missing["action_needed"], list)
 
 
 def test_cockpit_shell_is_english_and_keeps_gpu_labels():
@@ -186,11 +232,15 @@ def test_cockpit_shell_is_english_and_keeps_gpu_labels():
         "Spaces &amp; Lanes",
         "Cockpit",
         "Queue",
-        "Events",
+        "Skills",
+        "Memories",
+        "Orchestration",
+        "RESULTS",
         "Costs",
         "Focus",
         "Inspector",
         'id="captain-topbar"',
+        'id="captain-start"',
         "Export CSV",
         "CLOUD GPU OFF",
         "Today",
@@ -214,5 +264,14 @@ def test_cockpit_shell_is_english_and_keeps_gpu_labels():
     assert "captain-fullscreen" in SCRIPT
     assert "setCaptainInspector(" in SCRIPT
     assert ".cockpit-bar" not in SCRIPT
-    assert "grid-template-columns: 168px" in STYLE
+    assert "grid-template-columns: 190px" in STYLE
+    assert "/api/captain/orchestration" in SCRIPT
+    assert "Standing by — idle" in SCRIPT
+    assert "No action needed" in SCRIPT
+    assert "Needs You" in SCRIPT
+    assert "In Progress" in SCRIPT
+    assert "Previews &amp; History" in SCRIPT
+    assert "ACTION" in SCRIPT
+    assert "RUNNING" in SCRIPT
+    assert 'missionPill("go")' in SCRIPT
     assert "body.captain-fullscreen .sidebar" in STYLE
