@@ -2841,8 +2841,12 @@ body.captain-open:not(.captain-peek) .chat-bar .name-hit { pointer-events: auto;
 .cockpit-main.is-split .mission-command { grid-column: 1 / span 2; }
 @media (max-width: 860px) {
   .cockpit-body { grid-template-columns: 1fr; }
-  .cockpit-main.is-split { grid-template-columns: 1fr; }
-  .cockpit-main.is-split #mission-panel, .cockpit-main.is-split .cockpit-xterm-wrap, .cockpit-main.is-split .mission-command { grid-column: 1; }
+  .cockpit-main.is-split {
+    display: flex; flex-direction: column; grid-template-columns: 1fr;
+  }
+  .cockpit-main.is-split #mission-panel { order: 1; max-height: 46vh; overflow: auto; }
+  .cockpit-main.is-split .cockpit-xterm-wrap { order: 2; position: relative; z-index: 0; }
+  .cockpit-main.is-split .mission-command { order: 3; }
 }
 .cockpit-orch-strip .orch-live, .cockpit-orch-strip .orch-idle {
   flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;

@@ -240,6 +240,7 @@ def main() -> None:
             mobile.wait_for_selector(".cockpit-touch-keys", state="visible", timeout=5000)
             results["mobile_layout"] = _assert_captain_layout(mobile, False)
             mobile.locator("#mission-panel").scroll_into_view_if_needed()
+            mobile.wait_for_selector(".needs-banner", timeout=5000)
             mobile.screenshot(path=str(ARTIFACTS / "after-captain-mission-mobile.png"), full_page=False)
             results["mobile"] = _exercise(mobile)
             results["page_errors"] = errors
