@@ -848,8 +848,10 @@ def _recent_files(path: Path, limit: int = 6) -> list[dict[str, Any]]:
     except OSError:
         return []
     for root, dirs, files in walker:
-        dirs[:] = [name for name in dirs if name != ".git" and not name.startswith(".")]
+        dirs[:] = [name for name in dirs if name not in {".git", "node_modules", ".captain"} and not name.startswith(".")]
         for name in files:
+            if name in {".captain-status.json", ".captain-meta.json"}:
+                continue
             scanned += 1
             if scanned > 400:
                 break
@@ -1070,6 +1072,246 @@ def _action_needed(home: Path, runs: list[dict[str, Any]], sessions: list[dict[s
     return rows[:24]
 
 
+_PROJECT_RANK = {"needs_you": 0, "running": 1, "ready": 2, "idle": 3}
+
+
+def _norm_project_status(value: Any) -> str:
+    text = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+    mapping = {
+        "needs_you": "needs_you",
+        "needsyou": "needs_you",
+        "blocked": "needs_you",
+        "approval": "needs_you",
+        "running": "running",
+        "working": "running",
+        "active": "running",
+        "ready": "ready",
+        "done": "ready",
+        "complete": "ready",
+        "idle": "idle",
+        "standing_by": "idle",
+    }
+    return mapping.get(text, "idle")
+
+
+def _read_project_state(path: Path) -> dict[str, Any]:
+    state_path = path / ".captain" / "state.json"
+    if not state_path.is_file():
+        return {}
+    try:
+        payload = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _clean_lanes(rows: Any) -> list[dict[str, Any]]:
+    lanes: list[dict[str, Any]] = []
+    if not isinstance(rows, list):
+        return lanes
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        ident = str(item.get("id") or item.get("name") or "").strip()
+        if not ident:
+            continue
+        lanes.append(
+            {
+                "id": ident,
+                "name": str(item.get("name") or ident),
+                "role": str(item.get("role") or ""),
+                "status": _norm_project_status(item.get("status")),
+                "current_task": str(item.get("current_task") or item.get("summary") or ""),
+                "progress_pct": max(0, min(100, int(item.get("progress_pct") or 0))),
+                "tmux_session": str(item.get("tmux_session") or ""),
+                "updated_at": str(item.get("updated_at") or ""),
+            }
+        )
+    return lanes
+
+
+def _clean_tasks(rows: Any) -> list[dict[str, Any]]:
+    tasks: list[dict[str, Any]] = []
+    if not isinstance(rows, list):
+        return tasks
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        ident = str(item.get("id") or item.get("title") or "").strip()
+        if not ident:
+            continue
+        tasks.append(
+            {
+                "id": ident,
+                "title": str(item.get("title") or ident),
+                "status": str(item.get("status") or "idle"),
+                "lane": str(item.get("lane") or ""),
+                "cost_usd": float(item.get("cost_usd") or 0),
+            }
+        )
+    return tasks
+
+
+def _clean_needs_you(rows: Any) -> list[dict[str, Any]]:
+    needs: list[dict[str, Any]] = []
+    if not isinstance(rows, list):
+        return needs
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        prompt = str(item.get("prompt") or item.get("title") or "").strip()
+        if not prompt:
+            continue
+        options = item.get("options") if isinstance(item.get("options"), list) else []
+        needs.append(
+            {
+                "id": str(item.get("id") or prompt)[:80],
+                "prompt": prompt,
+                "options": [str(opt) for opt in options][:8],
+                "created_at": str(item.get("created_at") or ""),
+            }
+        )
+    return needs
+
+
+def _fallback_project(path: Path, sessions: list[dict[str, Any]]) -> dict[str, Any]:
+    name = path.name
+    branch, commit = _git_info(path)
+    has_preview = (path / "index.html").is_file() or (path / "dist" / "index.html").is_file()
+    recent = _recent_files(path, limit=1)
+    last_file = recent[0]["path"] if recent else ""
+    age = int(recent[0]["age_sec"]) if recent else 10**9
+    lane_session = f"lane-{name}"
+    match = next((row for row in sessions if str(row.get("name") or "") in {lane_session, name}), None)
+    running = bool(match and str(match.get("status") or "") == "running")
+    if running or age <= 300:
+        status = "running"
+    elif has_preview:
+        status = "ready"
+    else:
+        status = "idle"
+    summary_bits = []
+    if commit.get("subject"):
+        summary_bits.append(str(commit.get("subject")))
+    if last_file:
+        summary_bits.append(f"Last touched {last_file}")
+    lanes = []
+    if match:
+        lanes.append(
+            {
+                "id": lane_session,
+                "name": lane_session,
+                "role": "lane",
+                "status": "running" if running else "idle",
+                "current_task": str(match.get("command") or "Live lane session"),
+                "progress_pct": 0,
+                "tmux_session": lane_session,
+                "updated_at": "",
+            }
+        )
+    return {
+        "id": name,
+        "name": name,
+        "title": name,
+        "status": status,
+        "summary": " · ".join(summary_bits) or "Standing by",
+        "progress": {"done": 1 if has_preview else 0, "total": 1},
+        "needs_you": [],
+        "lanes": lanes,
+        "tasks": [],
+        "cost_usd": 0.0,
+        "branch": branch,
+        "last_commit": commit,
+        "has_preview": has_preview,
+        "preview_url": f"/api/captain/preview/{name}/" if has_preview else "",
+        "last_file": last_file,
+        "mtime": _workspace_mtime(path),
+        "source": "fallback",
+    }
+
+
+def _project_from_workspace(path: Path, sessions: list[dict[str, Any]]) -> dict[str, Any]:
+    state = _read_project_state(path)
+    if not state:
+        return _fallback_project(path, sessions)
+    fallback = _fallback_project(path, sessions)
+    progress = state.get("progress") if isinstance(state.get("progress"), dict) else {}
+    needs = _clean_needs_you(state.get("needs_you"))
+    status = _norm_project_status(state.get("status") or fallback["status"])
+    if needs:
+        status = "needs_you"
+    lanes = _clean_lanes(state.get("lanes")) or fallback["lanes"]
+    tasks = _clean_tasks(state.get("tasks"))
+    done = int(progress.get("done") or sum(1 for task in tasks if str(task.get("status") or "").lower() in {"done", "ready", "complete"}))
+    total = int(progress.get("total") or len(tasks) or fallback["progress"]["total"] or 1)
+    return {
+        **fallback,
+        "title": str(state.get("title") or path.name),
+        "status": status,
+        "summary": str(state.get("summary") or fallback["summary"]),
+        "progress": {"done": max(0, done), "total": max(1, total)},
+        "needs_you": needs,
+        "lanes": lanes,
+        "tasks": tasks,
+        "cost_usd": float(state.get("cost_usd") or 0),
+        "source": "state",
+    }
+
+
+def list_projects(home: Path, sessions: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    sessions = sessions if sessions is not None else []
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for root in workspace_roots(home):
+        if not root.is_dir():
+            continue
+        try:
+            children = [path for path in root.iterdir() if path.is_dir() and not path.name.startswith(".")]
+        except OSError:
+            children = []
+        for child in children:
+            if child.name in seen:
+                continue
+            seen.add(child.name)
+            try:
+                rows.append(_project_from_workspace(child, sessions))
+            except Exception:
+                continue
+    rows.sort(key=lambda row: (_PROJECT_RANK.get(str(row.get("status") or "idle"), 9), -float(row.get("mtime") or 0), str(row.get("name") or "")))
+    return rows
+
+
+def route_command(home: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    target = str((payload or {}).get("target") or "global").strip() or "global"
+    lane = str((payload or {}).get("lane") or "").strip()
+    message = str((payload or {}).get("message") or "").strip()
+    if not message:
+        raise ValueError("message is required")
+    if "\x00" in message:
+        raise ValueError("message is invalid")
+    session = "captain-main"
+    if lane:
+        session = lane if lane.startswith(("lane-", "captain-", "agent-")) else f"lane-{lane}"
+    elif target not in {"global", "captain", "captain-main"}:
+        session = target if target.startswith(("lane-", "captain-", "agent-")) else f"lane-{target}"
+    result = {"ok": True, "target": target, "lane": lane, "session": session, "message": message}
+    try:
+        from hermes_swarm import captain
+
+        if captain.container_running():
+            sent = captain.send_terminal(session, message)
+            result.update(sent if isinstance(sent, dict) else {})
+            result["delivered"] = True
+            return result
+    except Exception as exc:
+        result["delivered"] = False
+        result["detail"] = str(exc)[:180]
+        return result
+    result["delivered"] = False
+    result["detail"] = "sandbox offline"
+    return result
+
+
 def orchestration(home: Path) -> dict[str, Any]:
     """Read-only Captain production snapshot. Missing docker/git/files never raise."""
     try:
@@ -1104,8 +1346,15 @@ def orchestration(home: Path) -> dict[str, Any]:
     elif workspaces:
         preview = str(next((row.get("preview_url") for row in workspaces if row.get("preview_url")), "") or "")
     idle = not processes and not any(row.get("status") == "running" for row in sessions)
+    try:
+        projects = list_projects(home, sessions)
+    except Exception:
+        projects = []
+    if any(row.get("status") == "needs_you" for row in projects):
+        idle = False
     return {
         "action_needed": needed,
+        "projects": projects,
         "active_processes": processes,
         "workspaces": workspaces,
         "recent_runs": runs,

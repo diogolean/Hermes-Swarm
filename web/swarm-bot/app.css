@@ -1650,7 +1650,7 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
 .cockpit-page { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; padding: 6px 8px; gap: 6px; }
 .cockpit { flex: 1; min-height: 0; height: 100%; display: grid; grid-template-rows: 1fr; gap: 6px; }
 .cockpit-bar, .cockpit-actions, .lane-row, .term-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.cockpit-body { min-height: 0; height: 100%; display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 6px; }
+.cockpit-body { min-height: 0; height: 100%; display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 6px; }
 .cockpit-body.is-rail-collapsed { grid-template-columns: 28px minmax(0, 1fr); }
 .cockpit-spaces, .cockpit-main, .global-term {
   min-height: 0; background: #101010; border: 1px solid #242424; border-radius: 8px; padding: 6px;
@@ -2795,6 +2795,55 @@ body.captain-open:not(.captain-peek) .chat-bar .name-hit { pointer-events: auto;
 .mc-link { border: 0; background: transparent; color: #9ff6fb; padding: 0; cursor: pointer; font: inherit; }
 .mc-quiet { display: flex; align-items: center; gap: 8px; }
 #captain-orchestration { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.captain-mosaic { margin: 0 6px 0 0; grid-template-columns: repeat(3, 5px); gap: 2px; }
+.captain-mosaic i { width: 5px; height: 5px; }
+.tree-project { display: grid; gap: 3px; padding: 4px 0; border-bottom: 1px solid #1c1c1c; }
+.tree-project.is-selected { background: #141414; }
+.tree-project-head { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.tree-expand, .tree-project-btn, .tree-lane, .lane-progress, .mission-switch button {
+  border: 0; background: transparent; color: #eee; text-align: left; cursor: pointer;
+}
+.tree-project-btn, .tree-lane { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; padding: 4px; }
+.tree-project-btn strong { font-size: 13px; white-space: nowrap; }
+.tree-project-btn, .tree-lane { flex-wrap: wrap; }
+.tree-lane span:nth-child(2) { white-space: nowrap; }
+.tree-status { font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 999px; white-space: nowrap; }
+.tree-status.is-needs_you { background: #5a1d12; color: #ffb4a2; }
+.tree-status.is-running { background: #12351f; color: #8dffb0; }
+.tree-status.is-ready { background: #13261a; color: #9ad7b0; }
+.tree-status.is-idle { background: #222; color: #bbb; }
+.tree-count, .tree-summary { color: #9a9a9a; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-lane { width: 100%; padding-left: 22px; }
+.mission-panel { display: grid; gap: 8px; min-width: 0; }
+.needs-banner { border: 1px solid #a33b28; background: #2a120e; border-radius: 8px; padding: 8px; display: grid; gap: 6px; }
+.needs-reply, .mission-command { display: flex; gap: 6px; align-items: center; }
+.needs-reply input, .mission-command input { flex: 1; min-width: 0; }
+.mission-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.mission-head h3 { margin: 0 0 4px; font-size: 16px; }
+.mission-preview { font-size: 13px; font-weight: 700; }
+.mission-progress, .lane-progress { display: grid; gap: 4px; }
+.mc-bar { display: block; height: 8px; background: #222; border-radius: 99px; overflow: hidden; }
+.mc-bar i { display: block; height: 100%; background: #3ddc84; }
+.mc-bar.is-live i { background: linear-gradient(90deg, #2f8a4e, #8dffb0, #2f8a4e); background-size: 200% 100%; animation: mcSweep 1.4s linear infinite; }
+@keyframes mcSweep { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+.mission-switch { display: flex; gap: 6px; flex-wrap: wrap; }
+.mission-switch button { border: 1px solid #2a2a2a; background: #121212; border-radius: 6px; padding: 3px 8px; }
+.mission-switch button.is-active { border-color: #4a4a4a; color: #9ff6fb; }
+.mission-lanes { display: grid; gap: 6px; }
+.lane-progress { border: 1px solid #242424; border-radius: 8px; padding: 6px; background: #121212; }
+.mission-tasks { margin: 0; padding-left: 18px; }
+.cockpit-main.is-mission .cockpit-xterm-wrap, .cockpit-main.is-mission .cockpit-orch-strip { display: none; }
+.cockpit-main.is-terminal .mission-panel, .cockpit-main.is-focus .mission-panel { display: none; }
+.cockpit-main.is-split { display: grid; grid-template-columns: minmax(260px, 0.95fr) minmax(280px, 1.15fr); grid-template-rows: auto minmax(0, 1fr) auto; }
+.cockpit-main.is-split #cockpit-picker, .cockpit-main.is-split #cockpit-alt, .cockpit-main.is-split .cockpit-orch-strip { display: none; }
+.cockpit-main.is-split #mission-panel { grid-column: 1; grid-row: 1 / span 2; overflow: auto; min-width: 0; }
+.cockpit-main.is-split .cockpit-xterm-wrap { grid-column: 2; grid-row: 1 / span 2; min-width: 0; }
+.cockpit-main.is-split .mission-command { grid-column: 1 / span 2; }
+@media (max-width: 860px) {
+  .cockpit-body { grid-template-columns: 1fr; }
+  .cockpit-main.is-split { grid-template-columns: 1fr; }
+  .cockpit-main.is-split #mission-panel, .cockpit-main.is-split .cockpit-xterm-wrap, .cockpit-main.is-split .mission-command { grid-column: 1; }
+}
 .cockpit-orch-strip .orch-live, .cockpit-orch-strip .orch-idle {
   flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }

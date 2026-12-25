@@ -48,6 +48,31 @@ def _seed(tmp: Path) -> Path:
     work.mkdir(parents=True)
     (work / "README.md").write_text("Demo app workspace\n", encoding="utf-8")
     (work / "index.html").write_text("<html><body>demo</body></html>\n", encoding="utf-8")
+    swarm = tmp / "workspaces" / "swarm-game"
+    captain_dir = swarm / ".captain"
+    captain_dir.mkdir(parents=True)
+    (swarm / "index.html").write_text("<html><body>swarm game</body></html>\n", encoding="utf-8")
+    (captain_dir / "state.json").write_text(
+        """{
+  "title": "Swarm Game",
+  "status": "running",
+  "summary": "Building gameplay and QA in parallel",
+  "progress": {"done": 2, "total": 3},
+  "needs_you": [{"id": "approve-art", "prompt": "Approve the hero sprite?", "options": ["Yes", "Revise"]}],
+  "lanes": [
+    {"id": "lane-gameplay", "name": "lane-gameplay", "role": "gameplay", "status": "running", "current_task": "Implement jump physics", "progress_pct": 62, "tmux_session": "lane-gameplay"},
+    {"id": "lane-qa", "name": "lane-qa", "role": "qa", "status": "running", "current_task": "Playtest level 1", "progress_pct": 40, "tmux_session": "lane-qa"}
+  ],
+  "tasks": [
+    {"id": "t1", "title": "Scaffold canvas", "status": "done", "lane": "lane-gameplay"},
+    {"id": "t2", "title": "Jump physics", "status": "running", "lane": "lane-gameplay"},
+    {"id": "t3", "title": "QA pass", "status": "idle", "lane": "lane-qa"}
+  ],
+  "cost_usd": 0.42
+}
+""",
+        encoding="utf-8",
+    )
     os.environ["HERDZ_CAPTAIN_PTY_LOCAL"] = "1"
     os.environ["HERDZ_CAPTAIN_PTY_SHELL"] = "/bin/bash" if Path("/bin/bash").is_file() else "/bin/sh"
     os.environ["HERDZ_CAPTAIN_HOME"] = str(captain_home)
@@ -97,7 +122,11 @@ def _assert_captain_layout(page, desktop: bool) -> dict:
     assert layout["termHeight"] >= 160, layout
     assert layout["canvasW"] > 0 and layout["canvasH"] > 0, layout
     if desktop:
-        assert layout["termWidth"] >= layout["captainsWidth"] * 0.70, layout
+        mission = page.locator("#mission-panel")
+        assert mission.count() == 1
+        assert page.locator(".captain-mosaic").count() >= 1
+        assert page.locator(".mc-bar").count() >= 1
+        assert page.locator(".needs-banner").count() == 1
     _assert_no_horizontal_scroll(page)
     return layout
 
@@ -155,7 +184,7 @@ def _exercise(page) -> dict:
     page.wait_for_selector('[data-captain-memory="CAPTAIN.md"]', timeout=5000)
     page.click('[data-captain-memory="CAPTAIN.md"]')
     page.locator(".cockpit-memory", has_text="CAPTAIN.md").locator("[data-captain-memory-send]").click()
-    page.click('[data-captain-tab="cockpit"]')
+    page.click('[data-captain-tab="mission"]')
     page.wait_for_selector("#cockpit-xterm .xterm", timeout=5000)
     page.wait_for_function(
         """() => (document.getElementById('cockpit-xterm') || {}).innerText.includes('CAPTAIN.md')""",
@@ -198,15 +227,13 @@ def main() -> None:
             results["desktop"] = _exercise(desktop)
             desktop.screenshot(path=str(ARTIFACTS / "after-captain-desktop-1280x800.png"), full_page=False)
             desktop.screenshot(path=str(ARTIFACTS / "captain-cockpit-xterm-desktop.png"), full_page=False)
-            desktop.click('[data-captain-tab="orchestration"]')
-            desktop.wait_for_selector("#captain-orchestration .orch-section", timeout=5000)
-            desktop.screenshot(path=str(ARTIFACTS / "after-captain-orchestration-desktop.png"), full_page=False)
+            desktop.screenshot(path=str(ARTIFACTS / "after-captain-mission-desktop.png"), full_page=False)
             desktop.click('[data-captain-tab="skills"]')
             desktop.wait_for_selector("#captain-skills", timeout=5000)
             desktop.screenshot(path=str(ARTIFACTS / "after-captain-skills-desktop.png"), full_page=False)
             desktop.click('[data-captain-tab="costs"]')
             desktop.wait_for_selector("#costs-export", timeout=5000)
-            desktop.click('[data-captain-tab="cockpit"]')
+            desktop.click('[data-captain-tab="mission"]')
             desktop.wait_for_selector("#cockpit-xterm .xterm", timeout=5000)
             desktop.click("#captain-focus")
             desktop.wait_for_function("() => document.body.classList.contains('captain-fullscreen')", timeout=3000)
@@ -217,6 +244,7 @@ def main() -> None:
             _open_cockpit(mobile, port)
             mobile.wait_for_selector(".cockpit-touch-keys", state="visible", timeout=5000)
             results["mobile_layout"] = _assert_captain_layout(mobile, False)
+            mobile.screenshot(path=str(ARTIFACTS / "after-captain-mission-mobile.png"), full_page=False)
             results["mobile"] = _exercise(mobile)
             results["page_errors"] = errors
             assert errors == [], errors

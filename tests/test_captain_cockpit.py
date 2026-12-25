@@ -212,11 +212,69 @@ def test_orchestration_reads_workspaces_and_never_raises(tmp_path: Path, monkeyp
     failed = orchestration(home)
     assert failed["action_needed"]
     assert any(row["kind"] == "failed-run" for row in failed["action_needed"])
+    idle = tmp_path / "workspaces" / "idle-notes"
+    idle.mkdir()
+    (idle / "notes.txt").write_text("quiet\n", encoding="utf-8")
+    running = tmp_path / "workspaces" / "swarm-game"
+    captain_dir = running / ".captain"
+    captain_dir.mkdir(parents=True)
+    (running / "index.html").write_text("<html><body>swarm</body></html>\n", encoding="utf-8")
+    (captain_dir / "state.json").write_text(json.dumps({
+        "title": "Swarm Game",
+        "status": "running",
+        "summary": "Building gameplay and QA in parallel",
+        "progress": {"done": 2, "total": 3},
+        "needs_you": [{"id": "approve-art", "prompt": "Approve the hero sprite?", "options": ["Yes", "Revise"], "created_at": "2026-12-25T03:10:00Z"}],
+        "lanes": [
+            {"id": "lane-gameplay", "name": "lane-gameplay", "role": "gameplay", "status": "running", "current_task": "Implement jump physics", "progress_pct": 62, "tmux_session": "lane-gameplay"},
+            {"id": "lane-qa", "name": "lane-qa", "role": "qa", "status": "running", "current_task": "Playtest level 1", "progress_pct": 40, "tmux_session": "lane-qa"},
+        ],
+        "tasks": [
+            {"id": "t1", "title": "Scaffold canvas", "status": "done", "lane": "lane-gameplay"},
+            {"id": "t2", "title": "Jump physics", "status": "running", "lane": "lane-gameplay"},
+            {"id": "t3", "title": "QA pass", "status": "idle", "lane": "lane-qa"},
+        ],
+        "cost_usd": 0.42,
+    }), encoding="utf-8")
+    ranked = orchestration(home)
+    statuses = [row["status"] for row in ranked["projects"]]
+    assert statuses[0] == "needs_you"
+    game_project = next(row for row in ranked["projects"] if row["id"] == "swarm-game")
+    assert game_project["source"] == "state"
+    assert game_project["title"] == "Swarm Game"
+    assert game_project["needs_you"][0]["prompt"] == "Approve the hero sprite?"
+    assert len(game_project["lanes"]) == 2
+    fallback = next(row for row in ranked["projects"] if row["id"] == "star-game")
+    assert fallback["source"] == "fallback"
+    assert fallback["has_preview"] is True
     missing = orchestration(tmp_path / "missing-home")
     assert missing["workspaces"] == [] or isinstance(missing["workspaces"], list)
     assert isinstance(missing["active_processes"], list)
     assert isinstance(missing["tmux_sessions"], list)
     assert isinstance(missing["action_needed"], list)
+    assert isinstance(missing["projects"], list)
+
+
+def test_route_command_targets_global_or_lane(tmp_path: Path, monkeypatch):
+    from hermes_swarm.captain_cockpit import route_command
+
+    home = tmp_path / "hermes"
+    home.mkdir()
+    sent = []
+
+    def fake_send(session, text, enter=True, runner=None):
+        sent.append((session, text))
+        return {"ok": True, "session": session}
+
+    monkeypatch.setattr("hermes_swarm.captain.container_running", lambda runner=None: True)
+    monkeypatch.setattr("hermes_swarm.captain.send_terminal", fake_send)
+    global_row = route_command(home, {"target": "global", "message": "status"})
+    assert global_row["session"] == "captain-main"
+    lane_row = route_command(home, {"target": "swarm-game", "lane": "lane-qa", "message": "retest"})
+    assert lane_row["session"] == "lane-qa"
+    project_row = route_command(home, {"target": "swarm-game", "message": "continue"})
+    assert project_row["session"] == "lane-swarm-game"
+    assert sent == [("captain-main", "status"), ("lane-qa", "retest"), ("lane-swarm-game", "continue")]
 
 
 def test_cockpit_shell_is_english_and_keeps_gpu_labels():
@@ -234,7 +292,7 @@ def test_cockpit_shell_is_english_and_keeps_gpu_labels():
         "Queue",
         "Skills",
         "Memories",
-        "Orchestration",
+        "Mission Control",
         "RESULTS",
         "Costs",
         "Focus",
@@ -264,7 +322,9 @@ def test_cockpit_shell_is_english_and_keeps_gpu_labels():
     assert "captain-fullscreen" in SCRIPT
     assert "setCaptainInspector(" in SCRIPT
     assert ".cockpit-bar" not in SCRIPT
-    assert "grid-template-columns: 190px" in STYLE
+    assert "grid-template-columns: 240px" in STYLE
+    assert "/api/captain/command" in SCRIPT
+    assert "grid-loader captain-mosaic" in SCRIPT
     assert "/api/captain/orchestration" in SCRIPT
     assert "Standing by — idle" in SCRIPT
     assert "No action needed" in SCRIPT

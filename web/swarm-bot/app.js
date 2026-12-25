@@ -7192,7 +7192,7 @@ async function loadHubTokens() {
 
 const CLOUD_CAPTAIN_ID = "cloud-sandbox";
 let captainsSnapshot = { captains: [], tasks: [] };
-let captainTab = "cockpit";
+let captainTab = "mission";
 let cockpitTermLine = "";
 let cockpitState = {
   view: "cockpit",
@@ -7218,6 +7218,11 @@ let cockpitState = {
   focusMode: false,
   orchestration: null,
   orchAt: 0,
+  selectedProject: "",
+  selectedLane: "",
+  missionView: "split",
+  expandedProjects: {},
+  commandTarget: "global",
   telemetry: {},
   alerts: [],
   activeModel: "deepseek/deepseek-v4-flash",
@@ -7356,7 +7361,77 @@ function armCaptainStop(button) {
 }
 
 function captainPaneVisible() {
-  return captainTab === "cockpit" || captainTab === "chat" || captainTab === "swarm" || captainTab === "council";
+  return captainTab === "mission" || captainTab === "cockpit" || captainTab === "chat" || captainTab === "swarm" || captainTab === "council";
+}
+
+function mosaicHtml() {
+  return `<span class="grid-loader captain-mosaic" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>`;
+}
+
+function statusWord(status) {
+  const value = String(status || "idle");
+  if (value === "needs_you") return "Needs You";
+  if (value === "running") return "Running";
+  if (value === "ready") return "Ready";
+  return "Idle";
+}
+
+function selectedProject() {
+  const projects = ((cockpitState.orchestration || {}).projects || []);
+  return projects.find((row) => row.id === cockpitState.selectedProject) || projects[0] || null;
+}
+
+function progressPct(project) {
+  const progress = (project && project.progress) || {};
+  const total = Math.max(1, Number(progress.total) || 1);
+  return Math.max(0, Math.min(100, Math.round((Number(progress.done) || 0) / total * 100)));
+}
+
+function paintProjectTree() {
+  const host = $("cockpit-spaces");
+  if (!host) return;
+  const collapsed = Boolean(cockpitState.railCollapsed);
+  host.classList.toggle("is-collapsed", collapsed);
+  const body = host.closest(".cockpit-body");
+  if (body) body.classList.toggle("is-rail-collapsed", collapsed);
+  if (collapsed) {
+    host.innerHTML = `<button type="button" class="rail-icon" id="cockpit-rail-toggle" title="Expand projects" aria-label="Expand projects">»</button>`;
+    return;
+  }
+  const projects = ((cockpitState.orchestration || {}).projects || []);
+  const rows = projects.map((project) => {
+    const open = cockpitState.expandedProjects[project.id] !== false;
+    const selected = (cockpitState.selectedProject || (projects[0] && projects[0].id)) === project.id;
+    const preview = project.has_preview ? `<a class="rail-icon" href="${escapeHtml(previewHref(project.preview_url))}" target="_blank" rel="noopener" title="Open preview">↗</a>` : "";
+    const mosaic = project.status === "running" ? mosaicHtml() : "";
+    const lanes = open ? (project.lanes || []).map((lane) => `<button type="button" class="tree-lane${cockpitState.selectedLane === (lane.tmux_session || lane.id) ? " is-active" : ""}" data-project-lane="${escapeHtml(lane.tmux_session || lane.id)}" data-project-id="${escapeHtml(project.id)}"><span class="tree-status is-${escapeHtml(lane.status || "idle")}">${escapeHtml(statusWord(lane.status))}</span><span>${escapeHtml(lane.name || lane.id)}</span><span class="tree-summary">${escapeHtml(lane.current_task || lane.role || "")}</span></button>`).join("") : "";
+    return `<section class="tree-project${selected ? " is-selected" : ""}"><div class="tree-project-head"><button type="button" class="tree-expand" data-project-expand="${escapeHtml(project.id)}">${open ? "▾" : "▸"}</button><button type="button" class="tree-project-btn" data-project-id="${escapeHtml(project.id)}">${mosaic}<strong>${escapeHtml(project.title || project.name)}</strong><span class="tree-status is-${escapeHtml(project.status || "idle")}">${escapeHtml(statusWord(project.status))}</span><span class="tree-count">${escapeHtml(String((project.progress || {}).done || 0))}/${escapeHtml(String((project.progress || {}).total || 0))}</span></button>${preview}</div>${lanes}</section>`;
+  }).join("") || `<p class="hint">No projects yet.</p>`;
+  host.innerHTML = `<div class="rail-head"><button type="button" class="rail-icon" id="cockpit-rail-toggle" title="Collapse projects" aria-label="Collapse projects">«</button><strong>Projects</strong></div>${rows}`;
+}
+
+function paintMissionPanel() {
+  const host = $("mission-panel");
+  if (!host) return;
+  const project = selectedProject();
+  if (!project) {
+    host.innerHTML = `<p class="hint">No project selected.</p>`;
+    return;
+  }
+  const needs = [];
+  for (const row of ((cockpitState.orchestration || {}).projects || [])) {
+    for (const item of (row.needs_you || [])) needs.push({ project: row, item });
+  }
+  const banner = needs.length ? `<section class="needs-banner"><strong>Needs You</strong><p>${escapeHtml(needs[0].item.prompt)}</p><form id="needs-reply" class="needs-reply"><input name="reply" placeholder="Reply to Captain..." autocomplete="off"><button type="submit">Send</button></form></section>` : "";
+  const pct = progressPct(project);
+  const preview = project.has_preview ? `<a class="open-app mission-preview" href="${escapeHtml(previewHref(project.preview_url))}" target="_blank" rel="noopener">Open Preview ↗</a>` : "";
+  const commit = project.last_commit || {};
+  const lanes = (project.lanes || []).map((lane) => {
+    const running = lane.status === "running";
+    return `<button type="button" class="lane-progress${cockpitState.selectedLane === (lane.tmux_session || lane.id) ? " is-active" : ""}" data-project-lane="${escapeHtml(lane.tmux_session || lane.id)}" data-project-id="${escapeHtml(project.id)}"><span>${running ? mosaicHtml() : ""} ${escapeHtml(lane.name || lane.id)}</span><span class="tree-summary">${escapeHtml(lane.current_task || "")}</span><span class="mc-bar${running ? " is-live" : ""}"><i style="width:${Number(lane.progress_pct) || 0}%"></i></span></button>`;
+  }).join("") || `<p class="hint">No parallel lanes yet.</p>`;
+  const tasks = (project.tasks || []).map((task) => `<li><span class="tree-status is-${escapeHtml(String(task.status || "idle").replace(" ", "_"))}">${escapeHtml(task.status || "idle")}</span> ${escapeHtml(task.title || task.id)}${task.lane ? ` · ${escapeHtml(task.lane)}` : ""}</li>`).join("") || `<li>No tasks listed.</li>`;
+  host.innerHTML = `${banner}<header class="mission-head"><div><h3>${escapeHtml(project.title || project.name)}</h3><p>${escapeHtml(project.summary || "")}</p><p class="hint">${escapeHtml(project.branch || "no branch")} · ${escapeHtml(commit.hash || "")} ${escapeHtml(commit.subject || "")} · ${money(project.cost_usd)}</p></div>${project.status === "running" ? mosaicHtml() : ""}${preview}</header><div class="mission-progress"><span>Project progress ${escapeHtml(String((project.progress || {}).done || 0))}/${escapeHtml(String((project.progress || {}).total || 0))}</span><span class="mc-bar${project.status === "running" ? " is-live" : ""}"><i style="width:${pct}%"></i></span></div><div class="mission-switch"><button type="button" data-mission-view="split"${cockpitState.missionView === "split" ? " class=\"is-active\"" : ""}>Split</button><button type="button" data-mission-view="mission"${cockpitState.missionView === "mission" ? " class=\"is-active\"" : ""}>Mission</button><button type="button" data-mission-view="terminal"${cockpitState.missionView === "terminal" ? " class=\"is-active\"" : ""}>Terminal</button><button type="button" data-mission-view="focus"${cockpitState.missionView === "focus" ? " class=\"is-active\"" : ""}>Focus</button></div><div class="mission-lanes">${lanes}</div><ul class="mission-tasks">${tasks}</ul>`;
 }
 
 function relativeAge(seconds) {
@@ -7383,7 +7458,7 @@ function paintOrchestrationStrip() {
   const preview = previewHref(data.preview_url || "");
   const cost = money((cockpitState.costs || {}).today);
   const focusBtn = `<button type="button" class="rail-icon" data-term-focus-live title="Focus terminal">TERM</button>`;
-  const orchBtn = `<button type="button" class="rail-icon" data-captain-tab="orchestration">ORCH</button>`;
+  const orchBtn = `<button type="button" class="rail-icon" data-captain-tab="mission">ORCH</button>`;
   const previewBtn = preview ? `<a class="rail-icon" href="${escapeHtml(preview)}" target="_blank" rel="noopener">PREV ↗</a>` : "";
   if (needed.length) {
     const first = needed[0] || {};
@@ -7442,9 +7517,11 @@ function setCaptainTab(name) {
   } else if (captainTab === "council") {
     cockpitState.view = "cockpit";
     cockpitState.picker = "council";
-  } else if (captainTab === "cockpit") {
+  } else if (captainTab === "cockpit" || captainTab === "mission") {
     cockpitState.view = "cockpit";
     cockpitState.picker = "";
+    if (captainTab === "cockpit") cockpitState.missionView = "terminal";
+    if (captainTab === "mission" && cockpitState.missionView === "terminal") cockpitState.missionView = "split";
   }
   for (const button of document.querySelectorAll("[data-captain-tab]")) {
     button.classList.toggle("is-active", button.dataset.captainTab === captainTab);
@@ -7879,6 +7956,22 @@ function connectCockpitPty(session) {
 }
 
 function paintCockpitSidebar() {
+  paintProjectTree();
+  paintMissionPanel();
+  applyMissionView();
+}
+
+function applyMissionView() {
+  const main = document.querySelector(".cockpit-main");
+  if (!main) return;
+  const view = cockpitState.missionView || "split";
+  main.classList.remove("is-split", "is-mission", "is-terminal", "is-focus");
+  main.classList.add(`is-${view}`);
+  if (view === "focus") setCaptainFocus(true);
+  scheduleCockpitFit();
+}
+
+function paintCockpitSidebarLegacy() {
   const host = $("cockpit-spaces");
   if (!host) return;
   const lanes = (cockpitState.cockpitLanes && cockpitState.cockpitLanes.length) ? cockpitState.cockpitLanes : terminalState.lanes;
@@ -7954,13 +8047,13 @@ function drawCaptains(data) {
   const alt = cockpitAltHtml();
   const showingAlt = Boolean($("cockpit-alt") && $("cockpit-alt").innerHTML.trim());
   const hasTerm = Boolean($("cockpit-xterm-wrap") || $("cockpit-term-view") || $("cockpit-term"));
-  const shellReady = Boolean($("cockpit-spaces") && $("cockpit-send"));
+  const shellReady = Boolean($("cockpit-spaces") && $("cockpit-send") && $("mission-panel"));
   const needsRebuild = !shellReady || Boolean(alt) !== showingAlt || (!alt && !hasTerm);
   if (needsRebuild) {
     host.innerHTML = `<div class="cockpit">
     <div class="cockpit-body">
       <aside class="cockpit-spaces" id="cockpit-spaces"></aside>
-      <div class="cockpit-main"><div id="cockpit-picker">${cockpitPickerHtml()}</div><div id="cockpit-alt">${alt}</div>${alt ? "" : cockpitMainHtml()}<form id="cockpit-send" class="term-input"><input name="text" value="${escapeHtml(cockpitState.command)}" placeholder="$ Type command, /swarm <mission>, or /council <question>..." autocomplete="off"><button type="submit">Send</button></form></div>
+      <div class="cockpit-main is-split"><div id="cockpit-picker">${cockpitPickerHtml()}</div><div id="cockpit-alt">${alt}</div><div id="mission-panel" class="mission-panel"></div>${alt ? "" : cockpitMainHtml()}<form id="cockpit-send" class="term-input mission-command"><select id="command-target" aria-label="Command target"><option value="global">Captain (Global)</option></select><input name="text" value="${escapeHtml(cockpitState.command)}" placeholder="Send instruction, /swarm mission, or reply to Captain..." autocomplete="off"><button type="submit">Send</button></form></div>
     </div>
   </div>`;
   } else if (!needsRebuild) {
@@ -7987,7 +8080,18 @@ async function loadCaptainOrchestration() {
     cockpitState.orchestration = await api("/api/captain/orchestration");
     cockpitState.orchAt = Date.now();
   } catch (error) {
-    cockpitState.orchestration = cockpitState.orchestration || { idle: true, workspaces: [], tmux_sessions: [], active_processes: [], recent_runs: [] };
+    cockpitState.orchestration = cockpitState.orchestration || { idle: true, projects: [], workspaces: [], tmux_sessions: [], active_processes: [], recent_runs: [] };
+  }
+  if (!cockpitState.selectedProject) {
+    const first = ((cockpitState.orchestration || {}).projects || [])[0];
+    if (first) cockpitState.selectedProject = first.id;
+  }
+  const target = $("command-target");
+  if (target) {
+    const projects = ((cockpitState.orchestration || {}).projects || []);
+    const current = cockpitState.commandTarget || "global";
+    target.innerHTML = `<option value="global">Captain (Global)</option>${projects.map((row) => `<option value="${escapeHtml(row.id)}">${escapeHtml(row.title || row.name)}</option>`).join("")}`;
+    target.value = current;
   }
   paintOrchestrationStrip();
   paintCaptainLibrary();
@@ -8102,7 +8206,7 @@ async function openCaptainCockpit() {
   cockpitPty.fallback = false;
   $("agent-name").textContent = "Captain";
   $("agent-desc").textContent = "Cockpit";
-  setCaptainTab(captainTab || "cockpit");
+  setCaptainTab(captainTab || "mission");
   $("sidebar").classList.remove("is-open");
   markOpened("captain");
   if ($("top-global-term")) $("top-global-term").classList.remove("is-active");
@@ -8283,9 +8387,19 @@ async function handleCockpitCommand(text) {
     drawCaptains(captainsSnapshot);
     return;
   }
-  if (sendCockpitPty(`${raw}\r`)) {
+  const target = ($("command-target") && $("command-target").value) || cockpitState.commandTarget || "global";
+  cockpitState.commandTarget = target;
+  if (target === "global" && sendCockpitPty(`${raw}\r`)) {
     cockpitState.chat = (cockpitState.chat || []).concat(raw);
     return;
+  }
+  try {
+    await api("/api/captain/command", { method: "POST", body: JSON.stringify({ target, lane: cockpitState.selectedLane || "", message: raw }) });
+    cockpitState.chat = (cockpitState.chat || []).concat(raw);
+    return;
+  } catch (error) {
+    if (sendCockpitPty(`${raw}\r`)) return;
+    throw error;
   }
   if (terminalState.active) {
     await api(`/api/captain/lanes/${encodeURIComponent(terminalState.active)}/input`, { method: "POST", body: JSON.stringify({ text: raw, enter: true }) });
@@ -8350,6 +8464,40 @@ $("captains").addEventListener("click", async (event) => {
       cockpitState.railCollapsed = !cockpitState.railCollapsed;
       paintCockpitSidebar();
       scheduleCockpitFit();
+      return;
+    }
+    const expandBtn = event.target.closest("[data-project-expand]");
+    if (expandBtn) {
+      const id = expandBtn.dataset.projectExpand;
+      cockpitState.expandedProjects[id] = cockpitState.expandedProjects[id] === false;
+      paintProjectTree();
+      return;
+    }
+    const projectBtn = event.target.closest("[data-project-id]");
+    if (projectBtn && !event.target.closest("[data-project-lane]")) {
+      cockpitState.selectedProject = projectBtn.dataset.projectId;
+      cockpitState.commandTarget = cockpitState.selectedProject;
+      cockpitState.selectedLane = "";
+      paintCockpitSidebar();
+      return;
+    }
+    const laneFocus = event.target.closest("[data-project-lane]");
+    if (laneFocus) {
+      cockpitState.selectedProject = laneFocus.dataset.projectId || cockpitState.selectedProject;
+      cockpitState.selectedLane = laneFocus.dataset.projectLane;
+      cockpitState.commandTarget = cockpitState.selectedProject || "global";
+      terminalState.active = cockpitState.selectedLane;
+      cockpitPty.fallback = false;
+      connectCockpitPty(cockpitSessionName());
+      paintCockpitSidebar();
+      return;
+    }
+    const viewBtnMission = event.target.closest("[data-mission-view]");
+    if (viewBtnMission) {
+      cockpitState.missionView = viewBtnMission.dataset.missionView;
+      if (cockpitState.missionView !== "focus") setCaptainFocus(false);
+      applyMissionView();
+      paintMissionPanel();
       return;
     }
     if (event.target.closest("#captain-refresh")) {
@@ -8552,6 +8700,9 @@ $("captains").addEventListener("submit", async (event) => {
     } else if (form.id === "cockpit-send") {
       const text = String(new FormData(form).get("text") || "");
       cockpitState.command = "";
+      await handleCockpitCommand(text);
+    } else if (form.id === "needs-reply") {
+      const text = String(new FormData(form).get("reply") || "");
       await handleCockpitCommand(text);
     } else {
       return;

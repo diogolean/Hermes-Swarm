@@ -4833,6 +4833,11 @@ class BotHandler(BaseHTTPRequestHandler):
 
         try:
             body = self._read_json()
+            if path == "/api/captain/command":
+                from hermes_swarm.captain_cockpit import route_command
+
+                self._json(200, route_command(self._study_home(), body if isinstance(body, dict) else {}))
+                return
             if path == "/api/captain/pause":
                 self._json(200, self._cockpit_call("pause"))
                 return
