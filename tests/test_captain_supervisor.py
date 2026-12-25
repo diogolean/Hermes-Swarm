@@ -261,7 +261,7 @@ def test_cockpit_shell_has_reload_results_and_model():
     page = (Path(__file__).resolve().parents[1] / "web" / "swarm-bot" / "index.html").read_text(encoding="utf-8")
     script = (Path(__file__).resolve().parents[1] / "web" / "swarm-bot" / "app.js").read_text(encoding="utf-8")
     assert "Reload" in page
-    assert "RESULTS" in page
+    assert "Results" in page
     assert 'id="captain-model"' in page
     assert "CONFIRM STOP" in script
     assert "/api/captain/reload" in script

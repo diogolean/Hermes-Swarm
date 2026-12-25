@@ -10,7 +10,18 @@ from pathlib import Path
 
 from hermes_swarm.bot_ui import AgentDirectory, make_server
 from hermes_swarm.captain import captain_status, start_captain, stop_captain
-from hermes_swarm.captain_cockpit import compact, list_skills, load_state, orchestration, pause, resume, status
+from hermes_swarm.captain_cockpit import (
+    _active_processes,
+    _git_info,
+    compact,
+    list_skills,
+    load_state,
+    orchestration,
+    pause,
+    project_group,
+    resume,
+    status,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGE = (ROOT / "web" / "swarm-bot" / "index.html").read_text(encoding="utf-8")
@@ -253,6 +264,68 @@ def test_orchestration_reads_workspaces_and_never_raises(tmp_path: Path, monkeyp
     assert isinstance(missing["tmux_sessions"], list)
     assert isinstance(missing["action_needed"], list)
     assert isinstance(missing["projects"], list)
+    assert fallback["group"] == "Prototypes"
+    assert game_project["group"] == "Prototypes"
+
+
+def test_project_group_fallback_and_state_override(tmp_path: Path, monkeypatch):
+    home = tmp_path / "hermes"
+    home.mkdir()
+    workspaces = tmp_path / "workspaces"
+    credit = workspaces / "clearrate-ai"
+    arcade = workspaces / "ztype-shooter"
+    custom = workspaces / "custom-lab"
+    credit.mkdir(parents=True)
+    arcade.mkdir(parents=True)
+    custom.mkdir(parents=True)
+    (custom / ".captain").mkdir()
+    (custom / ".captain" / "state.json").write_text(json.dumps({"title": "Custom Lab", "group": "Research", "status": "idle"}), encoding="utf-8")
+    monkeypatch.setenv("HERDZ_CAPTAIN_WORKSPACES", str(workspaces))
+    monkeypatch.setenv("HERDZ_CAPTAIN_WORKSPACE_ROOT", str(workspaces))
+    payload = orchestration(home)
+    by_id = {row["id"]: row for row in payload["projects"]}
+    assert by_id["clearrate-ai"]["group"] == "CredityUp Suite"
+    assert by_id["ztype-shooter"]["group"] == "Arcade Games"
+    assert by_id["custom-lab"]["group"] == "Research"
+    spaces = {row["name"]: row for row in payload["workspaces"]}
+    assert spaces["clearrate-ai"]["group"] == "CredityUp Suite"
+    assert project_group("loan-calc") == "Prototypes"
+    assert project_group("unknown-app") == "Prototypes"
+
+
+def test_active_processes_skip_defunct_zombies(monkeypatch):
+    def fake_docker(args, timeout=2.0):
+        del timeout
+        if args and args[0] == "ps":
+            return (
+                "11 Z 12 chrome-headless [chrome-headless] <defunct>\n"
+                "12 S 4 python3 python3 worker.py\n"
+                "13 Z+ 8 node node <defunct>\n"
+            )
+        return ""
+
+    monkeypatch.setattr("hermes_swarm.captain_cockpit._docker_quiet", fake_docker)
+    rows = _active_processes()
+    assert [row["pid"] for row in rows] == [12]
+    assert all("<defunct>" not in str(row.get("command") or "") for row in rows)
+
+
+def test_git_info_reads_real_branch(tmp_path: Path):
+    import subprocess
+
+    repo = tmp_path / "starbyte"
+    repo.mkdir()
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "checkout", "-b", "feat/starbyte-arcade-80s"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "captain@example.com"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Captain"], cwd=repo, check=True, capture_output=True)
+    (repo / "README.md").write_text("arcade\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "seed arcade"], cwd=repo, check=True, capture_output=True)
+    branch, commit = _git_info(repo)
+    assert branch == "feat/starbyte-arcade-80s"
+    assert commit["hash"]
+    assert commit["subject"] == "seed arcade"
 
 
 def test_route_command_targets_global_or_lane(tmp_path: Path, monkeypatch):
@@ -288,13 +361,16 @@ def test_cockpit_shell_is_english_and_keeps_gpu_labels():
         "Sync",
         "Compact",
         "Spaces &amp; Lanes",
-        "Cockpit",
+        "Split",
+        "Mission",
+        "Terminal",
         "Queue",
         "Skills",
         "Memories",
-        "Mission Control",
-        "RESULTS",
+        "Results",
         "Costs",
+        "Chat",
+        "More ▾",
         "Focus",
         "Inspector",
         'id="captain-topbar"',
@@ -322,7 +398,7 @@ def test_cockpit_shell_is_english_and_keeps_gpu_labels():
     assert "captain-fullscreen" in SCRIPT
     assert "setCaptainInspector(" in SCRIPT
     assert ".cockpit-bar" not in SCRIPT
-    assert "grid-template-columns: 240px" in STYLE
+    assert "grid-template-columns: 260px" in STYLE
     assert "/api/captain/command" in SCRIPT
     assert "grid-loader captain-mosaic" in SCRIPT
     assert "/api/captain/orchestration" in SCRIPT
@@ -335,3 +411,12 @@ def test_cockpit_shell_is_english_and_keeps_gpu_labels():
     assert "RUNNING" in SCRIPT
     assert 'missionPill("go")' in SCRIPT
     assert "body.captain-fullscreen .sidebar" in STYLE
+    assert "function setHtmlPreservingScroll(" in SCRIPT
+    assert "el.dataset.paintSig" in SCRIPT
+    assert "cadu-captain-folders" in SCRIPT
+    assert "cadu-captain-open-projects" in SCRIPT
+    assert "data-preview-open" in SCRIPT
+    assert "Preview ↗" in SCRIPT
+    assert 'aria-label="Preview ' in SCRIPT
+    assert 'id="captain-more"' in PAGE
+    assert 'id="project-tabs"' in SCRIPT

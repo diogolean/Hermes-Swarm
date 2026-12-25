@@ -711,6 +711,18 @@ _IDLE_COMMS = {
     "head",
 }
 _WORKER_HINTS = ("omp", "python", "node", "playwright", "git", "npm", "npx", "vite", "chromium", "chrome")
+_GROUP_BY_NAME = {
+    "clearrate-ai": "CredityUp Suite",
+    "creditscore-ai": "CredityUp Suite",
+    "taxshield-ai": "CredityUp Suite",
+    "insurecheck-ai": "CredityUp Suite",
+    "matchfinder-ai": "CredityUp Suite",
+    "couplesplit-ai": "CredityUp Suite",
+    "retro-arcade-type": "Arcade Games",
+    "ztype-shooter": "Arcade Games",
+    "retro-visual-tests": "Prototypes",
+    "loan-calc": "Prototypes",
+}
 
 
 def _run_quiet(argv: list[str], timeout: float = 2.0) -> str:
@@ -747,17 +759,27 @@ def _elapsed_label(seconds: int) -> str:
     return f"{hours}h {minutes}m"
 
 
+def project_group(name: str, state: dict[str, Any] | None = None) -> str:
+    if isinstance(state, dict):
+        group = str(state.get("group") or "").strip()
+        if group:
+            return group
+    return _GROUP_BY_NAME.get(str(name or ""), "Prototypes")
+
+
 def _active_processes() -> list[dict[str, Any]]:
-    text = _docker_quiet(["ps", "-eo", "pid=,etimes=,comm=,args="], timeout=2.0)
+    text = _docker_quiet(["ps", "-eo", "pid=,stat=,etimes=,comm=,args="], timeout=2.0)
     rows: list[dict[str, Any]] = []
     for line in text.splitlines():
-        parts = line.strip().split(None, 3)
-        if len(parts) < 3:
+        parts = line.strip().split(None, 4)
+        if len(parts) < 4:
             continue
-        pid, elapsed, comm = parts[0], parts[1], parts[2]
-        args = parts[3] if len(parts) > 3 else comm
+        pid, stat, elapsed, comm = parts[0], parts[1], parts[2], parts[3]
+        args = parts[4] if len(parts) > 4 else comm
         comm_l = comm.lower()
         args_l = args.lower()
+        if "Z" in str(stat).upper() or "<defunct>" in comm_l or "<defunct>" in args_l:
+            continue
         if comm_l in _IDLE_COMMS or comm_l.startswith("tmux"):
             continue
         if not any(hint in comm_l or hint in args_l for hint in _WORKER_HINTS):
@@ -824,11 +846,24 @@ def _tmux_session_rows() -> list[dict[str, Any]]:
     return rows
 
 
+def _git(path: Path, *args: str) -> str:
+    return _run_quiet(["git", "-c", "safe.directory=*", "-C", str(path), *args], timeout=1.2).strip()
+
+
 def _git_info(path: Path) -> tuple[str, dict[str, str]]:
     if not (path / ".git").exists():
         return "", {"hash": "", "subject": "", "time": ""}
-    branch = _run_quiet(["git", "-C", str(path), "rev-parse", "--abbrev-ref", "HEAD"], timeout=1.2).strip()
-    raw = _run_quiet(["git", "-C", str(path), "log", "-1", "--format=%h\t%s\t%cI"], timeout=1.2).strip()
+    branch = _git(path, "branch", "--show-current")
+    if not branch:
+        branch = _git(path, "symbolic-ref", "--short", "HEAD")
+    if not branch or branch == "HEAD":
+        abbrev = _git(path, "rev-parse", "--abbrev-ref", "HEAD")
+        if abbrev and abbrev != "HEAD":
+            branch = abbrev
+    if not branch or branch == "HEAD":
+        short = _git(path, "rev-parse", "--short", "HEAD")
+        branch = f"detached@{short}" if short else "detached"
+    raw = _git(path, "log", "-1", "--format=%h\t%s\t%cI")
     commit = {"hash": "", "subject": "", "time": ""}
     if raw:
         bits = raw.split("\t")
@@ -923,6 +958,7 @@ def _orchestration_workspaces(home: Path, processes: list[dict[str, Any]]) -> li
             rows.append(
                 {
                     "name": name,
+                    "group": project_group(name, _read_project_state(child)),
                     "branch": branch,
                     "last_commit": commit,
                     "has_preview": has_preview,
@@ -1213,6 +1249,7 @@ def _fallback_project(path: Path, sessions: list[dict[str, Any]]) -> dict[str, A
         "id": name,
         "name": name,
         "title": name,
+        "group": project_group(name),
         "status": status,
         "summary": " · ".join(summary_bits) or "Standing by",
         "progress": {"done": 1 if has_preview else 0, "total": 1},
@@ -1247,6 +1284,7 @@ def _project_from_workspace(path: Path, sessions: list[dict[str, Any]]) -> dict[
     return {
         **fallback,
         "title": str(state.get("title") or path.name),
+        "group": project_group(path.name, state),
         "status": status,
         "summary": str(state.get("summary") or fallback["summary"]),
         "progress": {"done": max(0, done), "total": max(1, total)},

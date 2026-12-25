@@ -7192,7 +7192,7 @@ async function loadHubTokens() {
 
 const CLOUD_CAPTAIN_ID = "cloud-sandbox";
 let captainsSnapshot = { captains: [], tasks: [] };
-let captainTab = "mission";
+let captainTab = "split";
 let cockpitTermLine = "";
 let cockpitState = {
   view: "cockpit",
@@ -7222,6 +7222,7 @@ let cockpitState = {
   selectedLane: "",
   missionView: "split",
   expandedProjects: {},
+  openProjects: [],
   commandTarget: "global",
   telemetry: {},
   alerts: [],
@@ -7361,7 +7362,121 @@ function armCaptainStop(button) {
 }
 
 function captainPaneVisible() {
-  return captainTab === "mission" || captainTab === "cockpit" || captainTab === "chat" || captainTab === "swarm" || captainTab === "council";
+  return captainTab === "mission" || captainTab === "split" || captainTab === "terminal" || captainTab === "cockpit" || captainTab === "chat" || captainTab === "swarm" || captainTab === "council";
+}
+
+const CAPTAIN_MORE_TABS = ["queue", "events", "results", "orchestration", "skills", "memories", "swarm", "council"];
+const CAPTAIN_GROUP_ORDER = ["CredityUp Suite", "Arcade Games", "Prototypes"];
+
+function setHtmlPreservingScroll(el, html) {
+  if (!el) return false;
+  if ((el.dataset.paintSig || "") === html) return false;
+  const top = el.scrollTop;
+  const left = el.scrollLeft;
+  const page = $("captains");
+  const pageTop = page ? page.scrollTop : 0;
+  const pageLeft = page ? page.scrollLeft : 0;
+  const fields = {};
+  for (const input of el.querySelectorAll("input, textarea, select")) {
+    const key = input.id || input.name;
+    if (!key) continue;
+    fields[key] = {
+      value: input.value,
+      start: input.selectionStart,
+      end: input.selectionEnd,
+      focused: document.activeElement === input,
+    };
+  }
+  el.innerHTML = html;
+  el.dataset.paintSig = html;
+  el.scrollTop = top;
+  el.scrollLeft = left;
+  if (page) {
+    page.scrollTop = pageTop;
+    page.scrollLeft = pageLeft;
+  }
+  for (const input of el.querySelectorAll("input, textarea, select")) {
+    const key = input.id || input.name;
+    const saved = key && fields[key];
+    if (!saved) continue;
+    input.value = saved.value;
+    if (saved.focused) {
+      input.focus({ preventScroll: true });
+      if (saved.start != null && typeof input.setSelectionRange === "function") {
+        try { input.setSelectionRange(saved.start, saved.end); } catch (error) { /* ignore unsupported inputs */ }
+      }
+    }
+  }
+  return true;
+}
+
+function loadCaptainFolders() {
+  try {
+    const raw = JSON.parse(localStorage.getItem("cadu-captain-folders") || "{}");
+    return raw && typeof raw === "object" ? raw : {};
+  } catch (error) {
+    return {};
+  }
+}
+
+function saveCaptainFolders(state) {
+  localStorage.setItem("cadu-captain-folders", JSON.stringify(state || {}));
+}
+
+function loadOpenProjects() {
+  try {
+    const raw = JSON.parse(localStorage.getItem("cadu-captain-open-projects") || "[]");
+    if (Array.isArray(raw)) return raw.map((id) => String(id || "")).filter(Boolean);
+    if (raw && Array.isArray(raw.ids)) return raw.ids.map((id) => String(id || "")).filter(Boolean);
+  } catch (error) {
+    return [];
+  }
+  return [];
+}
+
+function saveOpenProjects() {
+  localStorage.setItem("cadu-captain-open-projects", JSON.stringify({
+    ids: cockpitState.openProjects || [],
+    active: cockpitState.selectedProject || "",
+  }));
+}
+
+function projectGroupName(project) {
+  return String((project && project.group) || "Prototypes");
+}
+
+function openProjectTab(id) {
+  const ident = String(id || "");
+  if (!ident) return;
+  if (!cockpitState.openProjects.includes(ident)) cockpitState.openProjects = cockpitState.openProjects.concat(ident);
+  cockpitState.selectedProject = ident;
+  saveOpenProjects();
+}
+
+function closeProjectTab(id) {
+  const ident = String(id || "");
+  cockpitState.openProjects = (cockpitState.openProjects || []).filter((row) => row !== ident);
+  if (cockpitState.selectedProject === ident) {
+    cockpitState.selectedProject = cockpitState.openProjects[cockpitState.openProjects.length - 1] || ((((cockpitState.orchestration || {}).projects || [])[0] || {}).id || "");
+    cockpitState.commandTarget = cockpitState.selectedProject || "global";
+  }
+  saveOpenProjects();
+}
+
+function closeCaptainMore() {
+  const menu = $("captain-more-menu");
+  const button = $("captain-more");
+  if (menu) menu.hidden = true;
+  if (button) button.setAttribute("aria-expanded", "false");
+}
+
+function toggleCaptainMore() {
+  const menu = $("captain-more-menu");
+  const button = $("captain-more");
+  if (!menu || !button) return;
+  const open = menu.hidden;
+  menu.hidden = !open;
+  button.setAttribute("aria-expanded", open ? "true" : "false");
 }
 
 function mosaicHtml() {
@@ -7387,6 +7502,18 @@ function progressPct(project) {
   return Math.max(0, Math.min(100, Math.round((Number(progress.done) || 0) / total * 100)));
 }
 
+function previewLinkHtml(project) {
+  if (!project || !project.has_preview) return "";
+  return `<a class="rail-icon tree-preview" data-preview-open href="${escapeHtml(previewHref(project.preview_url))}" target="_blank" rel="noopener" title="Preview ↗" aria-label="Preview ${escapeHtml(project.title || project.name)}">↗</a>`;
+}
+
+function projectRowHtml(project, selectedId) {
+  const open = cockpitState.expandedProjects[project.id] !== false;
+  const selected = selectedId === project.id;
+  const lanes = open ? (project.lanes || []).map((lane) => `<button type="button" class="tree-lane${cockpitState.selectedLane === (lane.tmux_session || lane.id) ? " is-active" : ""}" data-project-lane="${escapeHtml(lane.tmux_session || lane.id)}" data-project-id="${escapeHtml(project.id)}"><span class="tree-status is-${escapeHtml(lane.status || "idle")}">${escapeHtml(statusWord(lane.status))}</span><span>${escapeHtml(lane.name || lane.id)}</span><span class="tree-summary">${escapeHtml(lane.current_task || lane.role || "")}</span></button>`).join("") : "";
+  return `<section class="tree-project${selected ? " is-selected" : ""}"><div class="tree-project-head"><button type="button" class="tree-expand" data-project-expand="${escapeHtml(project.id)}">${open ? "▾" : "▸"}</button><button type="button" class="tree-project-btn" data-project-id="${escapeHtml(project.id)}"><strong>${escapeHtml(project.title || project.name)}</strong><span class="tree-status is-${escapeHtml(project.status || "idle")}">${escapeHtml(statusWord(project.status))}</span><span class="tree-count">${escapeHtml(String((project.progress || {}).done || 0))}/${escapeHtml(String((project.progress || {}).total || 0))}</span></button>${previewLinkHtml(project)}</div>${lanes}</section>`;
+}
+
 function paintProjectTree() {
   const host = $("cockpit-spaces");
   if (!host) return;
@@ -7395,19 +7522,45 @@ function paintProjectTree() {
   const body = host.closest(".cockpit-body");
   if (body) body.classList.toggle("is-rail-collapsed", collapsed);
   if (collapsed) {
-    host.innerHTML = `<button type="button" class="rail-icon" id="cockpit-rail-toggle" title="Expand projects" aria-label="Expand projects">»</button>`;
+    setHtmlPreservingScroll(host, `<button type="button" class="rail-icon" id="cockpit-rail-toggle" title="Expand projects" aria-label="Expand projects">»</button>`);
     return;
   }
   const projects = ((cockpitState.orchestration || {}).projects || []);
-  const rows = projects.map((project) => {
-    const open = cockpitState.expandedProjects[project.id] !== false;
-    const selected = (cockpitState.selectedProject || (projects[0] && projects[0].id)) === project.id;
-    const preview = project.has_preview ? `<a class="rail-icon" href="${escapeHtml(previewHref(project.preview_url))}" target="_blank" rel="noopener" title="Open preview">↗</a>` : "";
-    const mosaic = project.status === "running" ? mosaicHtml() : "";
-    const lanes = open ? (project.lanes || []).map((lane) => `<button type="button" class="tree-lane${cockpitState.selectedLane === (lane.tmux_session || lane.id) ? " is-active" : ""}" data-project-lane="${escapeHtml(lane.tmux_session || lane.id)}" data-project-id="${escapeHtml(project.id)}"><span class="tree-status is-${escapeHtml(lane.status || "idle")}">${escapeHtml(statusWord(lane.status))}</span><span>${escapeHtml(lane.name || lane.id)}</span><span class="tree-summary">${escapeHtml(lane.current_task || lane.role || "")}</span></button>`).join("") : "";
-    return `<section class="tree-project${selected ? " is-selected" : ""}"><div class="tree-project-head"><button type="button" class="tree-expand" data-project-expand="${escapeHtml(project.id)}">${open ? "▾" : "▸"}</button><button type="button" class="tree-project-btn" data-project-id="${escapeHtml(project.id)}">${mosaic}<strong>${escapeHtml(project.title || project.name)}</strong><span class="tree-status is-${escapeHtml(project.status || "idle")}">${escapeHtml(statusWord(project.status))}</span><span class="tree-count">${escapeHtml(String((project.progress || {}).done || 0))}/${escapeHtml(String((project.progress || {}).total || 0))}</span></button>${preview}</div>${lanes}</section>`;
+  const selectedId = cockpitState.selectedProject || (projects[0] && projects[0].id) || "";
+  const urgent = projects.filter((project) => project.status === "needs_you" || project.status === "running" || (project.needs_you || []).length);
+  const folders = loadCaptainFolders();
+  const grouped = {};
+  for (const project of projects) {
+    const group = projectGroupName(project);
+    if (!grouped[group]) grouped[group] = [];
+    grouped[group].push(project);
+  }
+  const groupNames = [...CAPTAIN_GROUP_ORDER.filter((name) => grouped[name]), ...Object.keys(grouped).filter((name) => !CAPTAIN_GROUP_ORDER.includes(name)).sort()];
+  const live = urgent.length ? `<section class="tree-live"><div class="rail-head"><strong>Live</strong></div>${urgent.map((project) => `<div class="tree-live-row"><button type="button" class="tree-project-btn" data-project-id="${escapeHtml(project.id)}"><strong>${escapeHtml(project.title || project.name)}</strong><span class="tree-status is-${escapeHtml(project.status || "idle")}">${escapeHtml(statusWord(project.status))}</span></button>${previewLinkHtml(project)}</div>`).join("")}</section>` : "";
+  const rows = groupNames.map((name) => {
+    const open = folders[name] !== false;
+    const bodyHtml = open ? grouped[name].map((project) => projectRowHtml(project, selectedId)).join("") : "";
+    return `<section class="tree-folder${open ? " is-open" : ""}"><button type="button" class="tree-folder-toggle" data-folder-toggle="${escapeHtml(name)}" aria-expanded="${open ? "true" : "false"}">${open ? "▾" : "▸"} ${escapeHtml(name)} <span class="tree-count">${grouped[name].length}</span></button><div class="tree-folder-body"${open ? "" : " hidden"}>${bodyHtml}</div></section>`;
   }).join("") || `<p class="hint">No projects yet.</p>`;
-  host.innerHTML = `<div class="rail-head"><button type="button" class="rail-icon" id="cockpit-rail-toggle" title="Collapse projects" aria-label="Collapse projects">«</button><strong>Projects</strong></div>${rows}`;
+  setHtmlPreservingScroll(host, `<div class="rail-head"><button type="button" class="rail-icon" id="cockpit-rail-toggle" title="Collapse projects" aria-label="Collapse projects">«</button><strong>Projects</strong></div>${live}${rows}`);
+}
+
+function paintProjectTabs() {
+  const host = $("project-tabs");
+  if (!host) return;
+  const projects = ((cockpitState.orchestration || {}).projects || []);
+  const byId = Object.fromEntries(projects.map((row) => [row.id, row]));
+  const ids = (cockpitState.openProjects || []).filter((id) => byId[id]);
+  if (ids.join("|") !== (cockpitState.openProjects || []).join("|")) {
+    cockpitState.openProjects = ids;
+    saveOpenProjects();
+  }
+  const html = ids.map((id) => {
+    const project = byId[id] || { id, title: id, status: "idle" };
+    const active = (cockpitState.selectedProject || "") === id;
+    return `<div class="conv-tab project-tab${active ? " is-active" : ""}" data-project-tab="${escapeHtml(id)}" role="tab" aria-selected="${active ? "true" : "false"}"><span class="term-dot is-${escapeHtml(project.status === "running" || project.status === "needs_you" ? "running" : "idle")}"></span><span class="conv-tab-title">${escapeHtml(project.title || project.name || id)}</span><button type="button" class="conv-tab-close" data-project-tab-close="${escapeHtml(id)}" aria-label="Close ${escapeHtml(project.title || project.name || id)}">×</button></div>`;
+  }).join("");
+  setHtmlPreservingScroll(host, html);
 }
 
 function paintMissionPanel() {
@@ -7415,7 +7568,7 @@ function paintMissionPanel() {
   if (!host) return;
   const project = selectedProject();
   if (!project) {
-    host.innerHTML = `<p class="hint">No project selected.</p>`;
+    setHtmlPreservingScroll(host, `<p class="hint">No project selected.</p>`);
     return;
   }
   const needs = [];
@@ -7431,7 +7584,7 @@ function paintMissionPanel() {
     return `<button type="button" class="lane-progress${cockpitState.selectedLane === (lane.tmux_session || lane.id) ? " is-active" : ""}" data-project-lane="${escapeHtml(lane.tmux_session || lane.id)}" data-project-id="${escapeHtml(project.id)}"><span>${running ? mosaicHtml() : ""} ${escapeHtml(lane.name || lane.id)}</span><span class="tree-summary">${escapeHtml(lane.current_task || "")}</span><span class="mc-bar${running ? " is-live" : ""}"><i style="width:${Number(lane.progress_pct) || 0}%"></i></span></button>`;
   }).join("") || `<p class="hint">No parallel lanes yet.</p>`;
   const tasks = (project.tasks || []).map((task) => `<li><span class="tree-status is-${escapeHtml(String(task.status || "idle").replace(" ", "_"))}">${escapeHtml(task.status || "idle")}</span> ${escapeHtml(task.title || task.id)}${task.lane ? ` · ${escapeHtml(task.lane)}` : ""}</li>`).join("") || `<li>No tasks listed.</li>`;
-  host.innerHTML = `${banner}<header class="mission-head"><div><h3>${escapeHtml(project.title || project.name)}</h3><p>${escapeHtml(project.summary || "")}</p><p class="hint">${escapeHtml(project.branch || "no branch")} · ${escapeHtml(commit.hash || "")} ${escapeHtml(commit.subject || "")} · ${money(project.cost_usd)}</p></div>${project.status === "running" ? mosaicHtml() : ""}${preview}</header><div class="mission-progress"><span>Project progress ${escapeHtml(String((project.progress || {}).done || 0))}/${escapeHtml(String((project.progress || {}).total || 0))}</span><span class="mc-bar${project.status === "running" ? " is-live" : ""}"><i style="width:${pct}%"></i></span></div><div class="mission-switch"><button type="button" data-mission-view="split"${cockpitState.missionView === "split" ? " class=\"is-active\"" : ""}>Split</button><button type="button" data-mission-view="mission"${cockpitState.missionView === "mission" ? " class=\"is-active\"" : ""}>Mission</button><button type="button" data-mission-view="terminal"${cockpitState.missionView === "terminal" ? " class=\"is-active\"" : ""}>Terminal</button><button type="button" data-mission-view="focus"${cockpitState.missionView === "focus" ? " class=\"is-active\"" : ""}>Focus</button></div><div class="mission-lanes">${lanes}</div><ul class="mission-tasks">${tasks}</ul>`;
+  setHtmlPreservingScroll(host, `${banner}<header class="mission-head"><div><h3>${escapeHtml(project.title || project.name)}</h3><p>${escapeHtml(project.summary || "")}</p><p class="hint">${escapeHtml(project.group || "")}${project.group ? " · " : ""}${escapeHtml(project.branch || "no branch")} · ${escapeHtml(commit.hash || "")} ${escapeHtml(commit.subject || "")} · ${money(project.cost_usd)}</p></div>${project.status === "running" ? mosaicHtml() : ""}${preview}</header><div class="mission-progress"><span>Project progress ${escapeHtml(String((project.progress || {}).done || 0))}/${escapeHtml(String((project.progress || {}).total || 0))}</span><span class="mc-bar${project.status === "running" ? " is-live" : ""}"><i style="width:${pct}%"></i></span></div><div class="mission-lanes">${lanes}</div><ul class="mission-tasks">${tasks}</ul>`);
 }
 
 function relativeAge(seconds) {
@@ -7462,25 +7615,25 @@ function paintOrchestrationStrip() {
   const previewBtn = preview ? `<a class="rail-icon" href="${escapeHtml(preview)}" target="_blank" rel="noopener">PREV ↗</a>` : "";
   if (needed.length) {
     const first = needed[0] || {};
-    host.innerHTML = `${missionPill("action")}<span class="orch-needs">Needs You · ${escapeHtml(first.title || first.detail || "Action needed")}${needed.length > 1 ? ` · +${needed.length - 1}` : ""}</span><span class="mc-meta">${escapeHtml(cost)}</span>${previewBtn}${focusBtn}${orchBtn}`;
+    setHtmlPreservingScroll(host, `${missionPill("action")}<span class="orch-needs">Needs You · ${escapeHtml(first.title || first.detail || "Action needed")}${needed.length > 1 ? ` · +${needed.length - 1}` : ""}</span><span class="mc-meta">${escapeHtml(cost)}</span>${previewBtn}${focusBtn}${orchBtn}`);
     return;
   }
   if (data.idle || (!proc && !workspace && !lastFile)) {
-    host.innerHTML = `${missionPill("go")}<span class="orch-ok">No action needed</span><span class="orch-idle">Standing by — idle</span><span class="mc-meta">${escapeHtml(cost)}</span>${focusBtn}${orchBtn}`;
+    setHtmlPreservingScroll(host, `${missionPill("go")}<span class="orch-ok">No action needed</span><span class="orch-idle">Standing by — idle</span><span class="mc-meta">${escapeHtml(cost)}</span>${focusBtn}${orchBtn}`);
     return;
   }
   const bits = [];
   if (proc) bits.push(`${proc.label || "worker"} ${proc.elapsed || ""}`.trim());
   if (workspace) bits.push(workspace);
   if (lastFile) bits.push(lastFile);
-  host.innerHTML = `${missionPill("running")}<span class="orch-live">${escapeHtml(bits.join(" · "))}</span><span class="mc-meta">${escapeHtml(cost)}</span>${previewBtn}${focusBtn}${orchBtn}`;
+  setHtmlPreservingScroll(host, `${missionPill("running")}<span class="orch-live">${escapeHtml(bits.join(" · "))}</span><span class="mc-meta">${escapeHtml(cost)}</span>${previewBtn}${focusBtn}${orchBtn}`);
 }
 
 function paintCaptainLibrary() {
   const skillsHost = $("captain-skills");
-  if (skillsHost) skillsHost.innerHTML = `<div class="library-list">${cockpitSkillsHtml()}</div>`;
+  if (skillsHost) setHtmlPreservingScroll(skillsHost, `<div class="library-list">${cockpitSkillsHtml()}</div>`);
   const memoriesHost = $("captain-memories");
-  if (memoriesHost) memoriesHost.innerHTML = `<div class="library-list">${cockpitMemoriesHtml()}</div>`;
+  if (memoriesHost) setHtmlPreservingScroll(memoriesHost, `<div class="library-list">${cockpitMemoriesHtml()}</div>`);
   const orchHost = $("captain-orchestration");
   if (!orchHost) return;
   const data = cockpitState.orchestration || {};
@@ -7503,11 +7656,12 @@ function paintCaptainLibrary() {
     return `<tr><td>${missionPill(row.active ? "running" : "go")}</td><td>${escapeHtml(row.name || "")}</td><td>${escapeHtml(row.branch || "—")}</td><td>${escapeHtml(commit.hash || "—")} ${escapeHtml(commit.subject || "")}</td><td>${escapeHtml(file.path || "—")}</td><td>${preview}</td></tr>`;
   }).join("") || `<tr><td colspan="6">No workspaces yet.</td></tr>`;
   const runs = (data.recent_runs || []).map((row) => `<tr><td>${escapeHtml(row.ts || "")}</td><td>${escapeHtml(row.status || "")}</td><td>${escapeHtml(row.actor || "")}</td><td>${escapeHtml(row.model || "")}</td><td>${escapeHtml(row.summary || "")}</td><td>${money(row.cost_usd)}</td></tr>`).join("") || `<tr><td colspan="6">No recent runs.</td></tr>`;
-  orchHost.innerHTML = `<section class="orch-section orch-priority-1"><header class="mc-head">${needed.length ? missionPill("action") : missionPill("go")}<h3>Needs You</h3></header>${neededHtml}</section><section class="orch-section orch-priority-2"><header class="mc-head">${missionPill((data.active_processes || []).length ? "running" : "go")}<h3>In Progress</h3></header><table class="mc-table"><thead><tr><th></th><th>PROC</th><th>ELAPSED</th><th>PID</th><th>CMD</th></tr></thead><tbody>${processes}</tbody></table><table class="mc-table"><thead><tr><th></th><th>WORKSPACE</th><th>LAST FILE</th><th>AGE</th><th></th></tr></thead><tbody>${activeHtml}</tbody></table><table class="mc-table"><thead><tr><th></th><th>TMUX</th><th>CMD</th><th>ATT</th></tr></thead><tbody>${sessions}</tbody></table></section><section class="orch-section orch-priority-3"><header class="mc-head">${missionPill("go")}<h3>Previews &amp; History</h3></header><table class="mc-table"><thead><tr><th></th><th>WORKSPACE</th><th>BRANCH</th><th>COMMIT</th><th>LAST FILE</th><th></th></tr></thead><tbody>${workspaces}</tbody></table><table class="mc-table"><thead><tr><th>TIME</th><th>STATUS</th><th>ACTOR</th><th>MODEL</th><th>SUMMARY</th><th>COST</th></tr></thead><tbody>${runs}</tbody></table></section>`;
+  setHtmlPreservingScroll(orchHost, `<section class="orch-section orch-priority-1"><header class="mc-head">${needed.length ? missionPill("action") : missionPill("go")}<h3>Needs You</h3></header>${neededHtml}</section><section class="orch-section orch-priority-2"><header class="mc-head">${missionPill((data.active_processes || []).length ? "running" : "go")}<h3>In Progress</h3></header><table class="mc-table"><thead><tr><th></th><th>PROC</th><th>ELAPSED</th><th>PID</th><th>CMD</th></tr></thead><tbody>${processes}</tbody></table><table class="mc-table"><thead><tr><th></th><th>WORKSPACE</th><th>LAST FILE</th><th>AGE</th><th></th></tr></thead><tbody>${activeHtml}</tbody></table><table class="mc-table"><thead><tr><th></th><th>TMUX</th><th>CMD</th><th>ATT</th></tr></thead><tbody>${sessions}</tbody></table></section><section class="orch-section orch-priority-3"><header class="mc-head">${missionPill("go")}<h3>Previews &amp; History</h3></header><table class="mc-table"><thead><tr><th></th><th>WORKSPACE</th><th>BRANCH</th><th>COMMIT</th><th>LAST FILE</th><th></th></tr></thead><tbody>${workspaces}</tbody></table><table class="mc-table"><thead><tr><th>TIME</th><th>STATUS</th><th>ACTOR</th><th>MODEL</th><th>SUMMARY</th><th>COST</th></tr></thead><tbody>${runs}</tbody></table></section>`);
 }
 
 function setCaptainTab(name) {
-  captainTab = name || "cockpit";
+  captainTab = name || "split";
+  closeCaptainMore();
   if (captainTab === "chat") {
     cockpitState.view = "chat";
     cockpitState.picker = "";
@@ -7517,15 +7671,28 @@ function setCaptainTab(name) {
   } else if (captainTab === "council") {
     cockpitState.view = "cockpit";
     cockpitState.picker = "council";
-  } else if (captainTab === "cockpit" || captainTab === "mission") {
+  } else if (captainTab === "terminal" || captainTab === "cockpit") {
+    captainTab = "terminal";
     cockpitState.view = "cockpit";
     cockpitState.picker = "";
-    if (captainTab === "cockpit") cockpitState.missionView = "terminal";
-    if (captainTab === "mission" && cockpitState.missionView === "terminal") cockpitState.missionView = "split";
+    cockpitState.missionView = "terminal";
+    if (cockpitState.focusMode) setCaptainFocus(false);
+  } else if (captainTab === "split") {
+    cockpitState.view = "cockpit";
+    cockpitState.picker = "";
+    cockpitState.missionView = "split";
+    if (cockpitState.focusMode) setCaptainFocus(false);
+  } else if (captainTab === "mission") {
+    cockpitState.view = "cockpit";
+    cockpitState.picker = "";
+    cockpitState.missionView = "mission";
+    if (cockpitState.focusMode) setCaptainFocus(false);
   }
   for (const button of document.querySelectorAll("[data-captain-tab]")) {
     button.classList.toggle("is-active", button.dataset.captainTab === captainTab);
   }
+  const more = $("captain-more");
+  if (more) more.classList.toggle("is-active", CAPTAIN_MORE_TABS.includes(captainTab) || Boolean(cockpitState.focusMode));
   const cockpitPane = $("captain-cockpit");
   if (cockpitPane) cockpitPane.hidden = !captainPaneVisible();
   if ($("captain-pane-costs")) $("captain-pane-costs").hidden = captainTab !== "costs";
@@ -7957,6 +8124,7 @@ function connectCockpitPty(session) {
 
 function paintCockpitSidebar() {
   paintProjectTree();
+  paintProjectTabs();
   paintMissionPanel();
   applyMissionView();
 }
@@ -7980,10 +8148,10 @@ function paintCockpitSidebarLegacy() {
   const body = $("cockpit-spaces")?.closest(".cockpit-body");
   if (body) body.classList.toggle("is-rail-collapsed", collapsed);
   if (collapsed) {
-    host.innerHTML = `<button type="button" class="rail-icon" id="cockpit-rail-toggle" title="Expand rail" aria-label="Expand rail">»</button>`;
+    setHtmlPreservingScroll(host, `<button type="button" class="rail-icon" id="cockpit-rail-toggle" title="Expand rail" aria-label="Expand rail">»</button>`);
     return;
   }
-  host.innerHTML = `<div class="rail-head"><button type="button" class="rail-icon" id="cockpit-rail-toggle" title="Collapse rail" aria-label="Collapse rail">«</button></div>${railSectionHtml("spaces", "Spaces", captainSpacesHtml())}${railSectionHtml("lanes", "Agents / Lanes", captainLanesHtml(lanes), `<button type="button" class="rail-icon rail-add" id="lane-add" title="Add lane">+</button>`)}`;
+  setHtmlPreservingScroll(host, `<div class="rail-head"><button type="button" class="rail-icon" id="cockpit-rail-toggle" title="Collapse rail" aria-label="Collapse rail">«</button></div>${railSectionHtml("spaces", "Spaces", captainSpacesHtml())}${railSectionHtml("lanes", "Agents / Lanes", captainLanesHtml(lanes), `<button type="button" class="rail-icon rail-add" id="lane-add" title="Add lane">+</button>`)}`);
 }
 
 function paintCaptainChrome() {
@@ -8053,14 +8221,14 @@ function drawCaptains(data) {
     host.innerHTML = `<div class="cockpit">
     <div class="cockpit-body">
       <aside class="cockpit-spaces" id="cockpit-spaces"></aside>
-      <div class="cockpit-main is-split"><div id="cockpit-picker">${cockpitPickerHtml()}</div><div id="cockpit-alt">${alt}</div><div id="mission-panel" class="mission-panel"></div>${alt ? "" : cockpitMainHtml()}<form id="cockpit-send" class="term-input mission-command"><select id="command-target" aria-label="Command target"><option value="global">Captain (Global)</option></select><input name="text" value="${escapeHtml(cockpitState.command)}" placeholder="Send instruction, /swarm mission, or reply to Captain..." autocomplete="off"><button type="submit">Send</button></form></div>
+      <div class="cockpit-main is-split"><div id="project-tabs" class="conv-tabs project-tabs" role="tablist" aria-label="Open projects"></div><div id="cockpit-picker">${cockpitPickerHtml()}</div><div id="cockpit-alt">${alt}</div><div id="mission-panel" class="mission-panel"></div>${alt ? "" : cockpitMainHtml()}<form id="cockpit-send" class="term-input mission-command"><select id="command-target" aria-label="Command target"><option value="global">Captain (Global)</option></select><input name="text" value="${escapeHtml(cockpitState.command)}" placeholder="Send instruction, /swarm mission, or reply to Captain..." autocomplete="off"><button type="submit">Send</button></form></div>
     </div>
   </div>`;
   } else if (!needsRebuild) {
     const picker = $("cockpit-picker");
-    if (picker) picker.innerHTML = cockpitPickerHtml();
+    if (picker) setHtmlPreservingScroll(picker, cockpitPickerHtml());
     const altHost = $("cockpit-alt");
-    if (altHost) altHost.innerHTML = alt;
+    if (altHost) setHtmlPreservingScroll(altHost, alt);
     if (cockpitPty.fallback) {
       const fallback = $("cockpit-term-view") || $("cockpit-fallback-view") || $("cockpit-term");
       if (fallback) fallback.textContent = terminalState.active ? (terminalState.output || "") : (cockpitState.ompOutput || cockpitState.mainOutput || "");
@@ -8082,15 +8250,24 @@ async function loadCaptainOrchestration() {
   } catch (error) {
     cockpitState.orchestration = cockpitState.orchestration || { idle: true, projects: [], workspaces: [], tmux_sessions: [], active_processes: [], recent_runs: [] };
   }
+  if (!cockpitState.openProjects.length) cockpitState.openProjects = loadOpenProjects();
   if (!cockpitState.selectedProject) {
+    const stored = (() => {
+      try { return (JSON.parse(localStorage.getItem("cadu-captain-open-projects") || "{}") || {}).active || ""; } catch (error) { return ""; }
+    })();
     const first = ((cockpitState.orchestration || {}).projects || [])[0];
-    if (first) cockpitState.selectedProject = first.id;
+    cockpitState.selectedProject = stored || (first && first.id) || "";
   }
+  if (cockpitState.selectedProject) openProjectTab(cockpitState.selectedProject);
   const target = $("command-target");
   if (target) {
     const projects = ((cockpitState.orchestration || {}).projects || []);
     const current = cockpitState.commandTarget || "global";
-    target.innerHTML = `<option value="global">Captain (Global)</option>${projects.map((row) => `<option value="${escapeHtml(row.id)}">${escapeHtml(row.title || row.name)}</option>`).join("")}`;
+    const html = `<option value="global">Captain (Global)</option>${projects.map((row) => `<option value="${escapeHtml(row.id)}">${escapeHtml(row.title || row.name)}</option>`).join("")}`;
+    if (target.dataset.paintSig !== html) {
+      target.innerHTML = html;
+      target.dataset.paintSig = html;
+    }
     target.value = current;
   }
   paintOrchestrationStrip();
@@ -8206,7 +8383,7 @@ async function openCaptainCockpit() {
   cockpitPty.fallback = false;
   $("agent-name").textContent = "Captain";
   $("agent-desc").textContent = "Cockpit";
-  setCaptainTab(captainTab || "mission");
+  setCaptainTab(captainTab || "split");
   $("sidebar").classList.remove("is-open");
   markOpened("captain");
   if ($("top-global-term")) $("top-global-term").classList.remove("is-active");
@@ -8412,6 +8589,15 @@ async function handleCockpitCommand(text) {
 
 $("captains").addEventListener("click", async (event) => {
   try {
+    if (event.target.closest("#captain-more")) {
+      toggleCaptainMore();
+      return;
+    }
+    const previewOpen = event.target.closest("[data-preview-open]");
+    if (previewOpen) {
+      event.stopPropagation();
+      return;
+    }
     const tabBtn = event.target.closest("[data-captain-tab]");
     if (tabBtn) {
       setCaptainTab(tabBtn.dataset.captainTab);
@@ -8423,6 +8609,33 @@ $("captains").addEventListener("click", async (event) => {
     }
     if (event.target.closest("#captain-focus")) {
       setCaptainFocus(!cockpitState.focusMode);
+      closeCaptainMore();
+      const more = $("captain-more");
+      if (more) more.classList.toggle("is-active", CAPTAIN_MORE_TABS.includes(captainTab) || Boolean(cockpitState.focusMode));
+      return;
+    }
+    const folderBtn = event.target.closest("[data-folder-toggle]");
+    if (folderBtn) {
+      const folders = loadCaptainFolders();
+      const name = folderBtn.dataset.folderToggle;
+      folders[name] = folders[name] === false;
+      saveCaptainFolders(folders);
+      paintProjectTree();
+      return;
+    }
+    const closeTab = event.target.closest("[data-project-tab-close]");
+    if (closeTab) {
+      event.stopPropagation();
+      closeProjectTab(closeTab.dataset.projectTabClose);
+      paintCockpitSidebar();
+      return;
+    }
+    const projectTab = event.target.closest("[data-project-tab]");
+    if (projectTab) {
+      openProjectTab(projectTab.dataset.projectTab);
+      cockpitState.commandTarget = cockpitState.selectedProject;
+      cockpitState.selectedLane = "";
+      paintCockpitSidebar();
       return;
     }
     const railBtn = event.target.closest("[data-rail-toggle]");
@@ -8475,7 +8688,7 @@ $("captains").addEventListener("click", async (event) => {
     }
     const projectBtn = event.target.closest("[data-project-id]");
     if (projectBtn && !event.target.closest("[data-project-lane]")) {
-      cockpitState.selectedProject = projectBtn.dataset.projectId;
+      openProjectTab(projectBtn.dataset.projectId);
       cockpitState.commandTarget = cockpitState.selectedProject;
       cockpitState.selectedLane = "";
       paintCockpitSidebar();
@@ -8483,7 +8696,7 @@ $("captains").addEventListener("click", async (event) => {
     }
     const laneFocus = event.target.closest("[data-project-lane]");
     if (laneFocus) {
-      cockpitState.selectedProject = laneFocus.dataset.projectId || cockpitState.selectedProject;
+      openProjectTab(laneFocus.dataset.projectId || cockpitState.selectedProject);
       cockpitState.selectedLane = laneFocus.dataset.projectLane;
       cockpitState.commandTarget = cockpitState.selectedProject || "global";
       terminalState.active = cockpitState.selectedLane;
@@ -8617,7 +8830,7 @@ $("captains").addEventListener("click", async (event) => {
       terminalState.active = session === "captain-main" ? "" : session;
       cockpitState.split = false;
       cockpitPty.fallback = false;
-      if (captainTab !== "cockpit") setCaptainTab("cockpit");
+      if (captainTab !== "terminal") setCaptainTab("terminal");
       connectCockpitPty(session || "captain-main");
       paintCockpitSidebar();
       paintCockpitLatency();
@@ -8679,6 +8892,13 @@ $("captains").addEventListener("click", async (event) => {
   } catch (error) {
     $("captain-error").textContent = error.message;
   }
+});
+
+document.addEventListener("click", (event) => {
+  if (!event.target.closest(".captain-more")) closeCaptainMore();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closeCaptainMore();
 });
 
 $("captain-model")?.addEventListener("change", async () => {
