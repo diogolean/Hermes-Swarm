@@ -3442,6 +3442,7 @@ function showChat() {
   stopCaptains();
   showChatChrome(true);
   leaveCaptainChrome();
+  syncPaidMediaPanel();
 }
 
 function agentScopes(saved) {
@@ -4649,6 +4650,7 @@ async function selectAgent(id) {
   document.body.dataset.agent = id;
   showChat();
   drawPending();
+  if (id === "paid-media-expert") loadPaidMedia().catch(() => {});
   if ($("bot-term-dock") && !$("bot-term-dock").hidden) {
     refreshTerminal().catch(() => {});
   }
@@ -11901,3 +11903,140 @@ function refreshConversationsThrottled(agent, minGapMs = 15000) {
   refreshManagedConversations().then(() => renderConvTabs()).catch(() => {});
 }
 // ===== end AN-80 helpers =====
+
+function paidMediaOpen() {
+  return state.current === "paid-media-expert";
+}
+
+function syncPaidMediaPanel() {
+  const panel = $("paid-media");
+  const open = paidMediaOpen();
+  document.body.classList.toggle("paid-media-open", open);
+  if (panel) panel.hidden = !open;
+  if (open && $("info-panel") && !$("info-panel").hidden) {
+    $("info-panel").hidden = true;
+    $("app")?.classList.remove("has-info");
+    $("info-toggle")?.setAttribute("aria-pressed", "false");
+  }
+}
+
+function moneyUsd(value) {
+  const num = Number(value || 0);
+  return "$" + num.toFixed(2);
+}
+
+function renderPaidMedia(data) {
+  const shadow = $("paid-media-shadow");
+  const scope = $("paid-media-scope");
+  const status = $("paid-media-status");
+  if (shadow) shadow.textContent = data.shadow_mode ? "SHADOW MODE" : "LIVE MODE";
+  if (scope) scope.textContent = data.scope_label || "All Accounts";
+  if (status) {
+    status.textContent = data.shadow_mode
+      ? "Shadow Mode records recommendations and sends zero Meta writes."
+      : "Live writes still keep PAUSED-only creation, budget caps, and delete lock.";
+  }
+  const dre = data.dre || {};
+  const kpis = [
+    ["Meta Spend", moneyUsd(dre.meta_spend)],
+    ["GAM Gross", moneyUsd(dre.gam_gross)],
+    ["Net Revenue (0.94×)", moneyUsd(dre.net_revenue)],
+    ["Net Profit", moneyUsd(dre.profit)],
+    ["ROI %", Number(dre.roi_pct || 0).toFixed(1) + "%"],
+    ["Diogo Share (50%)", moneyUsd(dre.diogo_share)],
+  ];
+  $("paid-media-kpis").innerHTML = kpis.map(([label, value]) => `<div class="paid-media-kpi"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join("");
+  const campaigns = data.campaigns || [];
+  if (!campaigns.length) {
+    $("paid-media-campaigns").innerHTML = "<p class='hint'>No campaigns loaded yet. Run Check Now after Meta tokens are configured, or add a campaign id to the isolated test scope.</p>";
+  } else {
+    $("paid-media-campaigns").innerHTML = campaigns.map((row) => `<article class="paid-media-camp"><strong>${escapeHtml(row.name || row.id)}</strong><span class="hint">${escapeHtml(row.id || "")}</span><span>${escapeHtml(row.status || "")}</span><button type="button" data-paid-scope="${escapeHtml(row.id || "")}" data-enabled="${row.in_shadow_scope ? "0" : "1"}">${row.in_shadow_scope ? "Remove from test scope" : "Add to test scope"}</button></article>`).join("");
+  }
+  const recs = data.recommendations || [];
+  if (!recs.length) {
+    $("paid-media-recs").innerHTML = "<p class='hint'>No shadow recommendations yet.</p>";
+  } else {
+    $("paid-media-recs").innerHTML = recs.slice().reverse().map((row) => {
+      const payload = escapeHtml(JSON.stringify(row.meta_payload || {}, null, 2));
+      return `<article class="paid-media-rec"><strong>${escapeHtml(row.action || "proposal")}</strong> · ${escapeHtml(row.comparison_status || "pending")}<p>${escapeHtml(row.reasoning || "")}</p><p class="hint">${escapeHtml(row.projected_impact || "")}</p><pre>${payload}</pre><div class="paid-media-rec-actions"><button type="button" data-paid-rec="${escapeHtml(row.id || "")}" data-status="matched_grokbot">Matched GrokBot</button><button type="button" data-paid-rec="${escapeHtml(row.id || "")}" data-status="diverged">Diverged</button><button type="button" data-paid-rec="${escapeHtml(row.id || "")}" data-status="approved">Approve</button><button type="button" data-paid-rec="${escapeHtml(row.id || "")}" data-status="rejected">Reject</button></div></article>`;
+    }).join("");
+  }
+  const cfg = data.config || {};
+  if ($("paid-media-budget")) $("paid-media-budget").value = cfg.max_daily_budget_usd || 50;
+  if ($("paid-media-increase")) $("paid-media-increase").value = cfg.max_budget_increase_pct || 30;
+  if ($("paid-media-fx")) $("paid-media-fx").value = cfg.brl_usd_rate || 0;
+  $("paid-media-accounts").innerHTML = (data.accounts || []).map((row) => `<div>${escapeHtml(row.id)} · ${escapeHtml(row.bm || "")} · ${escapeHtml(row.currency || "")} · ${escapeHtml(row.status || "")}</div>`).join("");
+}
+
+async function loadPaidMedia() {
+  syncPaidMediaPanel();
+  if (!paidMediaOpen()) return;
+  const error = $("paid-media-error");
+  try {
+    const data = await api("/api/paid-media");
+    if (!paidMediaOpen()) return;
+    if (error) error.textContent = "";
+    renderPaidMedia(data);
+  } catch (err) {
+    if (error) error.textContent = err.message;
+  }
+}
+
+if ($("paid-media-run")) $("paid-media-run").addEventListener("click", async () => {
+  try {
+    await api("/api/paid-media/collect", { method: "POST", body: "{}" });
+    await loadPaidMedia();
+  } catch (err) {
+    $("paid-media-error").textContent = err.message;
+  }
+});
+if ($("paid-media-import")) $("paid-media-import").addEventListener("click", () => {
+  const form = $("paid-media-import-form");
+  if (form) form.hidden = !form.hidden;
+});
+if ($("paid-media-config-toggle")) $("paid-media-config-toggle").addEventListener("click", () => {
+  const drawer = $("paid-media-drawer");
+  if (drawer) drawer.hidden = !drawer.hidden;
+});
+if ($("paid-media-import-form")) $("paid-media-import-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    await api("/api/paid-media/gam/import", { method: "POST", body: JSON.stringify({ csv: $("paid-media-csv").value }) });
+    $("paid-media-import-form").hidden = true;
+    await loadPaidMedia();
+  } catch (err) {
+    $("paid-media-error").textContent = err.message;
+  }
+});
+if ($("paid-media-save-config")) $("paid-media-save-config").addEventListener("click", async () => {
+  try {
+    await api("/api/paid-media/config", { method: "POST", body: JSON.stringify({
+      max_daily_budget_usd: Number($("paid-media-budget").value || 50),
+      max_budget_increase_pct: Number($("paid-media-increase").value || 30),
+      brl_usd_rate: Number($("paid-media-fx").value || 0),
+    }) });
+    await loadPaidMedia();
+  } catch (err) {
+    $("paid-media-error").textContent = err.message;
+  }
+});
+document.addEventListener("click", async (event) => {
+  const scopeBtn = event.target.closest("[data-paid-scope]");
+  if (scopeBtn) {
+    try {
+      await api("/api/paid-media/scope", { method: "POST", body: JSON.stringify({ campaign_id: scopeBtn.dataset.paidScope, enabled: scopeBtn.dataset.enabled === "1" }) });
+      await loadPaidMedia();
+    } catch (err) {
+      $("paid-media-error").textContent = err.message;
+    }
+    return;
+  }
+  const recBtn = event.target.closest("[data-paid-rec]");
+  if (!recBtn) return;
+  try {
+    await api("/api/paid-media/recommendation", { method: "POST", body: JSON.stringify({ id: recBtn.dataset.paidRec, comparison_status: recBtn.dataset.status }) });
+    await loadPaidMedia();
+  } catch (err) {
+    $("paid-media-error").textContent = err.message;
+  }
+});

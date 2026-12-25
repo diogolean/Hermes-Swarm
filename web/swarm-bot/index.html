@@ -12,7 +12,7 @@
   <link rel="icon" href="/icon-192.png" sizes="192x192">
   <link rel="icon" href="/icon-512.png" sizes="512x512">
   <link rel="apple-touch-icon" href="/icon-192.png">
-  <link rel="stylesheet" href="/app.css?v=20261225-captain-mobile">
+  <link rel="stylesheet" href="/app.css?v=20261225-paid-media">
   <link rel="stylesheet" href="/vendor/xterm/xterm.css">
 </head>
 <body>
@@ -157,6 +157,46 @@
       </div>
       <p id="model-line" class="model-line" hidden>Active model: deepseek-flash</p>
       <div class="chat-body">
+        <section id="paid-media" class="paid-media" hidden>
+          <div class="paid-media-head">
+            <div class="paid-media-title-row">
+              <h3>Paid Media Expert</h3>
+              <span id="paid-media-shadow" class="paid-media-badge">SHADOW MODE</span>
+              <span id="paid-media-scope" class="paid-media-scope">Isolated Test Campaigns</span>
+            </div>
+            <div class="paid-media-actions">
+              <button type="button" id="paid-media-run">Run Check Now</button>
+              <button type="button" id="paid-media-import">Import GAM CSV</button>
+              <button type="button" id="paid-media-config-toggle">Guardrails & Config</button>
+            </div>
+            <p id="paid-media-status" class="paid-media-status">Shadow Mode records recommendations and sends zero Meta writes.</p>
+          </div>
+          <div id="paid-media-kpis" class="paid-media-kpis"></div>
+          <aside id="paid-media-drawer" class="paid-media-drawer" hidden>
+            <h4>Guardrails & Config</h4>
+            <p class="paid-media-lock">PAUSED-only creation is locked on. Delete operations are hard-disabled.</p>
+            <label>Max daily budget USD <input id="paid-media-budget" type="number" min="1" step="0.01"></label>
+            <label>Max budget increase % <input id="paid-media-increase" type="number" min="1" step="1"></label>
+            <label>BRL per USD <input id="paid-media-fx" type="number" min="0" step="0.01"></label>
+            <div id="paid-media-accounts" class="paid-media-accounts"></div>
+            <button type="button" id="paid-media-save-config">Save guardrails</button>
+          </aside>
+          <div class="paid-media-grid">
+            <section class="paid-media-card">
+              <h4>Isolated Test Campaigns</h4>
+              <div id="paid-media-campaigns" class="paid-media-table-wrap"></div>
+            </section>
+            <section class="paid-media-card">
+              <h4>Shadow Recommendations</h4>
+              <div id="paid-media-recs" class="paid-media-recs"></div>
+            </section>
+          </div>
+          <form id="paid-media-import-form" class="paid-media-import" hidden>
+            <label>GAM CSV <textarea id="paid-media-csv" rows="5" placeholder="Paste a GAM CSV export"></textarea></label>
+            <button type="submit">Import CSV</button>
+          </form>
+          <p id="paid-media-error" class="error"></p>
+        </section>
         <div id="transcript" class="transcript"></div>
         <section id="bot-term-dock" class="bot-term-dock" hidden aria-label="Bot terminal">
           <div class="bot-term-dock-head">
@@ -615,6 +655,6 @@
   <script src="/vendor/xterm/xterm.js"></script>
   <script src="/vendor/xterm/addon-fit.js"></script>
   <script src="/intake.js?v=20251215-steer"></script>
-  <script src="/app.js?v=20261225-captain-mobile"></script>
+  <script src="/app.js?v=20261225-paid-media"></script>
 </body>
 </html>

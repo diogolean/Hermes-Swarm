@@ -634,6 +634,12 @@ class AgentDirectory:
         if home is None or not (home / "profiles").is_dir():
             return
         previous = self.agents
+        try:
+            from hermes_swarm.paid_media import ensure_runtime
+
+            ensure_runtime(home)
+        except Exception:
+            pass
         discovered = discover_agents(home)
         if not discovered:
             return
@@ -1423,6 +1429,9 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/ui-reverse":
             self._guard(lambda: self._json(200, self._study_view()))
             return
+        if path == "/api/paid-media" or path.startswith("/api/paid-media/"):
+            self._paid_media_get(path)
+            return
         if path == "/api/ui-reverse/BUILD.md":
             self._ui_reverse_download()
             return
@@ -1613,6 +1622,9 @@ class BotHandler(BaseHTTPRequestHandler):
             if path == "/api/ui-reverse/config":
                 self._save_ui_reverse_config()
                 return
+            if path == "/api/paid-media" or path.startswith("/api/paid-media/"):
+                self._paid_media_post(path)
+                return
             if path == "/api/settings":
                 self._save_settings()
                 return
@@ -1786,6 +1798,126 @@ class BotHandler(BaseHTTPRequestHandler):
             pass
         print(f"panel study reconcile {reason}", file=sys.stderr)
         return reason
+
+    def _paid_media_home(self) -> Path:
+        home = getattr(self, "hermes_home", None) or self.directory.hermes_home
+        if home is None:
+            raise BotUIError("paid media home is not configured")
+        return Path(home)
+
+    def _read_paid_media_json(self) -> dict:
+        length = int(self.headers.get("Content-Length") or "0")
+        if length > 5_000_000:
+            raise BotUIError("request is too large")
+        raw = self.rfile.read(length) if length else b"{}"
+        data = json.loads(raw.decode() or "{}")
+        if not isinstance(data, dict):
+            raise BotUIError("expected an object")
+        return data
+
+    def _paid_media_get(self, path: str) -> None:
+        from hermes_swarm.paid_media import PaidMediaError, panel_snapshot
+
+        try:
+            self._user()
+            home = self._paid_media_home()
+            if path in {"/api/paid-media", "/api/paid-media/status"}:
+                self._json(200, panel_snapshot(home))
+                return
+            self._json(404, {"error": "not found"})
+        except BotUIError as exc:
+            self._json(401 if "sign in" in str(exc) else 400, {"error": str(exc)})
+        except PaidMediaError as exc:
+            self._json(400, {"error": str(exc)})
+
+    def _paid_media_post(self, path: str) -> None:
+        from hermes_swarm.paid_media import (
+            PaidMediaError,
+            collect_cycle,
+            fetch_sheet_csv,
+            import_gam_csv,
+            import_gam_snapshot,
+            load_config,
+            panel_snapshot,
+            save_config,
+            set_comparison_status,
+            update_scope,
+        )
+
+        try:
+            self._user()
+            home = self._paid_media_home()
+            body = self._read_paid_media_json()
+            if path == "/api/paid-media/collect":
+                self._json(200, collect_cycle(home, opener=getattr(self, "urlopen", None)))
+                return
+            if path == "/api/paid-media/gam/import":
+                csv_text = str(body.get("csv") or body.get("text") or "")
+                url = str(body.get("url") or "").strip()
+                sheet_id = str(body.get("sheet_id") or "").strip()
+                snapshot = body.get("snapshot")
+                if csv_text:
+                    imported = import_gam_csv(home, csv_text, source="csv")
+                elif isinstance(snapshot, dict):
+                    imported = import_gam_snapshot(home, snapshot)
+                else:
+                    cfg = load_config(home)
+                    ident = sheet_id or str(cfg.get("gam_sheet_id") or "")
+                    if url:
+                        request_url = url
+                        from urllib.request import Request
+
+                        opener = getattr(self, "urlopen", urllib.request.urlopen)
+                        try:
+                            with opener(Request(request_url, headers={"User-Agent": "HERDZ-PaidMedia/1.0"}), timeout=30) as response:
+                                raw = response.read()
+                        except Exception as exc:
+                            raise PaidMediaError("GAM sheet is not readable") from exc
+                        csv_text = raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
+                    else:
+                        csv_text = fetch_sheet_csv(ident, opener=getattr(self, "urlopen", None))
+                    imported = import_gam_csv(home, csv_text, source="sheet")
+                view = panel_snapshot(home)
+                view["imported"] = imported
+                self._json(200, view)
+                return
+            if path == "/api/paid-media/config":
+                saved = save_config(
+                    home,
+                    body,
+                    confirm_live=bool(body.get("confirm_live")),
+                    approval_phrase=str(body.get("approval_phrase") or ""),
+                )
+                view = panel_snapshot(home)
+                view["saved"] = {
+                    "shadow_mode": saved.get("shadow_mode"),
+                    "max_daily_budget_usd": saved.get("max_daily_budget_usd"),
+                    "max_budget_increase_pct": saved.get("max_budget_increase_pct"),
+                }
+                self._json(200, view)
+                return
+            if path == "/api/paid-media/scope":
+                update_scope(
+                    home,
+                    campaign_id=str(body.get("campaign_id") or ""),
+                    account_id=str(body.get("account_id") or ""),
+                    enabled=bool(body.get("enabled", True)),
+                )
+                self._json(200, panel_snapshot(home))
+                return
+            if path == "/api/paid-media/recommendation":
+                row = set_comparison_status(home, str(body.get("id") or ""), str(body.get("comparison_status") or body.get("status") or ""))
+                view = panel_snapshot(home)
+                view["updated"] = row
+                self._json(200, view)
+                return
+            self._json(404, {"error": "not found"})
+        except BotUIError as exc:
+            self._json(401 if "sign in" in str(exc) else 400, {"error": str(exc)})
+        except PaidMediaError as exc:
+            self._json(400, {"error": str(exc)})
+        except json.JSONDecodeError:
+            self._json(400, {"error": "invalid JSON"})
 
     def _study_view(self) -> dict:
         state = getattr(self, "study_state", None) or {"state": "idle"}
@@ -6691,6 +6823,13 @@ def make_server(
             urlopen or urllib.request.urlopen,
         )
     if hermes_home is not None:
+        try:
+            from hermes_swarm.paid_media import ensure_runtime, start_collector
+
+            ensure_runtime(Path(hermes_home))
+            start_collector(Path(hermes_home))
+        except Exception:
+            pass
         from hermes_swarm.gmail_mcp import publish_gmail_status
         from hermes_swarm.oauth_dcr import TokenStore as GmailTokenStore
 
@@ -7179,6 +7318,14 @@ def _answer_agent_work(
             health_digest = compact_digest(load_status(home))
         except Exception:
             health_digest = ""
+    if agent.id == "paid-media-expert":
+        try:
+            from hermes_swarm.paid_media import chat_digest
+
+            paid_digest = chat_digest(home)
+            health_digest = (health_digest + "\n\n" + paid_digest).strip() if health_digest else paid_digest
+        except Exception:
+            pass
     prompt = assemble_user_prompt(
         preamble=preamble,
         roster=orchestrator_roster(directory.agents) if agent.id == "general" else "",

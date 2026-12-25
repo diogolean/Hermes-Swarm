@@ -110,6 +110,8 @@ def profile_title(profile_id: str, heading: str = "") -> str:
         return "🧠⚡HERDZ"
     if profile_id == "ui-reverse" and (not clean or folded in generic):
         return "UI Reverse"
+    if profile_id == "paid-media-expert" and (not clean or folded in generic):
+        return "Paid Media Expert"
     if clean and folded not in generic and len(clean) <= 48:
         return clean
     return profile_id.replace("-", " ").title()

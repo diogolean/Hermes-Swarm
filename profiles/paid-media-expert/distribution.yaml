@@ -1,0 +1,19 @@
+name: paid-media-expert
+version: 0.1.0
+description: Shadow-mode Meta and GAM specialist with DRE 2.0 and hard budget guardrails.
+hermes_requires: ">=0.23.0"
+author: Hermes Swarm
+license: MIT
+env_requires:
+  - name: META_ACCESS_TOKEN
+    description: Meta Marketing API token. Never commit the value.
+    required: false
+  - name: META_TOKEN_CY
+    description: Optional CY Meta token. Never commit the value.
+    required: false
+  - name: META_SYSTEM_TOKEN_LOVEZ
+    description: LovezCloset Media system token. Never commit the value.
+    required: false
+  - name: META_ACCESS_TOKEN_CHLOE
+    description: Optional Chloe Meta token. Never commit the value.
+    required: false

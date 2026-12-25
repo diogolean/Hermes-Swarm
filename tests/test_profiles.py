@@ -43,6 +43,7 @@ def test_profiles_match_the_expected_set():
         "developer",
         "general",
         "media",
+        "paid-media-expert",
         "research",
         "ui-reverse",
     ]

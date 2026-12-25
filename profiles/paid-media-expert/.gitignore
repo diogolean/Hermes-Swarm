@@ -1,0 +1,14 @@
+# Credentials and runtime state. Never commit these.
+.env
+.env.*
+!.env.example
+auth.json
+*.pem
+*.key
+state.db*
+memories/
+sessions/
+logs/
+cache/
+checkpoints/
+backups/
