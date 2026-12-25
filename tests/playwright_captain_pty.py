@@ -278,7 +278,9 @@ def main() -> None:
             assert errors == [], errors
             mobile.locator('[data-pty-key="esc"]').scroll_into_view_if_needed()
             mobile.click('[data-pty-key="esc"]')
-            mobile.locator("#captain-control").scroll_into_view_if_needed()
+            mobile.click("#captain-controls-toggle")
+            mobile.wait_for_function("() => getComputedStyle(document.getElementById('captain-pause')).display !== 'none'", timeout=3000)
+            mobile.locator("#captain-pause").scroll_into_view_if_needed()
             mobile.screenshot(path=str(ARTIFACTS / "captain-cockpit-xterm-mobile-control.png"), full_page=False)
             mobile.locator(".cockpit-touch-keys").scroll_into_view_if_needed()
             mobile.screenshot(path=str(ARTIFACTS / "captain-cockpit-xterm-mobile.png"), full_page=False)

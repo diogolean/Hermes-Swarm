@@ -7075,7 +7075,10 @@ async function refreshUsageToday() {
     /* fall back to today's total */
   }
   pill.title = usageAgent ? "Tokens and cost for this agent, all models combined" : "Tokens";
-  pill.innerHTML = `<span class="usage-label">Tokens</span> <span class="usage-nums">${formatUsd(usd)} · ${formatTokens(tokens)}</span>`;
+  const compactCost = captainMobileViewport() && document.body.classList.contains("captain-open");
+  pill.innerHTML = compactCost
+    ? `<span class="usage-label">Tokens</span> <span class="usage-nums">${formatUsd(usd)}</span>`
+    : `<span class="usage-label">Tokens</span> <span class="usage-nums">${formatUsd(usd)} · ${formatTokens(tokens)}</span>`;
   refreshRunpodModes().catch(() => {});
   const pop = $("usage-pop");
   if (!pop || pop.hidden) return;
@@ -7462,6 +7465,11 @@ function costReadoutText(compact) {
 function paintCostReadouts(compact) {
   const text = costReadoutText(compact);
   if ($("captain-cost-readout")) $("captain-cost-readout").textContent = text;
+  if ($("captain-today-cost")) $("captain-today-cost").textContent = money((compact || {}).today);
+}
+
+function captainMobileViewport() {
+  return window.innerWidth <= 768;
 }
 
 function paintCaptainAlerts() {
@@ -7709,6 +7717,13 @@ function paintProjectTree() {
   const body = host.closest(".cockpit-body");
   if (body) body.classList.toggle("is-rail-collapsed", collapsed);
   if (collapsed) {
+    if (captainMobileViewport()) {
+      const projects = ((cockpitState.orchestration || {}).projects || []);
+      const selected = selectedProject();
+      const title = selected ? (selected.title || selected.name || "") : "";
+      setHtmlPreservingScroll(host, `<button type="button" class="mobile-projects-bar" id="cockpit-rail-toggle" title="Expand projects" aria-label="Expand projects" aria-expanded="false">▸ Projects (${projects.length})${title ? ` · ${escapeHtml(title)}` : ""}</button>`);
+      return;
+    }
     setHtmlPreservingScroll(host, `<button type="button" class="rail-icon" id="cockpit-rail-toggle" title="Expand projects" aria-label="Expand projects">»</button>`);
     return;
   }
@@ -8437,8 +8452,9 @@ function setCaptainFocus(on) {
 function leaveCaptainChrome() {
   cockpitState.inspectorPeek = false;
   cockpitState.focusMode = false;
-  document.body.classList.remove("captain-open", "captain-fullscreen");
+  document.body.classList.remove("captain-open", "captain-fullscreen", "captain-controls-open");
   applyInfo();
+  refreshUsageToday().catch(() => {});
 }
 
 function drawCaptains(data) {
@@ -8447,7 +8463,7 @@ function drawCaptains(data) {
   if (!host) return;
   const running = Boolean(cockpitState.captainRunning);
   const paused = Boolean(cockpitState.lanesPaused);
-  const label = paused ? "Captain · Paused" : (running ? "Captain · Running" : "Captain · Stopped");
+  const label = captainMobileViewport() ? "Captain" : (paused ? "Captain · Paused" : (running ? "Captain · Running" : "Captain · Stopped"));
   if ($("captain-run-label")) $("captain-run-label").textContent = label;
   paintCostReadouts(cockpitState.costs || {});
   paintCaptainChrome();
@@ -8624,6 +8640,12 @@ async function openCaptainCockpit() {
   $("agent-name").textContent = "Captain";
   $("agent-desc").textContent = "Cockpit";
   setCaptainTab(captainTab || "mission");
+  if (captainMobileViewport()) {
+    cockpitState.railCollapsed = true;
+    document.body.classList.remove("captain-controls-open");
+    const toggle = $("captain-controls-toggle");
+    if (toggle) toggle.setAttribute("aria-expanded", "false");
+  }
   setCaptainLayout(cockpitState.missionView || "split");
   $("sidebar").classList.remove("is-open");
   markOpened("captain");
@@ -8631,6 +8653,7 @@ async function openCaptainCockpit() {
   cockpitState.inspectorPeek = false;
   setCaptainInspector(false);
   paintCaptainChrome();
+  refreshUsageToday().catch(() => {});
   drawAgents("captain");
   stopCaptains();
   try {
@@ -8849,6 +8872,17 @@ $("captains").addEventListener("click", async (event) => {
     const layoutBtn = event.target.closest("[data-captain-layout]");
     if (layoutBtn) {
       setCaptainLayout(layoutBtn.dataset.captainLayout);
+      return;
+    }
+    if (event.target.closest("#captain-controls-toggle")) {
+      const open = !document.body.classList.contains("captain-controls-open");
+      document.body.classList.toggle("captain-controls-open", open);
+      const toggle = $("captain-controls-toggle");
+      if (toggle) {
+        toggle.setAttribute("aria-expanded", open ? "true" : "false");
+        toggle.textContent = open ? "Controls ▴" : "Controls ▾";
+      }
+      scheduleCockpitFit();
       return;
     }
     const modeBtn = event.target.closest("[data-exec-mode]");
@@ -9198,6 +9232,12 @@ document.addEventListener("keydown", (event) => {
   });
   document.addEventListener("mouseup", () => { dragging = false; });
 })();
+
+$("captain-layout-more")?.addEventListener("change", (event) => {
+  const value = event.target.value;
+  if (value) setCaptainLayout(value);
+  event.target.value = "";
+});
 
 $("captain-model")?.addEventListener("click", async (event) => {
   event.stopPropagation();

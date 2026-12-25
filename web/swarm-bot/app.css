@@ -3078,3 +3078,182 @@ body.captain-open .model-switch {
   .cockpit-xterm { height: 220px; flex: none; }
   #cockpit-send { position: relative; z-index: 1; margin-top: 8px; }
 }
+.captain-today-cost, .captain-controls-toggle, .captain-layout-more { display: none; }
+@media (max-width: 768px) {
+  body.captain-open .chat-bar {
+    flex-wrap: nowrap;
+    align-items: center;
+    min-height: 44px;
+    max-height: 48px;
+    height: 46px;
+    padding: 4px 8px;
+    gap: 6px;
+    overflow: hidden;
+  }
+  body.captain-open .name-hit,
+  body.captain-open #top-global-term,
+  body.captain-open #mode-obliterated,
+  body.captain-open #mode-advanced,
+  body.captain-open #model-pill,
+  body.captain-open .usage-label {
+    display: none !important;
+  }
+  body.captain-open .model-switch,
+  body.captain-open .model-active-wrap {
+    margin-left: auto;
+    flex: 0 1 auto;
+    flex-wrap: nowrap;
+    overflow: hidden;
+    min-width: 0;
+  }
+  body.captain-open .usage-pill,
+  body.captain-open .runpod-keep,
+  body.captain-open #info-toggle,
+  body.captain-open #open-sidebar {
+    flex: 0 0 auto;
+    min-width: 0;
+    height: 32px;
+    font-size: 12px;
+  }
+  body.captain-open .runpod-keep .cloud-gpu-icon { display: none; }
+  body.captain-open .runpod-keep .cloud-gpu-label {
+    display: inline;
+    font-size: 10px;
+    letter-spacing: 0;
+  }
+  body.captain-open #captain-topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 6px;
+  }
+  body.captain-open .captain-status,
+  body.captain-open .captain-today-cost,
+  body.captain-open #captain-model,
+  body.captain-open .captain-controls-toggle {
+    order: 1;
+    flex: 0 0 auto;
+  }
+  body.captain-open .captain-run-label { font-size: 13px; }
+  body.captain-open .captain-today-cost {
+    display: inline-flex;
+    color: #e8b85c;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  body.captain-open #captain-model {
+    display: inline-flex;
+    flex: 1 1 0;
+    min-width: 64px;
+    max-width: 132px;
+    height: 30px;
+  }
+  body.captain-open .captain-controls-toggle {
+    display: inline-flex;
+    align-items: center;
+    margin-left: 0;
+    height: 30px;
+    border: 1px solid #2a2a2a;
+    background: #121212;
+    color: #f4f7f8;
+    border-radius: 999px;
+    padding: 0 8px;
+    font-size: 12px;
+  }
+  body.captain-open #captain-control { display: contents; }
+  body.captain-open #captain-control > :not(#captain-model) { display: none; }
+  body.captain-open #captain-cost-readout {
+    display: none;
+    order: 2;
+    flex: 1 1 100%;
+  }
+  body.captain-open.captain-controls-open #captain-cost-readout {
+    display: block;
+    white-space: normal;
+  }
+  body.captain-open.captain-controls-open #captain-control > :not(#captain-model) {
+    display: inline-flex;
+    order: 3;
+  }
+  body.captain-open .captain-nav {
+    order: 4;
+    flex: 1 1 100%;
+    flex-wrap: nowrap;
+    gap: 6px;
+    min-width: 0;
+  }
+  body.captain-open .captain-tabs {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 32px;
+    height: 34px;
+  }
+  body.captain-open .captain-layout {
+    flex: 0 0 auto;
+    width: auto;
+  }
+  body.captain-open .captain-layout button { padding: 0 6px; font-size: 11px; }
+  body.captain-open .captain-layout [data-captain-layout="full"],
+  body.captain-open .captain-layout [data-captain-layout="grid4"],
+  body.captain-open .captain-layout [data-captain-layout="grid6"] {
+    display: none;
+  }
+  body.captain-open .captain-layout-more {
+    display: inline-block;
+    height: 28px;
+    max-width: 64px;
+    border: 0;
+    background: #121212;
+    color: #eee;
+    font-size: 11px;
+  }
+  body.captain-open .cockpit-body,
+  body.captain-open .cockpit-body.is-rail-collapsed {
+    grid-template-columns: 1fr !important;
+  }
+  body.captain-open .pane-split { display: none; }
+  body.captain-open .cockpit-spaces.is-collapsed {
+    max-height: 36px;
+    height: 36px;
+    min-height: 36px;
+    padding: 2px 6px;
+    overflow: hidden;
+  }
+  body.captain-open .cockpit-spaces:not(.is-collapsed) {
+    max-height: 28vh;
+    height: auto;
+  }
+  body.captain-open .mobile-projects-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    border: 0;
+    background: transparent;
+    color: #eee;
+    font-size: 13px;
+    text-align: left;
+    padding: 4px 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  body.captain-open .cockpit-main.is-split #mission-panel {
+    min-height: 160px;
+    max-height: none;
+  }
+  body.captain-open .cockpit-main.is-split .cockpit-xterm-wrap,
+  body.captain-open .cockpit-main.is-terminal .cockpit-xterm-wrap {
+    min-height: 260px;
+  }
+  body.captain-open .cockpit-main.is-split .cockpit-xterm,
+  body.captain-open .cockpit-main.is-terminal .cockpit-xterm {
+    min-height: 240px;
+    height: 260px;
+  }
+  body.captain-open .cockpit-main.is-terminal .cockpit-xterm-wrap,
+  body.captain-open .cockpit-main.is-mission #mission-panel {
+    min-height: calc(100dvh - 180px);
+  }
+}

@@ -157,10 +157,84 @@ def main() -> None:
             mobile.on("pageerror", lambda err: errors.append(str(err)))
             _login(mobile, port)
             _open_captain(mobile)
+            mobile.wait_for_selector("#cockpit-xterm", timeout=10000)
+            mobile.wait_for_timeout(400)
+            metrics = mobile.evaluate(
+                """() => {
+                  const chat = document.querySelector('.chat-bar');
+                  const top = document.getElementById('captain-topbar');
+                  const term = document.getElementById('cockpit-xterm');
+                  const mission = document.getElementById('mission-panel');
+                  const projects = document.getElementById('cockpit-spaces');
+                  const gpu = document.querySelector('.cloud-gpu-label');
+                  const chrome = (chat ? chat.getBoundingClientRect().height : 0) + (top ? top.getBoundingClientRect().height : 0);
+                  const visible = (el) => {
+                    if (!el) return 0;
+                    const box = el.getBoundingClientRect();
+                    return Math.max(0, Math.min(box.bottom, window.innerHeight) - Math.max(box.top, 0));
+                  };
+                  return {
+                    chrome,
+                    chatH: chat ? chat.getBoundingClientRect().height : 0,
+                    topH: top ? top.getBoundingClientRect().height : 0,
+                    termH: term ? term.getBoundingClientRect().height : 0,
+                    termVisible: visible(term),
+                    missionH: mission ? mission.getBoundingClientRect().height : 0,
+                    missionVisible: visible(mission),
+                    projectsH: projects ? projects.getBoundingClientRect().height : 0,
+                    gpu: gpu ? gpu.textContent : '',
+                    gpuShown: gpu ? getComputedStyle(gpu).display !== 'none' : false,
+                    controlsHidden: getComputedStyle(document.getElementById('captain-pause')).display === 'none',
+                    projectsBar: (projects && projects.textContent) || '',
+                    scrollWidth: document.documentElement.scrollWidth,
+                    innerWidth: window.innerWidth,
+                  };
+                }"""
+            )
+            assert metrics["gpu"] == "CLOUD GPU OFF", metrics
+            assert metrics["gpuShown"] is True, metrics
+            assert metrics["chrome"] < 180, metrics
+            assert metrics["chatH"] <= 48, metrics
+            assert metrics["topH"] <= 82, metrics
+            row = mobile.evaluate(
+                """() => {
+                  const status = document.querySelector('.captain-status').getBoundingClientRect();
+                  const model = document.getElementById('captain-model').getBoundingClientRect();
+                  const toggle = document.getElementById('captain-controls-toggle').getBoundingClientRect();
+                  return { statusTop: status.top, modelTop: model.top, toggleTop: toggle.top };
+                }"""
+            )
+            assert abs(row["modelTop"] - row["statusTop"]) < 8, row
+            assert abs(row["toggleTop"] - row["statusTop"]) < 8, row
+            assert metrics["termH"] >= 240, metrics
+            assert metrics["termVisible"] >= 180, metrics
+            assert metrics["missionVisible"] >= 120, metrics
+            assert metrics["projectsH"] <= 44, metrics
+            assert metrics["controlsHidden"] is True, metrics
+            assert "Projects" in metrics["projectsBar"], metrics
+            assert metrics["scrollWidth"] <= metrics["innerWidth"], metrics
             _no_overflow(mobile)
             mobile.screenshot(path=str(ARTIFACTS / "captain_ux_mobile.png"), full_page=False)
+            mobile.screenshot(path=str(ARTIFACTS / "captain_mobile_compact.png"), full_page=False)
+            mobile.click("#captain-controls-toggle")
+            mobile.wait_for_function("() => getComputedStyle(document.getElementById('captain-pause')).display !== 'none'", timeout=3000)
+            mobile.click("#captain-controls-toggle")
+            desktop_layout = desktop.evaluate(
+                """() => ({
+                  full: getComputedStyle(document.querySelector('[data-captain-layout="full"]')).display,
+                  grid4: getComputedStyle(document.querySelector('[data-captain-layout="grid4"]')).display,
+                  toggle: getComputedStyle(document.getElementById('captain-controls-toggle')).display,
+                  more: getComputedStyle(document.getElementById('captain-layout-more')).display,
+                })"""
+            )
+            assert desktop_layout["full"] != "none", desktop_layout
+            assert desktop_layout["grid4"] != "none", desktop_layout
+            assert desktop_layout["toggle"] == "none", desktop_layout
+            assert desktop_layout["more"] == "none", desktop_layout
             results["errors"] = errors
             results["header"] = header
+            results["mobile"] = metrics
+            results["desktop_layout"] = desktop_layout
             assert errors == [], errors
             browser.close()
     finally:

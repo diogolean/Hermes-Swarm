@@ -376,6 +376,8 @@ def test_cockpit_shell_is_english_and_keeps_gpu_labels():
         "Mission Control",
         "Inspector",
         'id="captain-topbar"',
+        'id="captain-controls-toggle"',
+        "Controls",
         'id="captain-start"',
         "Export CSV",
         "CLOUD GPU OFF",

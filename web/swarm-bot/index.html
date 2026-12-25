@@ -12,7 +12,7 @@
   <link rel="icon" href="/icon-192.png" sizes="192x192">
   <link rel="icon" href="/icon-512.png" sizes="512x512">
   <link rel="apple-touch-icon" href="/icon-192.png">
-  <link rel="stylesheet" href="/app.css?v=20261225-captain-ux2">
+  <link rel="stylesheet" href="/app.css?v=20261225-captain-mobile">
   <link rel="stylesheet" href="/vendor/xterm/xterm.css">
 </head>
 <body>
@@ -423,6 +423,7 @@
             <p id="captain-run-label" class="captain-run-label">Captain · Stopped</p>
           </div>
           <p id="captain-cost-readout" class="cost-readout">Today $0.00 · 7D $0.00 · 30D $0.00 · Total $0.00 · UP 0m · 0 tokens today · Context 0%</p>
+          <span id="captain-today-cost" class="captain-today-cost">$0.00</span>
           <div id="captain-control" class="captain-control" role="toolbar" aria-label="CONTROL">
             <span class="captain-control-label">CONTROL</span>
             <button id="captain-pause" type="button">Pause</button>
@@ -436,6 +437,7 @@
             <button type="button" class="captain-model-pill" id="captain-model" aria-haspopup="dialog" aria-label="Captain model">DeepSeek V4 Flash</button>
             <button id="captain-inspector" type="button" data-captain-tab="inspector" aria-pressed="false">Inspector</button>
           </div>
+          <button type="button" id="captain-controls-toggle" class="captain-controls-toggle" aria-expanded="false">Controls ▾</button>
           <div class="captain-nav">
             <div class="captain-tabs" role="tablist" aria-label="Cockpit tabs">
               <button type="button" class="captain-tab is-active" data-captain-tab="mission">Mission Control</button>
@@ -454,6 +456,12 @@
               <button type="button" data-captain-layout="full">Full</button>
               <button type="button" data-captain-layout="grid4">Grid 4</button>
               <button type="button" data-captain-layout="grid6">Grid 6</button>
+              <select id="captain-layout-more" class="captain-layout-more" aria-label="More layouts">
+                <option value="">More</option>
+                <option value="full">Full</option>
+                <option value="grid4">Grid 4</option>
+                <option value="grid6">Grid 6</option>
+              </select>
             </div>
           </div>
         </div>
@@ -607,6 +615,6 @@
   <script src="/vendor/xterm/xterm.js"></script>
   <script src="/vendor/xterm/addon-fit.js"></script>
   <script src="/intake.js?v=20251215-steer"></script>
-  <script src="/app.js?v=20261225-captain-ux2"></script>
+  <script src="/app.js?v=20261225-captain-mobile"></script>
 </body>
 </html>
