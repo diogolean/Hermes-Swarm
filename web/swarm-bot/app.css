@@ -1212,8 +1212,8 @@ button.turn-meta-download {
 .row { display: flex; gap: 8px; }
 fieldset { border: 1px solid var(--line); border-radius: 12px; }
 #tools { display: flex; flex-wrap: wrap; gap: 8px; }
-.connections { flex: 1; overflow: auto; padding: 16px; display: grid; gap: 12px; align-content: start; }
-.connection, .connection-form { background: #121212; border: 1px solid #242424; border-radius: 16px; padding: 12px; display: grid; gap: 8px; }
+.connections { flex: 1; overflow: auto; overflow-x: hidden; padding: 16px; display: grid; gap: 12px; align-content: start; min-width: 0; max-width: 100%; }
+.connection, .connection-form { background: #121212; border: 1px solid #242424; border-radius: 16px; padding: 12px; display: grid; gap: 8px; min-width: 0; max-width: 100%; }
 .connection header { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
 .connection .status { color: var(--gold-a); font-size: 0.85rem; }
 .scopes { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -1229,6 +1229,17 @@ fieldset { border: 1px solid var(--line); border-radius: 12px; }
   color: #9ff6fb;
   font-weight: 650;
 }
+.github-card, .github-author { min-width: 0; max-width: 100%; }
+.github-card .row, .github-author { display: flex; flex-wrap: wrap; gap: 8px; }
+.github-author { display: grid; gap: 8px; }
+.github-author label { display: grid; gap: 4px; min-width: 0; }
+.github-author input[type="text"], .github-author input[type="email"], .github-author input:not([type="checkbox"]) {
+  width: 100%; max-width: 100%; min-width: 0;
+}
+.github-code { font: 700 22px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 0.12em; }
+.github-badge.is-on { color: #8dffb0; }
+.github-badge.is-off { color: #e8b85c; }
+.github-login { font-weight: 650; }
 .tasks { margin-top: 18px; }
 .tasks ul { margin: 8px 0 0; padding-left: 18px; color: var(--muted); }
 .drawer-resizer, .info-resizer { position: absolute; top: 0; left: 0; width: 6px; height: 100%; cursor: col-resize; }

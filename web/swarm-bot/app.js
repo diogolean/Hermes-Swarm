@@ -3463,6 +3463,131 @@ function approvalList(items) {
   }).join("");
 }
 
+function githubCard(data) {
+  const github = (data && data.github) || {};
+  const connected = Boolean(github.connected);
+  const pending = github.state === "pending" && github.user_code;
+  const login = github.login ? `@${github.login}` : "";
+  const orgs = (github.orgs || []).filter(Boolean);
+  const orgText = orgs.length ? `${github.org_count || orgs.length} org${(github.org_count || orgs.length) === 1 ? "" : "s"}: ${orgs.join(", ")}` : (connected ? "No organizations listed" : "");
+  const badge = connected ? "Connected" : (pending ? "Waiting for GitHub" : "Disconnected");
+  const detail = connected
+    ? `Connected as ${login}${github.source === "pat" ? " via GITHUB_PAT" : ""}`
+    : (pending ? "Enter this code on GitHub to finish login." : "Connect GitHub for Captain personal, company, and partner repositories.");
+  const device = pending ? `<p class="github-code"><strong>${escapeHtml(github.user_code)}</strong></p><p><a href="${escapeHtml(github.verification_uri || "https://github.com/login/device")}" target="_blank" rel="noopener">https://github.com/login/device</a></p><p class="hint">Waiting for GitHub authorization…</p>` : "";
+  const author = `<form class="github-author" data-github-author>
+      <label>Git author name <input name="author_name" value="${escapeHtml(github.author_name || github.name || "")}" autocomplete="name"></label>
+      <label>Git author email <input name="author_email" type="email" value="${escapeHtml(github.author_email || github.email || "")}" autocomplete="email"></label>
+      <label class="github-trailer"><input name="trailer_enabled" type="checkbox"${github.trailer_enabled ? " checked" : ""}> Add commit footer</label>
+      <label>Footer <input name="trailer" value="${escapeHtml(github.trailer || "Built with HERDZ")}" autocomplete="off"></label>
+      <button type="submit">Save git author</button>
+    </form>`;
+  const buttons = connected
+    ? `<button type="button" data-github-reauth>Re-authenticate</button><button type="button" data-github-disconnect>Disconnect</button>`
+    : `<button type="button" class="is-primary" data-github-connect>Connect GitHub</button>${github.pat_available ? `<button type="button" data-github-pat>Use GITHUB_PAT</button>` : ""}`;
+  return `<article class="connection github-card" data-connection="github">
+    <header><strong>GitHub</strong><span class="status github-badge ${connected ? "is-on" : "is-off"}">${escapeHtml(badge)}</span></header>
+    <p>${escapeHtml(detail)}</p>
+    ${login ? `<p class="github-login">${escapeHtml(login)}</p>` : ""}
+    ${orgText ? `<p class="hint">${escapeHtml(orgText)}</p>` : ""}
+    ${device}
+    <div class="row">${buttons}</div>
+    ${author}
+    <p class="hint">Device login never shows a token. GITHUB_PAT stays in Apps/Secrets and is applied to Captain without being displayed.</p>
+  </article>`;
+}
+
+let githubPollTimer = 0;
+
+function stopGithubPoll() {
+  if (githubPollTimer) window.clearTimeout(githubPollTimer);
+  githubPollTimer = 0;
+}
+
+function startGithubPoll(interval) {
+  stopGithubPoll();
+  const wait = Math.max(3, Number(interval) || 5) * 1000;
+  githubPollTimer = window.setTimeout(async () => {
+    try {
+      const github = await api("/api/connections/github/device");
+      if (state.connections) state.connections.github = github;
+      if (!$("connections").hidden) await drawConnections();
+      else if (infoState.tab === "apps") renderInfo();
+      if (github.state === "pending") startGithubPoll(github.interval || 5);
+    } catch (error) {
+      if ($("connection-error")) $("connection-error").textContent = error.message;
+      if ($("info-error")) $("info-error").textContent = error.message;
+    }
+  }, wait);
+}
+
+async function refreshGithubViews() {
+  await loadConnectionGrants();
+  if ($("connections") && !$("connections").hidden) await drawConnections();
+  else if (infoState.tab === "apps") renderInfo();
+}
+
+function bindGithubCard(root) {
+  if (!root) return;
+  for (const button of root.querySelectorAll("[data-github-connect], [data-github-reauth]")) {
+    button.addEventListener("click", async () => {
+      try {
+        const github = await api("/api/connections/github/device", { method: "POST", body: "{}" });
+        if (state.connections) state.connections.github = github;
+        await refreshGithubViews();
+        startGithubPoll(github.interval || 5);
+      } catch (error) {
+        if ($("connection-error")) $("connection-error").textContent = error.message;
+        if ($("info-error")) $("info-error").textContent = error.message;
+      }
+    });
+  }
+  for (const button of root.querySelectorAll("[data-github-pat]")) {
+    button.addEventListener("click", async () => {
+      try {
+        await api("/api/connections/github/pat", { method: "POST", body: "{}" });
+        await refreshGithubViews();
+      } catch (error) {
+        if ($("connection-error")) $("connection-error").textContent = error.message;
+        if ($("info-error")) $("info-error").textContent = error.message;
+      }
+    });
+  }
+  for (const button of root.querySelectorAll("[data-github-disconnect]")) {
+    button.addEventListener("click", async () => {
+      try {
+        stopGithubPoll();
+        await api("/api/connections/github/disconnect", { method: "POST", body: "{}" });
+        await refreshGithubViews();
+      } catch (error) {
+        if ($("connection-error")) $("connection-error").textContent = error.message;
+        if ($("info-error")) $("info-error").textContent = error.message;
+      }
+    });
+  }
+  for (const form of root.querySelectorAll("[data-github-author]")) {
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const data = new FormData(form);
+      try {
+        await api("/api/connections/github/author", {
+          method: "POST",
+          body: JSON.stringify({
+            author_name: String(data.get("author_name") || ""),
+            author_email: String(data.get("author_email") || ""),
+            trailer_enabled: Boolean(form.querySelector("[name=trailer_enabled]") && form.querySelector("[name=trailer_enabled]").checked),
+            trailer: String(data.get("trailer") || "Built with HERDZ"),
+          }),
+        });
+        await refreshGithubViews();
+      } catch (error) {
+        if ($("connection-error")) $("connection-error").textContent = error.message;
+        if ($("info-error")) $("info-error").textContent = error.message;
+      }
+    });
+  }
+}
+
 function gmailCard(preset, saved, data) {
   const gmail = data.gmail || { state: "disconnected", email: "" };
   const email = gmail.email || "";
@@ -3717,7 +3842,7 @@ async function drawConnections() {
   state.connections = data;
   paintRestart(data);
   renderSidebarConnections();
-  const rows = data.presets.filter((preset) => preset.id === "gmail" || MCP_SERVERS.includes(preset.id)).map((preset) => {
+  const rows = [githubCard(data)].concat(data.presets.filter((preset) => preset.id === "gmail" || MCP_SERVERS.includes(preset.id)).map((preset) => {
     const saved = (data.connections || []).find((item) => item.id === preset.id);
     if (preset.id === "gmail") return gmailCard(preset, saved, data);
     if (preset.id === "drive") return driveCard(preset, saved, data);
@@ -3735,7 +3860,7 @@ async function drawConnections() {
       </div>
       ${scopes ? `<fieldset><legend>Agents</legend><div class="scopes">${scopes}</div></fieldset>` : ""}
     </article>`;
-  }).join("");
+  })).join("");
   const custom = (data.connections || []).filter((item) => !item.preset).map((item) => `
     <article class="connection">
       <header><strong>${escapeHtml(item.title)}</strong><span class="status">${escapeHtml(item.status === "saved" ? "saved, not started" : item.status)}</span></header>
@@ -3743,6 +3868,8 @@ async function drawConnections() {
       ${agentScopes(item) ? `<fieldset><legend>Agents</legend><div class="scopes">${agentScopes(item)}</div></fieldset>` : ""}
     </article>`).join("");
   $("connection-list").innerHTML = rows + custom;
+  bindGithubCard($("connection-list"));
+  if (data.github && data.github.state === "pending") startGithubPoll(data.github.interval || 5);
   $("google-client-status").textContent = data.google_client || "";
   $("telegram-secret-status").textContent = data.telegram_secrets === "configured" ? "Saved. Select Connect, then enter only the code." : "";
   const waiting = (data.connections || []).some((item) => item.status === "needs_login");
@@ -9854,7 +9981,11 @@ function renderInfo() {
   else if (infoState.tab === "models") body.innerHTML = modelsHtml(agent, data);
   else if (infoState.tab === "cron") body.innerHTML = jobsHtml(data);
   else if (infoState.tab === "mcp") body.innerHTML = mcpHtml(data);
-  else if (infoState.tab === "apps") body.innerHTML = appsHtml();
+  else if (infoState.tab === "apps") {
+    body.innerHTML = appsHtml();
+    bindGithubCard(body);
+    if (state.connections && state.connections.github && state.connections.github.state === "pending") startGithubPoll(state.connections.github.interval || 5);
+  }
   else if (infoState.tab === "terminal") body.innerHTML = terminalHtml();
   else if (infoState.tab === "apis") body.innerHTML = apisHtml();
   else if (infoState.tab === "loras") body.innerHTML = lorasHtml();
@@ -10186,6 +10317,7 @@ function appsHtml() {
   });
   const nousError = state.nous && state.nous.error ? `<p class="hint">${escapeHtml(state.nous.error)}</p>` : "";
   return `<section class="info-card apps-card"><h3>Google accounts</h3>${gmailBlock}<hr class="apps-divider">${driveBlock}</section>
+    <section class="info-card apps-card"><h3>GitHub</h3>${githubCard(data)}</section>
     <section class="info-card apps-card"><h3>Nous apps</h3>${nousError}${nousRows.join("") || `<p class="hint">No Nous apps in the cache yet.</p>`}</section>`;
 }
 

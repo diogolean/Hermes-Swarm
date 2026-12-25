@@ -102,7 +102,7 @@ PRESETS: tuple[Preset, ...] = (
         "https://api.githubcopilot.com/mcp/",
         (),
         GITHUB_SECRETS,
-        "Fine-grained personal access token. Repository contents, issues, and pull requests read. Writes wait for approval.",
+        "Connect with GitHub device login or the GITHUB_PAT secret. Captain uses this account for git and gh. Writes wait for approval.",
         provider="github",
     ),
     Preset(

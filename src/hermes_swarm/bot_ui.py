@@ -1387,6 +1387,12 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/connections":
             self._guard(lambda: self._json(200, self._connections_view()))
             return
+        if path == "/api/connections/github":
+            self._guard(self._github_status)
+            return
+        if path == "/api/connections/github/device":
+            self._guard(self._github_device_poll)
+            return
         if path == "/api/nous/apps":
             self._guard(self._nous_apps)
             return
@@ -1634,6 +1640,18 @@ class BotHandler(BaseHTTPRequestHandler):
             if path == "/api/connections":
                 self._add_connection()
                 return
+            if path == "/api/connections/github/device":
+                self._github_device_start()
+                return
+            if path == "/api/connections/github/pat":
+                self._github_use_pat()
+                return
+            if path == "/api/connections/github/disconnect":
+                self._github_disconnect()
+                return
+            if path == "/api/connections/github/author":
+                self._github_author()
+                return
             if path == "/api/nous/connect":
                 self._nous_connect()
                 return
@@ -1699,6 +1717,13 @@ class BotHandler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not found"})
         except (AgentError, BotUIError, AttachmentError, ConnectionError, RuntimeError, UiReverseError, CatalogError, json.JSONDecodeError) as exc:
             self._json(400, self._error_payload(str(exc)))
+        except Exception as exc:
+            from hermes_swarm.github_connect import GitHubConnectError
+
+            if isinstance(exc, GitHubConnectError):
+                self._json(400, self._error_payload(str(exc)))
+                return
+            raise
 
     def do_DELETE(self) -> None:
         path = urlparse(self.path).path
@@ -5284,6 +5309,7 @@ class BotHandler(BaseHTTPRequestHandler):
             ]
         payload["gmail"] = self._gmail_status()
         payload["drive"] = self._drive_status()
+        payload["github"] = self._github_public()
         for item in payload["connections"]:
             if google_ready and item.get("provider") == "google" and item.get("id") != "gmail":
                 item["missing"] = [name for name in item.get("missing") or [] if not str(name).startswith("GOOGLE_")]
@@ -5298,6 +5324,46 @@ class BotHandler(BaseHTTPRequestHandler):
 
         payload.update(restart_view(Path(home) if home is not None else None))
         return payload
+
+    def _github_public(self) -> dict:
+        from hermes_swarm.github_connect import status
+
+        home = self._home()
+        try:
+            return status(home, pat=self._value("GITHUB_PAT"))
+        except Exception:
+            return {"connected": False, "state": "disconnected", "login": "", "orgs": [], "org_count": 0}
+
+    def _github_status(self) -> None:
+        self._json(200, self._github_public())
+
+    def _github_device_payload(self) -> dict:
+        from hermes_swarm.github_connect import start_device_flow
+
+        return start_device_flow(self._home(), opener=getattr(self, "urlopen", None))
+
+    def _github_device_start(self) -> None:
+        self._json(200, self._github_device_payload())
+
+    def _github_device_poll(self) -> None:
+        from hermes_swarm.github_connect import poll_device_flow
+
+        self._json(200, poll_device_flow(self._home(), opener=getattr(self, "urlopen", None), pat=self._value("GITHUB_PAT")))
+
+    def _github_use_pat(self) -> None:
+        from hermes_swarm.github_connect import apply_pat
+
+        self._json(200, apply_pat(self._home(), self._value("GITHUB_PAT"), opener=getattr(self, "urlopen", None)))
+
+    def _github_disconnect(self) -> None:
+        from hermes_swarm.github_connect import disconnect
+
+        self._json(200, disconnect(self._home()))
+
+    def _github_author(self) -> None:
+        from hermes_swarm.github_connect import save_author
+
+        self._json(200, save_author(self._home(), self._read_json()))
 
     def _save_google_client(self) -> None:
         from hermes_swarm.google_connect import save_google_client
@@ -5486,9 +5552,8 @@ class BotHandler(BaseHTTPRequestHandler):
             self._json(200, {"authorize_url": url, "desktop": True, "redirect_uri": GOOGLE_REDIRECT})
             return
         if conn.provider == "github":
-            if not self._value("GITHUB_PAT"):
-                raise ConnectionError("missing GITHUB_PAT")
-            self._json(200, {"ready": True, "secret": "GITHUB_PAT"})
+            started = self._github_device_payload()
+            self._json(200, started)
             return
         if conn.provider == "telegram":
             from hermes_swarm.telegram_login import begin_telegram_login
@@ -6492,6 +6557,13 @@ class BotHandler(BaseHTTPRequestHandler):
             action()
         except BotUIError as exc:
             self._json(401, {"error": str(exc)})
+        except Exception as exc:
+            from hermes_swarm.github_connect import GitHubConnectError
+
+            if isinstance(exc, GitHubConnectError):
+                self._json(400, self._error_payload(str(exc)))
+                return
+            raise
 
     def _asset_build(self) -> str:
         """Short hash of the shell files. It changes when the page changes."""
