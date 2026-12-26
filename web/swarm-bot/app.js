@@ -7363,6 +7363,7 @@ let cockpitState = {
   cockpitLanes: [],
   skills: [],
   memories: [],
+  missionBrief: "",
   memoryPreview: "",
   skillPreview: "",
   rail: { spaces: true, lanes: true },
@@ -8097,11 +8098,12 @@ function cockpitSkillsHtml() {
 }
 
 function cockpitMemoriesHtml() {
+  const brief = cockpitState.missionBrief ? `<article class="mission-brief"><h4>Reconciled Mission Brief</h4><pre>${escapeHtml(cockpitState.missionBrief)}</pre></article>` : "";
   const rows = (cockpitState.memories || []).map((item) => {
     const preview = cockpitState.memoryPreview === item.id ? `<pre class="cockpit-preview">${escapeHtml(item.preview || item.path || "")}</pre>` : "";
     return `<div class="rail-row cockpit-memory"><button type="button" class="rail-name" data-captain-memory="${escapeHtml(item.id)}">${escapeHtml(item.title || item.id)}</button><button type="button" class="rail-icon" data-captain-memory-send="${escapeHtml(item.inject || ("@" + (item.path || item.id)))}" title="Insert" aria-label="Insert memory">Insert</button>${preview}</div>`;
   }).join("") || `<p class="hint">No context files yet.</p>`;
-  return rows;
+  return `${brief}<form id="mission-memory-form" class="mission-memory-form"><input name="text" placeholder="Add a mission instruction" autocomplete="off"><button type="submit">Append</button></form>${rows}`;
 }
 
 function disconnectCockpitPty() {
@@ -8231,6 +8233,11 @@ function mountCockpitTerm() {
   const fit = FitCtor ? new FitCtor() : null;
   if (fit) term.loadAddon(fit);
   term.open(host);
+  bindTermClipboard(term);
+  host.addEventListener("click", () => term.focus());
+  host.addEventListener("wheel", (event) => {
+    event.stopPropagation();
+  }, { passive: true });
   term.onData((data) => { sendCockpitPty(data); });
   cockpitPty.term = term;
   cockpitPty.fit = fit;
@@ -8362,16 +8369,69 @@ function applyMissionView() {
   scheduleCockpitFit();
 }
 
+const mosaicTerms = {};
+let mosaicSignature = "";
+
+function laneSessionName(lane) {
+  const raw = String((lane && (lane.tmux_session || lane.session || lane.name || lane.id)) || "").trim();
+  if (!raw || raw === "captain-main") return raw;
+  return raw.startsWith("lane-") || raw.startsWith("agent-") ? raw : `lane-${raw}`;
+}
+
+function mosaicLaneRows() {
+  const rows = [];
+  const seen = new Set(["captain-main"]);
+  const add = (lane) => {
+    const id = laneSessionName(lane);
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    rows.push({
+      id,
+      title: lane.name || lane.id || id,
+      status: lane.status || "idle",
+      detail: lane.command || lane.current_task || lane.output || "",
+      command: lane.command || "",
+    });
+  };
+  for (const session of ((cockpitState.orchestration || {}).tmux_sessions || [])) add(session);
+  for (const lane of (cockpitState.cockpitLanes || terminalState.lanes || [])) add(lane);
+  for (const project of ((cockpitState.orchestration || {}).projects || [])) {
+    for (const lane of (project.lanes || [])) add(lane);
+  }
+  return rows;
+}
+
 function mosaicSlots() {
-  const lanes = ((cockpitState.orchestration || {}).tmux_sessions || []).filter((row) => row.name && row.name !== "captain-main");
   const projects = ((cockpitState.orchestration || {}).projects || []);
-  const slots = [];
-  for (const lane of lanes) slots.push({ id: lane.name, title: lane.name, status: lane.status || "idle", detail: lane.command || "" });
+  const rank = (row) => {
+    const status = String(row.status || "").toLowerCase();
+    if (["running", "working", "live"].includes(status)) return 0;
+    if (row.command || row.detail) return 1;
+    return 2;
+  };
+  const ordered = mosaicLaneRows().slice().sort((a, b) => rank(a) - rank(b));
+  const slots = [{ id: "captain-main", title: "captain-main", status: cockpitState.captainRunning ? "running" : "idle", detail: "Captain", live: true }];
+  for (const lane of ordered) {
+    const status = String(lane.status || "idle").toLowerCase();
+    const idleShell = ["", "bash", "sh", "zsh", "dash"].includes(String(lane.command || "").toLowerCase());
+    const live = ["running", "working", "live"].includes(status) || (Boolean(lane.detail) && !idleShell);
+    slots.push({ id: lane.id, title: lane.title, status: lane.status || "idle", detail: lane.detail || "", live });
+  }
   for (const project of projects) {
     if (slots.length >= 6) break;
-    if (!slots.some((row) => row.id === project.id)) slots.push({ id: project.id, title: project.title || project.name, status: project.status || "idle", detail: project.summary || "" });
+    if (!slots.some((row) => row.id === project.id)) {
+      slots.push({ id: project.id, title: project.title || project.name, status: project.status || "idle", detail: project.summary || "", live: false });
+    }
   }
   return slots;
+}
+
+function missionStripHtml() {
+  const projects = ((cockpitState.orchestration || {}).projects || []);
+  const active = projects.find((row) => row.status === "running" || row.status === "needs_you") || projects[0] || {};
+  const running = mosaicLaneRows().filter((row) => ["running", "working", "live"].includes(String(row.status || "").toLowerCase())).length;
+  const progress = active.progress || {};
+  return `<div class="mosaic-mission-strip"><strong>${escapeHtml(active.title || active.name || "No active project")}</strong><span>${escapeHtml(String(progress.done || 0))}/${escapeHtml(String(progress.total || 0))} · ${running} live lanes</span><span>${escapeHtml(active.summary || active.status || "Ready")}</span></div>`;
 }
 
 function paintMosaicGrid() {
@@ -8381,6 +8441,8 @@ function paintMosaicGrid() {
   const view = cockpitState.missionView || "split";
   if (view !== "grid4" && view !== "grid6") {
     if (host) host.hidden = true;
+    disposeMosaicTerms();
+    mosaicSignature = "";
     return;
   }
   if (!host) {
@@ -8393,16 +8455,114 @@ function paintMosaicGrid() {
   host.className = "captain-mosaic-grid";
   const count = view === "grid6" ? 6 : 4;
   const slots = mosaicSlots();
-  const panes = [];
+  const signature = `${view}:${slots.slice(0, count).map((row) => row.id + ":" + (row.live ? "1" : "0")).join("|")}`;
+  if (signature === mosaicSignature && host.querySelector(".mosaic-pane")) {
+    const strip = host.querySelector(".mosaic-mission-strip");
+    if (strip) strip.outerHTML = missionStripHtml();
+    mountMosaicTerms();
+    return;
+  }
+  disposeMosaicTerms();
+  mosaicSignature = signature;
+  const panes = [missionStripHtml()];
   for (let i = 0; i < count; i += 1) {
     const slot = slots[i];
-    if (!slot) {
-      panes.push(`<article class="mosaic-pane"><header><strong>Empty slot ${i + 1}</strong><span class="tree-status is-idle">Idle</span></header><pre>Select a lane or workspace to watch.</pre></article>`);
+    if (!slot || (!slot.live && slot.id !== "captain-main")) {
+      panes.push(`<article class="mosaic-pane is-ready"><header><strong>${escapeHtml((slot && slot.title) || "Ready slot")}</strong><span class="tree-status is-idle">Ready</span></header><div class="mosaic-ready"><p>No live output yet. Focus Captain or send a command.</p><button type="button" data-mosaic-focus="captain-main">Focus Captain</button></div><form class="mosaic-input" data-mosaic-session="${escapeHtml((slot && slot.id) || "captain-main")}"><input name="text" placeholder="Send to this tile" autocomplete="off"><button type="submit">Send</button></form></article>`);
       continue;
     }
-    panes.push(`<article class="mosaic-pane"><header><strong>${escapeHtml(slot.title)}</strong><span class="tree-status is-${escapeHtml(slot.status || "idle")}">${escapeHtml(statusWord(slot.status))}</span></header><pre>${escapeHtml(slot.detail || "Waiting for live output.")}</pre></article>`);
+    panes.push(`<article class="mosaic-pane${slot.id === "captain-main" ? " is-captain" : ""}" data-mosaic-session="${escapeHtml(slot.id)}"><header><strong>${escapeHtml(slot.title)}</strong><span class="tree-status is-${escapeHtml(slot.status || "idle")}">${escapeHtml(statusWord(slot.status))}</span></header><div class="mosaic-term" data-mosaic-term="${escapeHtml(slot.id)}"></div><form class="mosaic-input" data-mosaic-session="${escapeHtml(slot.id)}"><input name="text" placeholder="Send to ${escapeHtml(slot.title)}" autocomplete="off"><button type="submit">Send</button></form></article>`);
   }
-  setHtmlPreservingScroll(host, panes.join(""));
+  host.innerHTML = panes.join("");
+  mountMosaicTerms();
+}
+
+function bindTermClipboard(term) {
+  if (!term || term._herdzClipboard) return;
+  term._herdzClipboard = true;
+  term.attachCustomKeyEventHandler((event) => {
+    const key = String(event.key || "").toLowerCase();
+    const mod = event.ctrlKey || event.metaKey;
+    if (!mod) return true;
+    if (key === "c") {
+      const selected = term.getSelection ? term.getSelection() : "";
+      if (selected) {
+        if (event.type === "keydown" && navigator.clipboard) navigator.clipboard.writeText(selected).catch(() => {});
+        return false;
+      }
+      if (event.shiftKey || event.metaKey) return false;
+      return true;
+    }
+    if (key === "v") {
+      if (event.type === "keydown" && navigator.clipboard) {
+        navigator.clipboard.readText().then((text) => {
+          if (text) term.paste(text);
+        }).catch(() => {});
+      }
+      return false;
+    }
+    return true;
+  });
+}
+
+function disposeMosaicTerms() {
+  for (const key of Object.keys(mosaicTerms)) {
+    const row = mosaicTerms[key];
+    try { if (row.ws) row.ws.close(); } catch (error) { /* ignore */ }
+    try { if (row.term) row.term.dispose(); } catch (error) { /* ignore */ }
+    delete mosaicTerms[key];
+  }
+}
+
+function mountMosaicTerms() {
+  if (typeof Terminal === "undefined") return;
+  for (const host of document.querySelectorAll("[data-mosaic-term]")) {
+    const session = host.dataset.mosaicTerm;
+    if (!session) continue;
+    if (mosaicTerms[session] && host.contains(mosaicTerms[session].term && mosaicTerms[session].term.element)) continue;
+    const term = new Terminal({
+      cursorBlink: true,
+      convertEol: true,
+      fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+      fontSize: 11,
+      scrollback: 8000,
+      theme: { background: "#0c0c0c", foreground: "#d7d7d7", cursor: "#9ff6fb" },
+    });
+    const FitCtor = (typeof FitAddon !== "undefined" && (FitAddon.FitAddon || FitAddon)) || null;
+    const fit = FitCtor ? new FitCtor() : null;
+    if (fit) term.loadAddon(fit);
+    term.open(host);
+    bindTermClipboard(term);
+    host.addEventListener("click", () => term.focus());
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${proto}//${location.host}/api/captain/ws/pty?session=${encodeURIComponent(session)}&cols=80&rows=16`);
+    ws.binaryType = "arraybuffer";
+    ws.addEventListener("open", () => {
+      ws.send(JSON.stringify({ type: "redraw" }));
+      try { if (fit) fit.fit(); } catch (error) { /* ignore */ }
+    });
+    ws.addEventListener("message", (event) => {
+      if (typeof event.data === "string") {
+        if (event.data.startsWith("{")) {
+          try {
+            const message = JSON.parse(event.data);
+            if (message && ["ready", "pong", "resize", "redraw"].includes(message.type)) return;
+          } catch (error) {
+            /* terminal text */
+          }
+        }
+        term.write(event.data);
+        return;
+      }
+      const bytes = event.data instanceof ArrayBuffer ? new Uint8Array(event.data) : event.data;
+      term.write(bytes);
+    });
+    term.onData((data) => {
+      if (ws.readyState === 1) ws.send(data);
+    });
+    mosaicTerms[session] = { term, fit, ws };
+    try { if (fit) fit.fit(); } catch (error) { /* ignore */ }
+  }
 }
 
 function paintCockpitSidebarLegacy() {
@@ -8541,6 +8701,7 @@ async function loadCaptainOrchestration() {
   paintOrchestrationStrip();
   paintCaptainLibrary();
   paintCockpitSidebar();
+  paintMosaicGrid();
 }
 
 async function refreshCaptainState() {
@@ -8553,6 +8714,7 @@ async function refreshCaptainState() {
     cockpitState.lanesPaused = Boolean(cloud.lanes_paused);
     cockpitState.costs = cloud.costs || cockpitState.costs || {};
     cockpitState.cockpitLanes = cloud.cockpit_lanes || cloud.lanes || [];
+    paintMosaicGrid();
     cockpitState.telemetry = cloud.telemetry || cockpitState.telemetry || {};
     cockpitState.alerts = cloud.alerts || [];
     cockpitState.activeModel = cloud.active_model || cockpitState.activeModel;
@@ -8583,6 +8745,12 @@ async function refreshCaptainState() {
   try {
     const memories = await api("/api/captain/memories");
     cockpitState.memories = memories.memories || [];
+    try {
+      const mission = await api("/api/captain/mission-memory");
+      cockpitState.missionBrief = mission.brief || "";
+    } catch (error) {
+      cockpitState.missionBrief = cockpitState.missionBrief || "";
+    }
   } catch (error) {
     cockpitState.memories = cockpitState.memories || [];
   }
@@ -12385,4 +12553,40 @@ if ($("evolve-queue")) $("evolve-queue").addEventListener("click", async (event)
   } catch (err) {
     $("evolve-error").textContent = err.message;
   }
+});
+
+document.addEventListener("submit", async (event) => {
+  const mosaic = event.target.closest(".mosaic-input");
+  if (mosaic) {
+    event.preventDefault();
+    const field = mosaic.querySelector("input[name='text']");
+    const text = field ? field.value : "";
+    if (!text.trim()) return;
+    try {
+      await api("/api/captain/session/send", { method: "POST", body: JSON.stringify({ session: mosaic.dataset.mosaicSession || "captain-main", text }) });
+      if (field) field.value = "";
+    } catch (error) {
+      if ($("captain-error")) $("captain-error").textContent = error.message;
+    }
+    return;
+  }
+  const memory = event.target.closest("#mission-memory-form");
+  if (!memory) return;
+  event.preventDefault();
+  const field = memory.querySelector("input[name='text']");
+  const text = field ? field.value : "";
+  if (!text.trim()) return;
+  try {
+    const saved = await api("/api/captain/mission-memory", { method: "POST", body: JSON.stringify({ text, project: "mission" }) });
+    cockpitState.missionBrief = saved.brief || "";
+    if (field) field.value = "";
+    paintCaptainLibrary();
+  } catch (error) {
+    if ($("captain-error")) $("captain-error").textContent = error.message;
+  }
+});
+document.addEventListener("click", (event) => {
+  const focus = event.target.closest("[data-mosaic-focus]");
+  if (!focus) return;
+  connectCockpitPty(focus.dataset.mosaicFocus || "captain-main");
 });

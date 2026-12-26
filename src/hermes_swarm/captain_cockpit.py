@@ -436,6 +436,14 @@ def _add_memory(rows: list[dict[str, Any]], seen: set[str], path: Path, kind: st
 def list_memories(home: Path) -> dict[str, Any]:
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
+    try:
+        from hermes_swarm.captain_memory import brief_path
+
+        brief = brief_path(home, "mission")
+        if brief.is_file():
+            _add_memory(rows, seen, brief, "mission")
+    except Exception:
+        pass
     root = captain_home()
     _add_memory(rows, seen, root / "CAPTAIN.md", "captain")
     omp = root / ".omp"

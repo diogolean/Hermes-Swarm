@@ -204,8 +204,16 @@ def write_handoff(home: Path, *, reason: str = "manual", context: dict[str, Any]
         f"({round(float(ctx.get('context_pct') or 0) * 100, 1)}%). "
         f"Active model {state.get('active_model') or PRIMARY_MODEL}. "
         f"Lanes: {lane_bits}. "
-        f"Resume from CAPTAIN.md and this handoff.md. Start a fresh session without --continue."
+        f"Resume from CAPTAIN.md, the reconciled mission brief, and this handoff.md. Start a fresh session without --continue."
     )
+    try:
+        from hermes_swarm.captain_memory import brief_for_prompt
+
+        brief = brief_for_prompt(home, "mission")
+        if brief:
+            summary = summary + "\n\n" + brief
+    except Exception:
+        pass
     summary = summary[:HANDOFF_CHAR_LIMIT]
     for path in _handoff_paths(home):
         try:

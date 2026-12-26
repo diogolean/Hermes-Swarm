@@ -1293,6 +1293,9 @@ class BotHandler(BaseHTTPRequestHandler):
         if path == "/api/captain/memories":
             self._captain_cockpit_get("memories")
             return
+        if path == "/api/captain/mission-memory":
+            self._captain_mission_memory_get()
+            return
         if path == "/api/captain/ws/pty":
             self._captain_pty()
             return
@@ -5266,8 +5269,36 @@ class BotHandler(BaseHTTPRequestHandler):
             if path == "/api/captain/global-terminal/keys":
                 self._json(200, captain.send_keys("global-cmd", text=str(body.get("text") or ""), key=str(body.get("key") or ""), enter=bool(body.get("enter"))))
                 return
+            if path == "/api/captain/mission-memory":
+                from hermes_swarm.captain_memory import append_instruction, inspect
+
+                home = self._study_home()
+                project = str(body.get("project") or "mission")
+                text = str(body.get("text") or body.get("instruction") or "")
+                if text:
+                    saved = append_instruction(home, text, project=project, mode=str(body.get("mode") or ""), source="panel")
+                    self._json(200, saved)
+                    return
+                self._json(200, inspect(home, project))
+                return
+            if path == "/api/captain/session/send":
+                session = str(body.get("session") or "captain-main")
+                text = str(body.get("text") or "")
+                self._json(200, captain.send_terminal(session, text))
+                return
             if path == "/api/captain/main/send":
                 text = str(body.get("text") or "")
+                try:
+                    from hermes_swarm.captain_memory import append_instruction, brief_for_prompt
+
+                    home = self._study_home()
+                    if text.strip():
+                        append_instruction(home, text, project=str(body.get("project") or "mission"), source="captain")
+                    brief = brief_for_prompt(home, str(body.get("project") or "mission"))
+                    if brief and text.strip() and not text.strip().startswith("# Mission Brief"):
+                        text = brief + "\n\nLatest instruction:\n" + text
+                except Exception:
+                    pass
                 builtin = captain.handle_builtin(text)
                 if builtin is not None:
                     self._json(200, {"ok": True, "session": "captain-main", "builtin": True, "output": builtin})
@@ -5293,10 +5324,22 @@ class BotHandler(BaseHTTPRequestHandler):
                 agent = str(body.get("agent") or "")
                 if agent == "captain-first-mate":
                     raise captain.CaptainError("agent is not available")
+                prompt = str(body.get("prompt") or "") or None
+                try:
+                    from hermes_swarm.captain_memory import append_instruction
+
+                    if prompt:
+                        home = self._study_home()
+                        project = str(body.get("project") or body.get("name") or "mission")
+                        append_instruction(home, prompt, project="mission", source="lane")
+                        if project != "mission":
+                            append_instruction(home, prompt, project=project, source="lane")
+                except Exception:
+                    pass
                 row = captain.create_lane(
                     str(body.get("name") or ""),
                     str(body.get("project") or "") or None,
-                    str(body.get("prompt") or "") or None,
+                    prompt,
                     agent or None,
                 )
                 self._json(200, row)
@@ -5305,6 +5348,18 @@ class BotHandler(BaseHTTPRequestHandler):
                 agents = body.get("agents") if isinstance(body.get("agents"), list) else []
                 body = dict(body)
                 body["agents"] = [item for item in agents if str(item) != "captain-first-mate"]
+                try:
+                    from hermes_swarm.captain_memory import append_instruction
+
+                    prompt = str(body.get("prompt") or "")
+                    if prompt:
+                        home = self._study_home()
+                        append_instruction(home, prompt, project="mission", source="swarm")
+                        name = str(body.get("name") or "")
+                        if name and name != "mission":
+                            append_instruction(home, prompt, project=name, source="swarm")
+                except Exception:
+                    pass
                 self._json(200, captain.start_swarm(body))
                 return
             stop_parts = path.strip("/").split("/")
@@ -5371,6 +5426,16 @@ class BotHandler(BaseHTTPRequestHandler):
         if isinstance(payload, dict) and "container_running" in payload:
             return self._merge_cockpit_status(payload)
         return payload
+
+    def _captain_mission_memory_get(self) -> None:
+        if not self._captain_auth():
+            self._json(401, {"error": "sign in required"})
+            return
+        from hermes_swarm.captain_memory import inspect
+
+        query = parse_qs(urlparse(self.path).query)
+        project = (query.get("project") or ["mission"])[0]
+        self._json(200, inspect(self._study_home(), project))
 
     def _captain_cockpit_get(self, kind: str) -> None:
         if not self._captain_auth():
@@ -7544,6 +7609,16 @@ def _answer_agent_work(
 
             paid_digest = chat_digest(home)
             health_digest = (health_digest + "\n\n" + paid_digest).strip() if health_digest else paid_digest
+        except Exception:
+            pass
+    if home is not None and agent.id not in {"captain-first-mate"}:
+        try:
+            from hermes_swarm.agent_memory import append_turn as remember_turn, digest as memory_digest_for
+
+            remember_turn(Path(home), agent.id, operator_text or message, role="user")
+            memory_digest = memory_digest_for(Path(home), agent.id)
+            if memory_digest:
+                health_digest = (health_digest + "\n\n" + memory_digest).strip() if health_digest else memory_digest
         except Exception:
             pass
     prompt = assemble_user_prompt(

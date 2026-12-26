@@ -470,6 +470,15 @@ def create_lane(name: str, project: str | None = None, prompt: str | None = None
         _exec(["tmux", "new-session", "-d", "-s", f"lane-{lane}", "-c", f"/workspace/{folder}"], runner=runner)
     stamp = _now()
     summary = (prompt or "").strip()
+    if summary and not summary.startswith("# Mission Brief"):
+        try:
+            from hermes_swarm.captain_memory import brief_for_prompt
+
+            brief = brief_for_prompt(None, "mission") or brief_for_prompt(None, folder)
+            if brief:
+                summary = brief + "\n\nLane task:\n" + summary
+        except Exception:
+            pass
     meta = {
         "name": lane,
         "project": folder,

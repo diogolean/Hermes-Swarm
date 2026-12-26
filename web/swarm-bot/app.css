@@ -2868,12 +2868,32 @@ body.captain-open .model-switch {
 }
 .cockpit-main.is-grid4 .captain-mosaic-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .cockpit-main.is-grid6 .captain-mosaic-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.mosaic-pane {
-  border: 1px solid #242424; border-radius: 8px; background: #101010; min-width: 0; min-height: 140px;
-  display: grid; grid-template-rows: auto 1fr; overflow: hidden;
+.cockpit-main.is-grid4 .captain-mosaic-grid,
+.cockpit-main.is-grid6 .captain-mosaic-grid {
+  flex: 1 1 auto; min-height: 0; overflow: auto; overflow-x: hidden;
 }
+.cockpit-main.is-grid4 .mission-command,
+.cockpit-main.is-grid6 .mission-command {
+  position: relative; z-index: 2; background: #101010; flex: 0 0 auto;
+}
+.mosaic-mission-strip {
+  grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  border: 1px solid #242424; border-radius: 8px; background: #121212; padding: 8px 10px; font-size: 12px;
+}
+.mosaic-pane {
+  border: 1px solid #242424; border-radius: 8px; background: #101010; min-width: 0; min-height: 180px;
+  display: grid; grid-template-rows: auto 1fr auto; overflow: hidden;
+}
+.mosaic-pane.is-captain { border-color: #3d7a82; }
 .mosaic-pane header { display: flex; justify-content: space-between; gap: 6px; padding: 6px 8px; font-size: 12px; }
-.mosaic-pane pre { margin: 0; padding: 8px; overflow: auto; font: 11px/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #d7d7d7; }
+.mosaic-pane pre, .mosaic-ready { margin: 0; padding: 8px; overflow: auto; font: 11px/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #d7d7d7; }
+.mosaic-term { min-height: 110px; overflow: hidden; }
+.mosaic-term .xterm { height: 100%; }
+.mosaic-input { display: flex; gap: 4px; padding: 6px; }
+.mosaic-input input { flex: 1; min-width: 0; }
+.mission-brief pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+.mission-memory-form { display: flex; gap: 6px; margin: 0 0 8px; }
+.mission-memory-form input { flex: 1; min-width: 0; }
 .captain-mode-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .captain-mode-bar button.is-active { border-color: #3d7a82; color: #9ff6fb; }
 .results-card, .queue-card {
@@ -2887,7 +2907,11 @@ body.captain-open .model-switch {
   .captain-nav { flex-wrap: wrap; }
   .captain-layout { width: 100%; overflow-x: auto; }
   .cockpit-main.is-grid4 .captain-mosaic-grid,
-  .cockpit-main.is-grid6 .captain-mosaic-grid { grid-template-columns: 1fr; }
+  .cockpit-main.is-grid6 .captain-mosaic-grid { grid-template-columns: 1fr; min-height: 0; }
+  .mosaic-pane, .mosaic-mission-strip, .mosaic-input, .mission-memory-form { max-width: 100%; min-width: 0; }
+  .mosaic-input input, .mission-memory-form input { max-width: 100%; }
+  .cockpit-main.is-grid4 .mission-command,
+  .cockpit-main.is-grid6 .mission-command { margin-top: 8px; }
 }
 .captain-alerts { margin: 0; color: #e8b85c; font-size: 12px; overflow-wrap: anywhere; }
 .captain-pane { min-width: 0; max-width: 100%; }
